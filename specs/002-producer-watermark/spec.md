@@ -129,15 +129,15 @@ The producer resolves and caches topic configuration (partition count, compactio
 - **FR-008**: System MUST delete all prior records with the same key in the same partition within the produce transaction for compacted topics (inline compaction).
 - **FR-009**: System MUST persist tombstone records (null value) and trigger compaction deletion of prior same-key records on compacted topics.
 - **FR-010**: System MUST NOT auto-create topics. Producing to a non-existent topic is an error.
-- **FR-011**: System MUST cache topic configuration per producer instance to avoid repeated database lookups.
+- **FR-011**: System MUST cache topic configuration per producer instance with no invalidation or TTL. The cache is immutable for the producer's lifetime. Changes to topic configuration (e.g., partition count) require creating a new producer instance.
 - **FR-012**: System MUST provide a BatchAccumulator that flushes when buffer reaches maxBatchSize OR lingerDuration elapses since the first buffered record.
 - **FR-013**: BatchAccumulator close() MUST stop accepting new records, flush remaining buffered records, wait for any in-flight flush to complete, and only then return.
 - **FR-014**: BatchAccumulator close() MUST be a suspending operation. Callers who need bounded shutdown can wrap with withTimeout().
 - **FR-015**: System MUST compute the safe watermark for a partition as MIN(inflight offset) - 1 when inflight entries exist, or the sequence last_value when none exist.
 - **FR-016**: System MUST NOT skip or reorder inflight registration relative to the main transaction — the inflight entry must be visible before the main transaction begins.
 - **FR-017**: System MUST restore the connection's autoCommit state to true after each produce operation completes (for pool return safety).
-- **FR-018**: System MUST support user-defined headers on producer records while reserving the `_otel_` prefix for trace context propagation.
-- **FR-019**: System MUST report batch flush failures via the onError callback and drop the failed batch (retry is the caller's responsibility).
+- **FR-018**: System MUST support user-defined headers on producer records. The `_otel_` key prefix is reserved for trace context propagation; constructing a ProducerRecord with any `_otel_`-prefixed header key MUST throw IllegalArgumentException immediately (fail-fast at record creation).
+- **FR-019**: System MUST report batch flush failures via the onError callback with signature `(Throwable, List<ProducerRecord>) -> Unit`, providing the exception and the complete list of failed records. No per-record granularity is provided (the batch is atomic). The failed batch is dropped — retry is the caller's responsibility.
 - **FR-020**: On transaction rollback, inflight markers MUST remain in the database until the retention job's GC pass removes entries older than 30 seconds.
 
 ### Key Entities
@@ -149,6 +149,7 @@ The producer resolves and caches topic configuration (partition count, compactio
 - **WatermarkTracker**: Computes the highest offset safe to read for a partition, consulting inflight markers and sequence state.
 - **TopicConfig (cached)**: Metadata about a topic (partition count, compacted flag, retention) cached per producer to avoid repeated lookups.
 - **Inflight Offset Entry**: A row in `pgmq_inflight_offsets` that marks an uncommitted offset, blocking consumer reads past that point.
+- **HeaderCodec**: Internal utility object (`internal/HeaderCodec`) responsible for serializing `Map<String, String>` to JSON (for JSONB INSERT) and deserializing JSON strings back to Map (shared by both producer and consumer paths).
 
 ## Success Criteria *(mandatory)*
 
@@ -168,8 +169,18 @@ The producer resolves and caches topic configuration (partition count, compactio
 
 - Phase 1 (foundation and admin) is complete: Flyway migrations, TopicAdmin, ConnectionManager, internal utilities (Naming, PartitionSelector, AdvisoryLocks) are all implemented and tested.
 - PostgreSQL 17 Alpine is the only target database. No other databases are supported.
-- The OTel Instrumentation class exists with at minimum a no-op implementation of `injectTraceContext()` and `extractTraceContext()` for header propagation. Full distributed tracing spans are out of scope.
+- The OTel Instrumentation class exists with `injectTraceContext()` and `extractTraceContext()` for header propagation plus active producer metric recording (`jpgmq.producer.latency_ms` histogram, `jpgmq.producer.batch_size` histogram). Full distributed tracing spans (creating/ending spans per produce call) are deferred to a later phase.
 - Kotlin Coroutines are available for BatchAccumulator async behavior. The Producer interface uses suspend functions.
 - The HikariCP connection pool is configured and ConnectionManager is operational.
 - The retention job (responsible for inflight GC) is NOT part of this phase — stale inflight markers will persist until that is implemented.
 - Consumer poll and offset commit are NOT part of this phase — watermark correctness is validated independently of consumer behavior.
+
+## Clarifications
+
+### Session 2026-05-01
+
+- Q: Should the Phase 2 producer emit metric recordings (latency, batch_size) or defer all observability? → A: Emit producer metrics (latency_ms, batch_size histograms) in Phase 2; defer only tracing spans to a later phase.
+- Q: Where should header JSON serialization/deserialization logic be owned? → A: Dedicated `internal/HeaderCodec` object with `toJson(Map<String, String>)` and `fromJson(String)` methods.
+- Q: How should reserved `_otel_` header prefix be enforced? → A: Fail-fast at ProducerRecord construction via `require()` throwing IllegalArgumentException.
+- Q: What is the batch failure callback contract? → A: Batch-level only: `(Throwable, List<ProducerRecord>) -> Unit` — entire failed batch returned. No per-record granularity (atomic transaction means partial success is impossible).
+- Q: Is there any topic config cache invalidation mechanism? → A: No invalidation. Cache is immutable for producer instance lifetime; restart required to pick up config changes (e.g., added partitions).
