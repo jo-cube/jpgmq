@@ -68,7 +68,9 @@ src/
 │   │   └── io/jpgmq/
 │   │       ├── JpgmqClient.kt              # Entry point / Builder
 │   │       ├── admin/
-│   │       │   └── TopicAdmin.kt            # createTopic, createConsumerGroup
+│   │       │   ├── TopicAdmin.kt            # createTopic, createConsumerGroup
+│   │       │   ├── TopicConfig.kt           # TopicConfig + TopicCreateResult
+│   │       │   └── ConsumerGroupConfig.kt   # ConsumerGroupConfig + ConsumerGroupCreateResult
 │   │       ├── connection/
 │   │       │   └── ConnectionManager.kt     # Pooled + Pinned connections
 │   │       └── internal/
@@ -81,11 +83,8 @@ src/
 ├── test/
 │   └── kotlin/
 │       └── io/jpgmq/
-│           ├── JpgmqClientIntegrationTest.kt    # Bootstrap integration tests
-│           ├── admin/
-│           │   └── TopicAdminIntegrationTest.kt # Topic & group integration tests
 │           ├── connection/
-│           │   └── ConnectionManagerTest.kt     # Connection lifecycle tests
+│           │   └── ConnectionManagerTest.kt     # Unit tests (mock DataSource)
 │           └── internal/
 │               ├── AdvisoryLocksTest.kt         # Unit tests
 │               ├── NamingTest.kt                # Unit tests
@@ -93,7 +92,13 @@ src/
 └── integrationTest/
     └── kotlin/
         └── io/jpgmq/
-            └── (integration tests with @Tag("integration"))
+            ├── JpgmqClientIntegrationTest.kt                # Bootstrap integration tests
+            ├── ConcurrencyIntegrationTest.kt                # Concurrent bootstrap + topic creation
+            ├── admin/
+            │   ├── TopicAdminIntegrationTest.kt             # Topic creation integration tests
+            │   └── TopicAdminConsumerGroupIntegrationTest.kt # Consumer group integration tests
+            └── connection/
+                └── ConnectionManagerIntegrationTest.kt      # Connection lifecycle integration tests
 ```
 
 **Structure Decision**: Single Gradle module, standard `src/main` + `src/test` layout with a custom `integrationTest` source set for Docker-dependent tests. Follows LLD §1 project structure exactly for Phase 1-relevant files only.

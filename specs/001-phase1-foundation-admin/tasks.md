@@ -54,17 +54,22 @@
 
 **Purpose**: Pure utility classes with no external dependencies — testable without a database
 
-### Implementation
+> **Note (Constitution XVI)**: Tests are developed first/alongside implementation. All tasks below are [P] (parallel) — write tests and implementation concurrently within each utility.
 
-- [ ] T009 [P] [US4] Implement `Naming` object in `src/main/kotlin/io/jpgmq/internal/Naming.kt` — `validateTopicName()` (regex `[a-z0-9_]+`), `topicTable()`, `partitionTable()`, `offsetSequence()`, `brinIndex()`, `keyIndex()` per contracts/internal-utilities.md
-- [ ] T010 [P] [US4] Implement `PartitionSelector` class in `src/main/kotlin/io/jpgmq/internal/PartitionSelector.kt` — Guava `Hashing.murmur3_32_fixed()` for non-null keys, `ThreadLocalRandom` for null keys, negative modulo correction per contracts/internal-utilities.md
-- [ ] T011 [P] [US4] Implement `AdvisoryLockClass` constants and `AdvisoryLocks` object in `src/main/kotlin/io/jpgmq/internal/AdvisoryLocks.kt` — key generation functions (`topicDdlKey`, `partitionKey`, `rebalanceKey`, `retentionKey`) and `Connection` extension functions (`advisoryLock`, `tryAdvisoryLock`, `releaseAdvisoryLock`) per contracts/internal-utilities.md
-
-### Unit Tests
+### Naming
 
 - [ ] T012 [P] [US4] Write unit tests in `src/test/kotlin/io/jpgmq/internal/NamingTest.kt` — validate valid names pass, invalid names throw, all naming functions produce correct output per contracts/internal-utilities.md examples
+- [ ] T009 [P] [US4] Implement `Naming` object in `src/main/kotlin/io/jpgmq/internal/Naming.kt` — `validateTopicName()` (regex `[a-z0-9_]+`), `topicTable()`, `partitionTable()`, `offsetSequence()`, `brinIndex()`, `keyIndex()` per contracts/internal-utilities.md
+
+### PartitionSelector
+
 - [ ] T013 [P] [US4] Write unit tests in `src/test/kotlin/io/jpgmq/internal/PartitionSelectorTest.kt` — determinism (same key/count = same partition), null key distribution, negative modulo handling, partitionCount=1 always returns 0, partitionCount=0 throws
+- [ ] T010 [P] [US4] Implement `PartitionSelector` class in `src/main/kotlin/io/jpgmq/internal/PartitionSelector.kt` — Guava `Hashing.murmur3_32_fixed()` for non-null keys, `ThreadLocalRandom` for null keys, negative modulo correction per contracts/internal-utilities.md
+
+### AdvisoryLocks
+
 - [ ] T014 [P] [US4] Write unit tests in `src/test/kotlin/io/jpgmq/internal/AdvisoryLocksTest.kt` — key generation determinism, different topics produce different keys, class constants are distinct, extension functions construct correct SQL
+- [ ] T011 [P] [US4] Implement `AdvisoryLockClass` constants and `AdvisoryLocks` object in `src/main/kotlin/io/jpgmq/internal/AdvisoryLocks.kt` — key generation functions (`topicDdlKey`, `partitionKey`, `rebalanceKey`, `retentionKey`) and `Connection` extension functions (`advisoryLock`, `tryAdvisoryLock`, `releaseAdvisoryLock`) per contracts/internal-utilities.md
 
 **Checkpoint**: `./gradlew test` passes — all internal utilities verified without Docker
 
@@ -159,7 +164,7 @@
 - **Phase 2 (Migration)**: Depends on Phase 1 (needs project structure for resource files)
 - **Phase 3 (Internal Utilities)**: Depends on Phase 1 only (no DB needed)
 - **Phase 4 (Connection Management)**: Depends on Phase 1 + Phase 2 (migration SQL must exist for `applyMigrations()`)
-- **Phase 5 (JpgmqClient)**: Depends on Phase 4 (uses ConnectionManager) + Phase 6 partially (references TopicAdmin)
+- **Phase 5 (JpgmqClient)**: Depends on Phase 4 (uses ConnectionManager) + Phase 6 (references TopicAdmin — must exist before JpgmqClient can compile)
 - **Phase 6 (Topic Creation)**: Depends on Phase 3 (Naming, AdvisoryLocks) + Phase 4 (ConnectionManager)
 - **Phase 7 (Consumer Group)**: Depends on Phase 6 (topic must exist)
 - **Phase 8 (Polish)**: Depends on all above
@@ -174,9 +179,9 @@ T009, T010, T011                             (parallel: independent utility file
 T012, T013, T014                             (parallel: independent unit test files)
 T015                                          (ConnectionManager implementation)
 T016, T017                                   (ConnectionManager tests)
-T018                                          (JpgmqClient — needs ConnectionManager + TopicAdmin shell)
 T020, T023                                   (parallel: data classes for admin package)
 T021                                          (createTopic — needs Naming, AdvisoryLocks, ConnectionManager)
+T018                                          (JpgmqClient — needs ConnectionManager + TopicAdmin)
 T024                                          (createConsumerGroup — needs createTopic working)
 T019, T022, T025                             (integration tests — can parallelize once implementations done)
 T026                                          (concurrency test — needs all above)
@@ -215,9 +220,10 @@ Task T023: "ConsumerGroupConfig.kt + ConsumerGroupCreateResult"
 
 1. **Scaffold** (T001–T007): Get `./gradlew build` working with empty source sets
 2. **Migration + Utilities** (T008–T014): Foundation layer — verify with `./gradlew test`
-3. **Connection + Client** (T015–T019): Core lifecycle — verify with integration tests
-4. **Topic Admin** (T020–T025): Full admin API — verify all CRUD scenarios
-5. **Validate** (T026–T029): Concurrency + full lifecycle confirmation
+3. **Connection** (T015–T017): Connection lifecycle — verify with integration tests
+4. **Topic Admin** (T020–T021, T023–T024): Admin API data classes + implementations
+5. **Client Bootstrap** (T018–T019): JpgmqClient wiring — verify with integration tests
+6. **Validate** (T022, T025–T029): Full integration + concurrency + lifecycle confirmation
 
 ### MVP Definition
 
