@@ -50,14 +50,22 @@ src/main/kotlin/io/jpgmq/
 
 ## Key design decisions an agent might get wrong
 
-- **Topic DDL is NOT managed by Flyway.** Only the `pgmq_*` metadata tables are Flyway-managed. Topic tables are created dynamically by `TopicAdmin` using `IF NOT EXISTS`, guarded by advisory locks.
+- **Topic DDL is NOT managed by Flyway.** Only the `pgmq_*` metadata tables are Flyway-managed. Topic tables are created dynamically by `TopicAdmin` using `IF NOT EXISTS`, guarded by blocking advisory locks.
+- **Topic creation uses `pg_advisory_lock` (blocking), not `pg_try_advisory_lock`.** Concurrent callers wait rather than fail. This ensures idempotency even under concurrent multi-instance startup.
 - **Consumers hold pinned connections** for the lifetime of their partition advisory locks. These must NOT be returned to the HikariCP pool — the session-scoped advisory lock would be released.
 - **`nextval` is called outside the transaction** (intentionally). Offset gaps from rollbacks are expected and documented.
-- **Inflight watermark pattern:** Producers INSERT into `pgmq_inflight_offsets` before inserting the record and DELETE it after commit — all within the same transaction. Consumers never read past `MIN(inflight offset) - 1`.
+- **Inflight watermark pattern:** Producers INSERT into `pgmq_inflight_offsets` with auto-commit (immediately visible to other sessions) BEFORE the main produce transaction. The inflight DELETE happens INSIDE the main transaction, so it disappears atomically on commit. On rollback, the stale marker remains until GC (eligible after 30s, actual cleanup depends on retention job interval — worst case ~90s with defaults). Consumers never read past `MIN(inflight offset) - 1`.
+- **Topics and consumer groups must be explicitly created** via `createTopic()` / `createConsumerGroup()` before use. There is no auto-creation on first produce/consume.
+- **Initial offset for 'latest' groups** accounts for PostgreSQL sequence `is_called` state. For unused sequences (empty partitions), committed_offset = `last_value - 1` so the first record produced is visible.
+- **Retention jobs are started by the consumer** assigned to a given partition, elected via advisory lock (class=4).
 - **Inline compaction:** For compacted topics, the DELETE of superseded records happens inside the producer's transaction, not in a background job. The retention job only handles tombstone expiry.
-- **Advisory lock key space** uses two-argument form `pg_try_advisory_lock(class, id)` with class constants 1–4 to namespace lock types.
+- **Advisory lock key space** uses two-argument form `pg_advisory_lock(class, id)` with class constants 1–4 to namespace lock types.
 - **OTel trace context** is stored in the `headers` JSONB column with `_otel_` prefix keys. Consumer spans are children of producer spans.
 - **Rebalance delay:** On join, the consumer waits `rebalance_delay_ms` (default 500ms) before triggering rebalance to batch concurrent joiners into one round.
+- **Rebalance epoch-polling:** Non-coordinator members detect assignment changes by comparing their local `rebalance_epoch` with the DB value during heartbeat cycles. This ensures ALL members converge on new assignments within one heartbeat interval.
+- **Stale member deletion never self-evicts.** The DELETE always excludes the current member's `member_id`.
+- **Offset commits are monotonically non-decreasing.** Committing an offset <= the current committed offset is a silent no-op, not an error.
+- **BatchAccumulator.close() is graceful.** It stops accepting new records, flushes remaining buffered records, and waits for completion before returning.
 
 ## Style conventions
 
