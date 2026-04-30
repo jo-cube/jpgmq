@@ -94,7 +94,7 @@ The library manages two categories of database connections: pooled connections (
 1. **Given** a ConnectionManager instance, **When** `withPooledConnection { }` is called, **Then** a connection from the HikariCP pool is provided for the duration of the block and automatically returned to the pool on completion.
 2. **Given** a ConnectionManager instance, **When** `acquirePinnedConnection()` is called, **Then** a connection is acquired directly from the underlying DataSource (not the HikariCP pool) with `autoCommit=true`.
 3. **Given** a pinned connection, **When** the caller holds it for an extended period, **Then** the connection is NOT returned to the pool and does NOT count against the pool maximum.
-4. **Given** a ConnectionManager instance, **When** `close()` is called, **Then** both the HikariCP pool and all tracked pinned connections are shut down.
+4. **Given** a ConnectionManager instance with active pinned connections, **When** `close()` is called, **Then** all tracked pinned connections are force-closed immediately (releasing advisory locks), the HikariCP pool is shut down, and no grace period is applied.
 5. **Given** a closed ConnectionManager, **When** any connection method is called, **Then** an `IllegalStateException` is thrown.
 
 ---
@@ -113,11 +113,11 @@ The library manages two categories of database connections: pooled connections (
 
 - **FR-001**: System MUST provide a `JpgmqClient.Builder` that accepts a `javax.sql.DataSource` and produces a configured client instance.
 - **FR-002**: System MUST apply Flyway migrations on `build()`, creating all `pgmq_*` metadata tables idempotently, guarded by Flyway's schema lock.
-- **FR-003**: System MUST provide a `createTopic()` operation that creates the parent partitioned table, all partition tables, offset sequences, BRIN indexes, and (for compacted topics) key indexes.
+- **FR-003**: System MUST provide a `createTopic()` operation that creates the parent partitioned table, all partition tables, offset sequences, BRIN indexes, and (for compacted topics) key indexes. Returns a sealed result: `Created` (topic was new) or `AlreadyExists(existingConfig)` (topic previously existed with its original configuration).
 - **FR-004**: System MUST protect topic DDL with a per-topic blocking advisory lock (`pg_advisory_lock`, class=1) so concurrent callers wait rather than fail.
 - **FR-005**: System MUST use `IF NOT EXISTS` for all topic DDL and `ON CONFLICT DO NOTHING` for metadata inserts, ensuring full idempotency.
 - **FR-006**: System MUST validate topic names against the pattern `[a-z0-9_]+` and partition counts against the range 1..256 before any DDL execution.
-- **FR-007**: System MUST provide a `createConsumerGroup()` operation that inserts a group registry row and initializes offset rows for all partitions of the referenced topic.
+- **FR-007**: System MUST provide a `createConsumerGroup()` operation that inserts a group registry row and initializes offset rows for all partitions of the referenced topic. Returns a sealed result: `Created` or `AlreadyExists(existingConfig)`.
 - **FR-008**: System MUST enforce that the referenced topic exists before creating a consumer group (fail with a clear error if not).
 - **FR-009**: System MUST initialize offsets for `LATEST` groups by reading each partition sequence's `last_value` and `is_called` state — using `last_value` if `is_called=true`, or `last_value - 1` if `is_called=false`.
 - **FR-010**: System MUST initialize offsets for `EARLIEST` groups to -1 for all partitions.
@@ -151,10 +151,20 @@ The library manages two categories of database connections: pooled connections (
 - **SC-007**: The library's metadata migration is limited exclusively to `pgmq_*` tables — no topic DDL appears in Flyway migrations.
 - **SC-008**: Integration tests pass reliably against a Docker Compose PostgreSQL 17 Alpine instance (port 5433).
 
+## Clarifications
+
+### Session 2026-05-01
+
+- Q: How should ConnectionManager handle pre-pooled DataSources (e.g., user passes HikariDataSource) given that pinned connections must bypass the pool? → A: Require raw/unpooled DataSource; reject if HikariDataSource detected at build time.
+- Q: What should ConnectionManager.close() do with outstanding pinned connections? → A: Force-close all tracked pinned connections immediately (no grace period). Advisory locks release atomically on connection close.
+- Q: When createTopic/createConsumerGroup is called with config that differs from an existing topic/group, what does the caller observe? → A: Return a sealed result (`Created` or `AlreadyExists(existingConfig)`) — no exception. Caller can inspect if needed.
+- Q: Should Phase 1 create placeholder directories/files for later-phase packages (producer, consumer, rebalance, etc.)? → A: No. Phase 1 creates only files with real implementation (connection/, admin/, internal/, JpgmqClient.kt, migration SQL). Future phases create their own files.
+- Q: What is the integration test cleanup strategy for topic objects created during tests? → A: UUID-suffixed topic names, no per-test cleanup. Rely on ephemeral Docker DB (fresh on each `test-up.sh`).
+
 ## Assumptions
 
 - PostgreSQL 17 Alpine is the only supported and tested database engine.
-- The developer provides a `javax.sql.DataSource` (e.g., from their own HikariCP pool or a simple `PGSimpleDataSource`). The library creates its own internal pool from this DataSource for pooled operations.
+- The developer MUST provide a raw/unpooled `javax.sql.DataSource` (e.g., `PGSimpleDataSource`). The builder rejects pre-pooled DataSources (e.g., `HikariDataSource`) with a clear error at build time. The library creates its own internal HikariCP pool wrapping this raw DataSource for pooled operations, and acquires pinned connections directly from the same raw DataSource.
 - Topic names and group IDs are chosen by the application developer and are not generated by the library.
 - The Docker Compose test environment exposes PostgreSQL on port 5433 with database `jpgmq_test`, user `jpgmq`, password `jpgmq`.
 - Gradle is the build system using Kotlin DSL (`build.gradle.kts`).
@@ -162,4 +172,5 @@ The library manages two categories of database connections: pooled connections (
 - OpenTelemetry is accepted as a dependency in Phase 1 (for the builder plumbing) but no spans or metrics are emitted in this phase.
 - Flyway is configured with `baselineOnMigrate = true` and migrations live in `src/main/resources/db/migration/`.
 - Integration tests are tagged `@Tag("integration")` and run via a separate Gradle `integrationTest` task.
+- Integration tests use UUID-suffixed topic names (e.g., `orders_${UUID}`) to avoid state bleed. No per-test cleanup is performed; the Docker Compose DB is ephemeral and recreated by `test-up.sh`.
 - Unit tests (Naming, PartitionSelector, AdvisoryLocks) require no infrastructure and run via the default `./gradlew test` task.
