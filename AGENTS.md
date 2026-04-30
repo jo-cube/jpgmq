@@ -73,3 +73,8 @@ src/main/kotlin/io/jpgmq/
 - Table/sequence naming: `topic_{name}`, `topic_{name}_p{n}`, `topic_{name}_p{n}_offset_seq`
 - All DDL is idempotent (`IF NOT EXISTS` / `ON CONFLICT DO NOTHING`)
 - The library must not start threads/coroutines without caller awareness; a default `CoroutineScope` is provided but callers may supply their own
+
+<!-- SPECKIT START -->
+For additional context about technologies to be used, project structure,
+shell commands, and other important information, read the current plan
+<!-- SPECKIT END -->
