@@ -1,0 +1,89 @@
+plugins {
+    kotlin("jvm") version "2.0.21"
+}
+
+group = "io.jpgmq"
+version = "0.1.0-SNAPSHOT"
+
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+// ─── Integration Test Source Set ────────────────────────────────────────────
+
+sourceSets {
+    create("integrationTest") {
+        compileClasspath += sourceSets.main.get().output
+        runtimeClasspath += sourceSets.main.get().output
+    }
+}
+
+val integrationTestImplementation by configurations.getting {
+    extendsFrom(configurations.implementation.get())
+}
+val integrationTestRuntimeOnly by configurations.getting {
+    extendsFrom(configurations.runtimeOnly.get())
+}
+
+// ─── Dependencies ───────────────────────────────────────────────────────────
+
+val hikariVersion = "5.1.0"
+val flywayVersion = "10.21.0"
+val jdbiVersion = "3.45.4"
+val guavaVersion = "33.3.1-jre"
+val slf4jVersion = "2.0.16"
+val otelVersion = "1.38.0"
+val coroutinesVersion = "1.9.0"
+val postgresJdbcVersion = "42.7.4"
+
+val junitVersion = "5.11.3"
+val mockkVersion = "1.13.13"
+val logbackVersion = "1.5.12"
+
+dependencies {
+    // Core
+    implementation("com.zaxxer:HikariCP:$hikariVersion")
+    implementation("org.flywaydb:flyway-core:$flywayVersion")
+    implementation("org.flywaydb:flyway-database-postgresql:$flywayVersion")
+    implementation("org.jdbi:jdbi3-core:$jdbiVersion")
+    implementation("com.google.guava:guava:$guavaVersion")
+    implementation("org.slf4j:slf4j-api:$slf4jVersion")
+    implementation("io.opentelemetry:opentelemetry-api:$otelVersion")
+    implementation("io.opentelemetry:opentelemetry-sdk:$otelVersion")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutinesVersion")
+    implementation("org.postgresql:postgresql:$postgresJdbcVersion")
+
+    // Test (unit)
+    testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
+    testImplementation("io.mockk:mockk:$mockkVersion")
+    testRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
+
+    // Integration test
+    integrationTestImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
+    integrationTestRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
+}
+
+// ─── Test Configuration ─────────────────────────────────────────────────────
+
+tasks.test {
+    useJUnitPlatform {
+        excludeTags("integration")
+    }
+}
+
+tasks.register<Test>("integrationTest") {
+    description = "Runs integration tests against Docker Compose Postgres."
+    group = "verification"
+    testClassesDirs = sourceSets["integrationTest"].output.classesDirs
+    classpath = sourceSets["integrationTest"].runtimeClasspath
+    useJUnitPlatform {
+        includeTags("integration")
+    }
+    shouldRunAfter(tasks.test)
+}

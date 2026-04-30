@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: jpgmq
+      POSTGRES_PASSWORD: jpgmq
+      POSTGRES_DB: jpgmq_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jpgmq -d jpgmq_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+    tmpfs:
+      - /var/lib/postgresql/data
