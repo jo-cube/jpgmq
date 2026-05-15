@@ -135,6 +135,7 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 1. **Given** watermark is 10 and committed_offset is 5 for partition 0, **When** lag() is called, **Then** it returns {0: 5}.
 2. **Given** a consumer is assigned partitions {0, 2}, **When** assignedPartitions() is called, **Then** it returns the set {0, 2}.
 3. **Given** a consumer has not yet stabilized (status='joining'), **When** assignedPartitions() is called, **Then** it returns an empty set.
+4. **Given** a consumer has not yet stabilized (status='joining'), **When** lag() is called, **Then** it returns an empty map.
 
 ---
 
@@ -147,24 +148,35 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 - What happens if two members simultaneously detect the same stale member? The rebalance advisory lock serializes execution; the second rebalance is a no-op if the stale member is already removed.
 - What happens when all members crash simultaneously? No heartbeats remain. The first member to restart and join sees no stale members (they were never cleaned up), but `createConsumerGroup` offsets persist, so it resumes from last committed position.
 
+## Clarifications
+
+### Session 2026-05-15
+
+- Q: Should Consumer.join() happen eagerly during construction or lazily on first poll()? → A: Eager — join() executes during JpgmqClient.createConsumer(); consumer is STABLE before being returned to caller.
+- Q: What is the exact shutdown ordering when Consumer.close() is called? → A: Cancel heartbeat → stop PartitionFetchers → close pinned connections (releasing locks) → delete membership → trigger rebalance.
+- Q: When applying a new assignment, should revoked partitions be fully released before acquiring new ones? → A: Sequential — fully release all revoked partitions (stop fetcher, close pinned conn) first, then acquire all new partition locks and start fetchers.
+- Q: Where should the mapping from partition number to pinned connection be tracked? → A: RebalanceCoordinator owns a Map<Int, PartitionFetcher> where each fetcher holds its pinned connection. ConnectionManager remains a low-level connection factory without partition-assignment awareness.
+- Q: What should lag() return when the consumer is in JOINING state? → A: Empty map {} — consistent with assignedPartitions() returning empty set during joining.
+
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: System MUST provide a `Consumer` interface with `poll()`, `commit()`, `commitAll()`, `lag()`, and `assignedPartitions()` methods.
+- **FR-001**: System MUST provide a `Consumer` interface with `poll()`, `commit()`, `commitAll()`, `lag()`, and `assignedPartitions()` methods. Consumer construction (`JpgmqClient.createConsumer()`) eagerly executes `join()` — the returned consumer is in STABLE state with partitions assigned before the factory method returns.
 - **FR-002**: System MUST implement `ConsumerConfig` with configurable `groupId`, `topicName`, `pollTimeoutMs`, `maxRecordsPerPartition`, `heartbeatIntervalMs`, and `sessionTimeoutMs`.
 - **FR-003**: System MUST implement `ConsumerRecord` containing `topicName`, `partitionNum`, `offset`, `key`, `value`, `headers` (with `_otel_` keys stripped), and `producedAt`.
 - **FR-004**: System MUST implement `OffsetStore` that reads and writes committed offsets with monotonicity enforcement (backward/equal commits are silent no-ops).
 - **FR-005**: System MUST implement `PartitionFetcher` that queries records from a single partition using a pinned connection, respecting the watermark upper bound and committed_offset lower bound.
 - **FR-006**: System MUST implement `RebalanceCoordinator` supporting join (with rebalance_delay_ms pause), sticky round-robin assignment, and graceful leave.
 - **FR-007**: System MUST implement `MembershipHeartbeat` that periodically updates heartbeat_at, detects epoch changes (triggering assignment re-application), detects stale members, and triggers rebalance when stale members are found.
-- **FR-008**: System MUST enforce partition ownership via session-scoped advisory locks (class=2) held on pinned connections that are never returned to the HikariCP pool.
+- **FR-008**: System MUST enforce partition ownership via session-scoped advisory locks (class=2) held on pinned connections that are never returned to the HikariCP pool. When applying new assignments, revoked partitions MUST be fully released (fetcher stopped, pinned connection closed) before acquiring locks for newly assigned partitions (sequential, not concurrent).
 - **FR-009**: System MUST ensure stale-member deletion never self-evicts the current member (DELETE always excludes own member_id).
 - **FR-010**: System MUST pause fetching (return empty from poll()) while consumer status is 'joining' (not yet stable).
 - **FR-011**: System MUST propagate rebalance assignments to all members within one heartbeat interval via epoch-based polling.
 - **FR-012**: System MUST use blocking advisory lock (pg_advisory_lock, class=3) to serialize rebalance execution per (group, topic).
-- **FR-013**: System MUST implement `lag()` returning watermark - committed_offset per assigned partition.
+- **FR-013**: System MUST implement `lag()` returning watermark - committed_offset per assigned partition. Returns an empty map when the consumer is in JOINING state or has no partitions assigned.
 - **FR-014**: System MUST implement `assignedPartitions()` returning the current partition set.
+- **FR-015**: System MUST implement `Consumer.close()` with the following ordered shutdown sequence: (1) cancel heartbeat coroutine, (2) stop all PartitionFetchers, (3) close pinned connections (releasing advisory locks), (4) delete membership row, (5) trigger rebalance for remaining group members.
 
 ### Key Entities
 
@@ -172,7 +184,7 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 - **ConsumerRecord**: An individual message fetched from a partition, with metadata.
 - **OffsetStore**: Manages the committed_offset state per (group, topic, partition) with monotonic-only advancement.
 - **PartitionFetcher**: Executes range queries on a single partition table via a pinned connection, bounded by watermark.
-- **RebalanceCoordinator**: Manages group membership, runs sticky round-robin assignment, and handles join/leave/rebalance lifecycle.
+- **RebalanceCoordinator**: Manages group membership, runs sticky round-robin assignment, handles join/leave/rebalance lifecycle, and owns the `Map<Int, PartitionFetcher>` that tracks pinned connection ownership per partition.
 - **MembershipHeartbeat**: Background loop maintaining liveness, detecting epoch drift, and evicting stale peers.
 - **Pinned Connection**: A raw JDBC connection (not from HikariCP pool) holding a session-scoped advisory lock for the duration of a partition assignment.
 
