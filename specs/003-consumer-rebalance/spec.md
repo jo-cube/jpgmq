@@ -152,7 +152,7 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 
 ### Session 2026-05-15
 
-- Q: Should Consumer.join() happen eagerly during construction or lazily on first poll()? → A: Eager — join() executes during JpgmqClient.createConsumer(); consumer is STABLE before being returned to caller.
+- Q: Should Consumer.join() happen eagerly during construction or lazily on first poll()? → A: Eager — join() executes during JpgmqClient.consumer(); consumer is STABLE before being returned to caller.
 - Q: What is the exact shutdown ordering when Consumer.close() is called? → A: Cancel heartbeat → stop PartitionFetchers → close pinned connections (releasing locks) → delete membership → trigger rebalance.
 - Q: When applying a new assignment, should revoked partitions be fully released before acquiring new ones? → A: Sequential — fully release all revoked partitions (stop fetcher, close pinned conn) first, then acquire all new partition locks and start fetchers.
 - Q: Where should the mapping from partition number to pinned connection be tracked? → A: RebalanceCoordinator owns a Map<Int, PartitionFetcher> where each fetcher holds its pinned connection. ConnectionManager remains a low-level connection factory without partition-assignment awareness.
@@ -162,7 +162,7 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 
 ### Functional Requirements
 
-- **FR-001**: System MUST provide a `Consumer` interface with `poll()`, `commit()`, `commitAll()`, `lag()`, and `assignedPartitions()` methods. Consumer construction (`JpgmqClient.createConsumer()`) eagerly executes `join()` — the returned consumer is in STABLE state with partitions assigned before the factory method returns.
+- **FR-001**: System MUST provide a `Consumer` interface with `poll()`, `commit()`, `commitAll()`, `lag()`, and `assignedPartitions()` methods. Consumer construction (`JpgmqClient.consumer()`) eagerly executes `join()` — the returned consumer is in STABLE state with partitions assigned before the factory method returns.
 - **FR-002**: System MUST implement `ConsumerConfig` with configurable `groupId`, `topicName`, `pollTimeoutMs`, `maxRecordsPerPartition`, `heartbeatIntervalMs`, and `sessionTimeoutMs`.
 - **FR-003**: System MUST implement `ConsumerRecord` containing `topicName`, `partitionNum`, `offset`, `key`, `value`, `headers` (with `_otel_` keys stripped), and `producedAt`.
 - **FR-004**: System MUST implement `OffsetStore` that reads and writes committed offsets with monotonicity enforcement (backward/equal commits are silent no-ops).

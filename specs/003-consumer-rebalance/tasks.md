@@ -39,7 +39,7 @@
 **CRITICAL**: No user story work can begin until this phase is complete.
 
 - [ ] T006 Implement `OffsetStore` (getCommitted, commit, commitAll with monotonic guard) in `src/main/kotlin/io/jpgmq/consumer/OffsetStore.kt`
-- [ ] T007 Implement `PartitionFetcher` (raw JDBC fetch on pinned connection, watermark-bounded, OTel extraction, `_otel_` header stripping) in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
+- [ ] T007 Implement `PartitionFetcher` (raw JDBC fetch on pinned connection, committed_offset lower bound, watermark upper bound, OTel extraction, `_otel_` header stripping) in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
 - [ ] T008 [P] Add consumer metrics to existing `Instrumentation` class (recordConsumerLag, recordPollLatency, recordRebalance) in `src/main/kotlin/io/jpgmq/otel/Instrumentation.kt`
 - [ ] T009 Add `CoroutineScope` parameter to `JpgmqClient` constructor and Builder, update `close()` to cancel scope in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
 
@@ -64,7 +64,7 @@
 
 ### Tests for User Story 1
 
-- [ ] T016 [P] [US1] Unit test `StickyRoundRobinTest` — verify: single member gets all, balanced distribution, sticky retention on member leave, empty members throws, new member gets freed partitions in `src/test/kotlin/io/jpgmq/rebalance/StickyRoundRobinTest.kt`
+- [ ] T016 [P] [US1] Unit test `StickyRoundRobinTest` — verify: single member gets all, balanced distribution, sticky retention on member leave, empty members throws, new member gets freed partitions, more members than partitions assigns zero to extras in `src/test/kotlin/io/jpgmq/rebalance/StickyRoundRobinTest.kt`
 - [ ] T017 [P] [US1] Unit test `OffsetStoreTest` — verify: getCommitted returns value, commit advances offset, commit with lower offset is no-op, missing row throws IllegalStateException in `src/test/kotlin/io/jpgmq/consumer/OffsetStoreTest.kt`
 - [ ] T018 [US1] Integration test `ConsumerIntegrationTest` — scenarios: poll returns records from earliest, resume from committed offset after recreate, poll timeout returns empty, latest group skips existing records in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
 
@@ -94,7 +94,7 @@
 
 ### Tests for User Story 3
 
-- [ ] T020 [US3] Integration test `RebalanceCoordinatorIntegrationTest` — scenarios: 2 consumers get 2 partitions each (no overlap), 3rd consumer triggers redistribution (sticky: existing kept), graceful leave redistributes to remaining, joining consumer returns empty from poll() until stable in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [ ] T020 [US3] Integration test `RebalanceCoordinatorIntegrationTest` — scenarios: 2 consumers get 2 partitions each (no overlap), 3rd consumer triggers redistribution (sticky: existing kept), graceful leave redistributes to remaining, joining consumer returns empty from poll() until stable, sole consumer leaves → assignments cleared (no partitions assigned to anyone) in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 - [ ] T021 [US3] Integration test in `RebalanceCoordinatorIntegrationTest` — verify: rebalance advisory lock serializes concurrent rebalance attempts, partition advisory locks prevent double-assignment in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 
 **Checkpoint**: Multi-consumer horizontal scaling verified — partitions balance correctly.
@@ -181,8 +181,8 @@
 **Purpose**: End-to-end validation, cross-story verification, and final quality checks.
 
 - [ ] T029 [P] E2E test `ProducerConsumerE2ETest` — produce N records across partitions → single consumer polls all → verify order within each partition → verify total count → commit all → recreate consumer → verify no re-delivery in `src/integrationTest/kotlin/io/jpgmq/e2e/ProducerConsumerE2ETest.kt`
-- [ ] T030 [P] E2E test `RebalanceE2ETest` — multi-consumer: 3 consumers on 4-partition topic, verify all partitions covered, crash one (close pinned connection), verify reassignment within sessionTimeout + heartbeat, verify epoch convergence across all survivors in `src/integrationTest/kotlin/io/jpgmq/e2e/RebalanceE2ETest.kt`
-- [ ] T031 E2E test `RebalanceE2ETest` — performance: poll and commit 10,000 records under 5 seconds (SC-001 verification) in `src/integrationTest/kotlin/io/jpgmq/e2e/RebalanceE2ETest.kt`
+- [ ] T030 [P] E2E test `RebalanceE2ETest` — multi-consumer: 3 consumers on 4-partition topic, verify all partitions covered, crash one (close pinned connection), verify reassignment within sessionTimeout + heartbeat, verify epoch convergence across all survivors, all members crash simultaneously → first restart resumes from last committed offset in `src/integrationTest/kotlin/io/jpgmq/e2e/RebalanceE2ETest.kt`
+- [ ] T031 E2E test `ProducerConsumerE2ETest` — performance: poll and commit 10,000 records under 5 seconds (SC-001 verification) in `src/integrationTest/kotlin/io/jpgmq/e2e/ProducerConsumerE2ETest.kt`
 - [ ] T032 Verify all unit tests pass without Docker: `./gradlew test`
 - [ ] T033 Verify all integration tests pass with Docker Compose: `./gradlew integrationTest`
 
