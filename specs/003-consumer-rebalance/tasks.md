@@ -24,11 +24,11 @@
 
 **Purpose**: All pure-logic components with zero database or infrastructure dependencies. Unit-testable in isolation.
 
-- [ ] T001 [P] Create `ConsumerConfig` data class with validation in `src/main/kotlin/io/jpgmq/consumer/ConsumerConfig.kt`
-- [ ] T002 [P] Create `ConsumerRecord` data class with `equals`/`hashCode` for `ByteArray` fields in `src/main/kotlin/io/jpgmq/consumer/ConsumerRecord.kt`
-- [ ] T003 [P] Create `MemberStatus` enum (JOINING, STABLE, LEAVING) in `src/main/kotlin/io/jpgmq/rebalance/MemberStatus.kt`
-- [ ] T004 [P] Implement `StickyRoundRobin` object with pure `assign()` function in `src/main/kotlin/io/jpgmq/rebalance/StickyRoundRobin.kt`
-- [ ] T005 [P] Create `Consumer` interface (poll, commit, commitAll, lag, assignedPartitions) in `src/main/kotlin/io/jpgmq/consumer/Consumer.kt`
+- [X] T001 [P] Create `ConsumerConfig` data class with validation in `src/main/kotlin/io/jpgmq/consumer/ConsumerConfig.kt`
+- [X] T002 [P] Create `ConsumerRecord` data class with `equals`/`hashCode` for `ByteArray` fields in `src/main/kotlin/io/jpgmq/consumer/ConsumerRecord.kt`
+- [X] T003 [P] Create `MemberStatus` enum (JOINING, STABLE, LEAVING) in `src/main/kotlin/io/jpgmq/rebalance/MemberStatus.kt`
+- [X] T004 [P] Implement `StickyRoundRobin` object with pure `assign()` function in `src/main/kotlin/io/jpgmq/rebalance/StickyRoundRobin.kt`
+- [X] T005 [P] Create `Consumer` interface (poll, commit, commitAll, lag, assignedPartitions) in `src/main/kotlin/io/jpgmq/consumer/Consumer.kt`
 
 ---
 
@@ -38,10 +38,10 @@
 
 **CRITICAL**: No user story work can begin until this phase is complete.
 
-- [ ] T006 Implement `OffsetStore` (getCommitted, commit, commitAll with monotonic guard) in `src/main/kotlin/io/jpgmq/consumer/OffsetStore.kt`
-- [ ] T007 Implement `PartitionFetcher` (raw JDBC fetch on pinned connection, committed_offset lower bound, watermark upper bound, OTel extraction, `_otel_` header stripping) in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
-- [ ] T008 [P] Add consumer metrics to existing `Instrumentation` class (recordConsumerLag, recordPollLatency, recordRebalance) in `src/main/kotlin/io/jpgmq/otel/Instrumentation.kt`
-- [ ] T009 Add `CoroutineScope` parameter to `JpgmqClient` constructor and Builder, update `close()` to cancel scope in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
+- [X] T006 Implement `OffsetStore` (getCommitted, commit, commitAll with monotonic guard) in `src/main/kotlin/io/jpgmq/consumer/OffsetStore.kt`
+- [X] T007 Implement `PartitionFetcher` (raw JDBC fetch on pinned connection, committed_offset lower bound, watermark upper bound, OTel extraction, `_otel_` header stripping) in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
+- [X] T008 [P] Add consumer metrics to existing `Instrumentation` class (recordConsumerLag, recordPollLatency, recordRebalance) in `src/main/kotlin/io/jpgmq/otel/Instrumentation.kt`
+- [X] T009 Add `CoroutineScope` parameter to `JpgmqClient` constructor and Builder, update `close()` to cancel scope in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
 
 **Checkpoint**: Leaf components ready — consumer orchestration can now be built on top.
 
@@ -55,18 +55,18 @@
 
 ### Implementation for User Story 1
 
-- [ ] T010 [US1] Implement `RebalanceCoordinator` — constructor, `join()` (INSERT membership, read rebalance_delay_ms, delay, runRebalance), `leave()` (release locks, DELETE membership, final rebalance) in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
-- [ ] T011 [US1] Implement `RebalanceCoordinator.runRebalance()` — acquire blocking advisory lock (class=3), fetch active members, fetch current assignments, call StickyRoundRobin.assign(), write assignments atomically (DELETE+INSERT), set members stable, release lock in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
-- [ ] T012 [US1] Implement `RebalanceCoordinator.applyNewAssignment()` — read own assignments from DB, release revoked partition locks (close pinned connections), acquire new partition locks (pg_try_advisory_lock class=2), create/destroy PartitionFetchers in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
-- [ ] T013 [US1] Implement `MembershipHeartbeat.start()` — coroutine loop: update heartbeat_at, check epoch (applyNewAssignment if changed), check+delete stale members (excluding self), trigger runRebalance if stale found in `src/main/kotlin/io/jpgmq/rebalance/MembershipHeartbeat.kt`
-- [ ] T014 [US1] Implement `ConsumerImpl` — constructor validation (group exists, topic matches), generate memberId, create RebalanceCoordinator, call join(), start heartbeat, implement poll() (status gate + time-bounded loop with 100ms delay), commit(), commitAll(), close() (cancel heartbeat → stop fetchers → close pinned conns → delete membership → final rebalance) in `src/main/kotlin/io/jpgmq/consumer/ConsumerImpl.kt`
-- [ ] T015 [US1] Implement `JpgmqClient.consumer()` suspend factory method — create ConsumerImpl, call coordinator.join(), return ready Consumer in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
+- [X] T010 [US1] Implement `RebalanceCoordinator` — constructor, `join()` (INSERT membership, read rebalance_delay_ms, delay, runRebalance), `leave()` (release locks, DELETE membership, final rebalance) in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
+- [X] T011 [US1] Implement `RebalanceCoordinator.runRebalance()` — acquire blocking advisory lock (class=3), fetch active members, fetch current assignments, call StickyRoundRobin.assign(), write assignments atomically (DELETE+INSERT), set members stable, release lock in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
+- [X] T012 [US1] Implement `RebalanceCoordinator.applyNewAssignment()` — read own assignments from DB, release revoked partition locks (close pinned connections), acquire new partition locks (pg_try_advisory_lock class=2), create/destroy PartitionFetchers in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
+- [X] T013 [US1] Implement `MembershipHeartbeat.start()` — coroutine loop: update heartbeat_at, check epoch (applyNewAssignment if changed), check+delete stale members (excluding self), trigger runRebalance if stale found in `src/main/kotlin/io/jpgmq/rebalance/MembershipHeartbeat.kt`
+- [X] T014 [US1] Implement `ConsumerImpl` — constructor validation (group exists, topic matches), generate memberId, create RebalanceCoordinator, call join(), start heartbeat, implement poll() (status gate + time-bounded loop with 100ms delay), commit(), commitAll(), close() (cancel heartbeat → stop fetchers → close pinned conns → delete membership → final rebalance) in `src/main/kotlin/io/jpgmq/consumer/ConsumerImpl.kt`
+- [X] T015 [US1] Implement `JpgmqClient.consumer()` suspend factory method — create ConsumerImpl, call coordinator.join(), return ready Consumer in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
 
 ### Tests for User Story 1
 
-- [ ] T016 [P] [US1] Unit test `StickyRoundRobinTest` — verify: single member gets all, balanced distribution, sticky retention on member leave, empty members throws, new member gets freed partitions, more members than partitions assigns zero to extras in `src/test/kotlin/io/jpgmq/rebalance/StickyRoundRobinTest.kt`
-- [ ] T017 [P] [US1] Unit test `OffsetStoreTest` — verify: getCommitted returns value, commit advances offset, commit with lower offset is no-op, missing row throws IllegalStateException in `src/test/kotlin/io/jpgmq/consumer/OffsetStoreTest.kt`
-- [ ] T018 [US1] Integration test `ConsumerIntegrationTest` — scenarios: poll returns records from earliest, resume from committed offset after recreate, poll timeout returns empty, latest group skips existing records in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
+- [X] T016 [P] [US1] Unit test `StickyRoundRobinTest` — verify: single member gets all, balanced distribution, sticky retention on member leave, empty members throws, new member gets freed partitions, more members than partitions assigns zero to extras in `src/test/kotlin/io/jpgmq/rebalance/StickyRoundRobinTest.kt`
+- [X] T017 [P] [US1] Unit test `OffsetStoreTest` — verify: getCommitted returns value, commit advances offset, commit with lower offset is no-op, missing row throws IllegalStateException in `src/test/kotlin/io/jpgmq/consumer/OffsetStoreTest.kt`
+- [X] T018 [US1] Integration test `ConsumerIntegrationTest` — scenarios: poll returns records from earliest, resume from committed offset after recreate, poll timeout returns empty, latest group skips existing records in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
 
 **Checkpoint**: Single consumer poll-commit-resume loop fully functional and tested.
 
@@ -80,7 +80,7 @@
 
 ### Tests for User Story 2
 
-- [ ] T019 [US2] Integration test in `ConsumerIntegrationTest` — add scenarios: inflight offset at 5 blocks reads beyond 4, inflight at 3 with records 1–10 returns only 1–2, no inflight allows reading all records in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
+- [X] T019 [US2] Integration test in `ConsumerIntegrationTest` — add scenarios: inflight offset at 5 blocks reads beyond 4, inflight at 3 with records 1–10 returns only 1–2, no inflight allows reading all records in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
 
 **Checkpoint**: Watermark safety verified — consumers never observe uncommitted producer writes.
 
@@ -94,8 +94,8 @@
 
 ### Tests for User Story 3
 
-- [ ] T020 [US3] Integration test `RebalanceCoordinatorIntegrationTest` — scenarios: 2 consumers get 2 partitions each (no overlap), 3rd consumer triggers redistribution (sticky: existing kept), graceful leave redistributes to remaining, joining consumer returns empty from poll() until stable, sole consumer leaves → assignments cleared (no partitions assigned to anyone) in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
-- [ ] T021 [US3] Integration test in `RebalanceCoordinatorIntegrationTest` — verify: rebalance advisory lock serializes concurrent rebalance attempts, partition advisory locks prevent double-assignment in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [X] T020 [US3] Integration test `RebalanceCoordinatorIntegrationTest` — scenarios: 2 consumers get 2 partitions each (no overlap), 3rd consumer triggers redistribution (sticky: existing kept), graceful leave redistributes to remaining, joining consumer returns empty from poll() until stable, sole consumer leaves → assignments cleared (no partitions assigned to anyone) in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [X] T021 [US3] Integration test in `RebalanceCoordinatorIntegrationTest` — verify: rebalance advisory lock serializes concurrent rebalance attempts, partition advisory locks prevent double-assignment in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 
 **Checkpoint**: Multi-consumer horizontal scaling verified — partitions balance correctly.
 
@@ -109,7 +109,7 @@
 
 ### Tests for User Story 4
 
-- [ ] T022 [US4] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: member with expired heartbeat is deleted by active member, stale member's partitions are reassigned, member within timeout is NOT removed, stale-member DELETE never self-evicts in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [X] T022 [US4] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: member with expired heartbeat is deleted by active member, stale member's partitions are reassigned, member within timeout is NOT removed, stale-member DELETE never self-evicts in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 
 **Checkpoint**: Crash recovery verified — stale consumers evicted within timeout.
 
@@ -123,7 +123,7 @@
 
 ### Tests for User Story 5
 
-- [ ] T023 [US5] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: non-coordinator detects epoch > local and re-applies assignments, member missing multiple epochs applies latest directly, lock release and acquisition on epoch-driven reassignment in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [X] T023 [US5] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: non-coordinator detects epoch > local and re-applies assignments, member missing multiple epochs applies latest directly, lock release and acquisition on epoch-driven reassignment in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 
 **Checkpoint**: Epoch convergence verified — all members align within one heartbeat cycle.
 
@@ -137,7 +137,7 @@
 
 ### Tests for User Story 6
 
-- [ ] T024 [US6] Integration test in `ConsumerIntegrationTest` — scenarios: commit offset 5 after committed=10 is no-op, commit equal offset is no-op, commit higher offset advances, commit 1000x with same offset produces no errors in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
+- [X] T024 [US6] Integration test in `ConsumerIntegrationTest` — scenarios: commit offset 5 after committed=10 is no-op, commit equal offset is no-op, commit higher offset advances, commit 1000x with same offset produces no errors in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
 
 **Checkpoint**: Monotonicity guarantee verified — no accidental offset regression.
 
@@ -151,7 +151,7 @@
 
 ### Tests for User Story 7
 
-- [ ] T025 [US7] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: consumer A holds lock → consumer B cannot acquire same partition, close pinned connection → lock released → consumer B acquires, rebalance revocation closes pinned connection and releases lock in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
+- [X] T025 [US7] Integration test in `RebalanceCoordinatorIntegrationTest` — scenarios: consumer A holds lock → consumer B cannot acquire same partition, close pinned connection → lock released → consumer B acquires, rebalance revocation closes pinned connection and releases lock in `src/integrationTest/kotlin/io/jpgmq/rebalance/RebalanceCoordinatorIntegrationTest.kt`
 
 **Checkpoint**: Exclusive partition ownership verified — advisory locks enforce single-owner invariant.
 

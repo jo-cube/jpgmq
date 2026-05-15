@@ -23,15 +23,22 @@ class AdvisoryLocksTest {
 
     @Test
     fun `partitionKey is deterministic`() {
-        val key1 = AdvisoryLocks.partitionKey("orders", 3)
-        val key2 = AdvisoryLocks.partitionKey("orders", 3)
+        val key1 = AdvisoryLocks.partitionKey("group1", "orders", 3)
+        val key2 = AdvisoryLocks.partitionKey("group1", "orders", 3)
         assertEquals(key1, key2)
     }
 
     @Test
     fun `partitionKey differs for different partitions`() {
-        val key1 = AdvisoryLocks.partitionKey("orders", 0)
-        val key2 = AdvisoryLocks.partitionKey("orders", 1)
+        val key1 = AdvisoryLocks.partitionKey("group1", "orders", 0)
+        val key2 = AdvisoryLocks.partitionKey("group1", "orders", 1)
+        assertNotEquals(key1, key2)
+    }
+
+    @Test
+    fun `partitionKey differs for different groups`() {
+        val key1 = AdvisoryLocks.partitionKey("group1", "orders", 0)
+        val key2 = AdvisoryLocks.partitionKey("group2", "orders", 0)
         assertNotEquals(key1, key2)
     }
 
@@ -50,10 +57,17 @@ class AdvisoryLocksTest {
     }
 
     @Test
-    fun `retentionKey equals partitionKey`() {
+    fun `retentionKey is deterministic`() {
+        val key1 = AdvisoryLocks.retentionKey("orders", 5)
+        val key2 = AdvisoryLocks.retentionKey("orders", 5)
+        assertEquals(key1, key2)
+    }
+
+    @Test
+    fun `retentionKey differs from partitionKey`() {
         val retKey = AdvisoryLocks.retentionKey("orders", 5)
-        val partKey = AdvisoryLocks.partitionKey("orders", 5)
-        assertEquals(retKey, partKey)
+        val partKey = AdvisoryLocks.partitionKey("group1", "orders", 5)
+        assertNotEquals(retKey, partKey)
     }
 
     // ─── Class Constants Are Distinct ───────────────────────────────────────

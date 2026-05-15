@@ -16,17 +16,17 @@ object AdvisoryLocks {
     /** Key for topic DDL lock: hash of topic name. */
     fun topicDdlKey(topicName: String): Int = topicName.hashCode()
 
-    /** Key for partition consumer lock: combined topic + partition hash. */
-    fun partitionKey(topicName: String, partitionNum: Int): Int =
-        (topicName.hashCode() shl 16) or (partitionNum and 0xFFFF)
+    /** Key for partition consumer lock: combined group + topic + partition hash. */
+    fun partitionKey(groupId: String, topicName: String, partitionNum: Int): Int =
+        ("$groupId:$topicName:$partitionNum").hashCode()
 
     /** Key for rebalance lock: hash of group + topic. */
     fun rebalanceKey(groupId: String, topicName: String): Int =
         (groupId + topicName).hashCode()
 
-    /** Key for retention lock: same as partitionKey. */
+    /** Key for retention lock: hash of topic + partition (global, not group-scoped). */
     fun retentionKey(topicName: String, partitionNum: Int): Int =
-        partitionKey(topicName, partitionNum)
+        ("retention:$topicName:$partitionNum").hashCode()
 }
 
 /** Extension: Acquire blocking advisory lock (waits). */

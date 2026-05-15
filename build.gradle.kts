@@ -87,4 +87,7 @@ tasks.register<Test>("integrationTest") {
         includeTags("integration")
     }
     shouldRunAfter(tasks.test)
+    testLogging {
+        showStandardStreams = true
+    }
 }

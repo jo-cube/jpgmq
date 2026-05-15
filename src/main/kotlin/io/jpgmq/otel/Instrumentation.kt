@@ -4,6 +4,7 @@ import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
+import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.LongHistogram
 import io.opentelemetry.context.Context
 import io.opentelemetry.context.propagation.TextMapGetter
@@ -37,6 +38,26 @@ class Instrumentation(private val otel: OpenTelemetry) {
         .setDescription("Number of records per batch flush")
         .setUnit("records")
         .ofLongs()
+        .build()
+
+    // ─── Consumer Metrics ───────────────────────────────────────────────────────
+
+    private val consumerLagGauge: LongHistogram = meter
+        .histogramBuilder("jpgmq.consumer.lag")
+        .setDescription("Consumer lag per partition (watermark - committed)")
+        .setUnit("records")
+        .ofLongs()
+        .build()
+
+    private val pollLatencyHistogram: DoubleHistogram = meter
+        .histogramBuilder("jpgmq.consumer.poll_latency_ms")
+        .setDescription("End-to-end poll() duration including wait")
+        .setUnit("ms")
+        .build()
+
+    private val rebalanceCounter = meter
+        .counterBuilder("jpgmq.consumer.rebalance_total")
+        .setDescription("Number of rebalance rounds executed")
         .build()
 
     /**
@@ -79,6 +100,34 @@ class Instrumentation(private val otel: OpenTelemetry) {
      */
     fun recordBatchSize(size: Long) {
         batchSizeHistogram.record(size)
+    }
+
+    /**
+     * Record consumer lag for a partition.
+     * Emitted after each successful fetch.
+     */
+    fun recordConsumerLag(groupId: String, topicName: String, partitionNum: Int, lag: Long) {
+        val attrs = Attributes.of(
+            AttributeKey.stringKey("jpgmq.group_id"), groupId,
+            AttributeKey.stringKey("jpgmq.topic"), topicName,
+            AttributeKey.longKey("jpgmq.partition"), partitionNum.toLong()
+        )
+        consumerLagGauge.record(lag, attrs)
+    }
+
+    /**
+     * Record poll() latency including timeout waiting.
+     */
+    fun recordPollLatency(durationMs: Double) {
+        pollLatencyHistogram.record(durationMs)
+    }
+
+    /**
+     * Increment the rebalance counter.
+     * Called once per rebalance round executed by this consumer.
+     */
+    fun recordRebalance() {
+        rebalanceCounter.add(1)
     }
 
     /**
