@@ -25,10 +25,10 @@ sourceSets {
 }
 
 val integrationTestImplementation by configurations.getting {
-    extendsFrom(configurations.implementation.get())
+    extendsFrom(configurations.testImplementation.get())
 }
 val integrationTestRuntimeOnly by configurations.getting {
-    extendsFrom(configurations.runtimeOnly.get())
+    extendsFrom(configurations.testRuntimeOnly.get())
 }
 
 // ─── Dependencies ───────────────────────────────────────────────────────────
@@ -62,6 +62,7 @@ dependencies {
     // Test (unit)
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("io.mockk:mockk:$mockkVersion")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
     testRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
 
     // Integration test

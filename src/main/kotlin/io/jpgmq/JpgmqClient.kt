@@ -3,6 +3,10 @@ package io.jpgmq
 import com.zaxxer.hikari.HikariDataSource
 import io.jpgmq.admin.TopicAdmin
 import io.jpgmq.connection.ConnectionManager
+import io.jpgmq.otel.Instrumentation
+import io.jpgmq.producer.Producer
+import io.jpgmq.producer.ProducerImpl
+import io.opentelemetry.api.OpenTelemetry
 import javax.sql.DataSource
 
 /**
@@ -17,10 +21,20 @@ import javax.sql.DataSource
  * Thread safety: JpgmqClient instances are safe to share across threads.
  */
 class JpgmqClient private constructor(
-    private val connectionManager: ConnectionManager,
+    /** Exposed for components that need direct connection access (e.g., WatermarkTracker). */
+    val connectionManager: ConnectionManager,
+    private val instrumentation: Instrumentation,
     /** Access to topic and consumer group administration. */
     val admin: TopicAdmin
 ) : AutoCloseable {
+
+    /**
+     * Create a new Producer instance.
+     *
+     * Lightweight — caches topic config internally. Thread-safe.
+     * close() on the returned Producer releases only its internal state.
+     */
+    fun producer(): Producer = ProducerImpl(connectionManager, instrumentation)
 
     /** Shut down all connections and release resources. */
     override fun close() {
@@ -32,6 +46,7 @@ class JpgmqClient private constructor(
         private var maxPoolSize: Int = 10
         private var minIdle: Int = 2
         private var connectionTimeoutMs: Long = 30_000
+        private var openTelemetry: OpenTelemetry = OpenTelemetry.noop()
 
         /**
          * REQUIRED. The raw (unpooled) DataSource for PostgreSQL connections.
@@ -57,6 +72,12 @@ class JpgmqClient private constructor(
         /** Optional. Connection timeout in milliseconds (default: 30000). */
         fun connectionTimeoutMs(ms: Long): Builder {
             this.connectionTimeoutMs = ms
+            return this
+        }
+
+        /** Optional. OpenTelemetry instance for metrics and tracing (default: noop). */
+        fun openTelemetry(otel: OpenTelemetry): Builder {
+            this.openTelemetry = otel
             return this
         }
 
@@ -89,8 +110,9 @@ class JpgmqClient private constructor(
                 throw e
             }
 
+            val instrumentation = Instrumentation(openTelemetry)
             val topicAdmin = TopicAdmin(connectionManager)
-            return JpgmqClient(connectionManager, topicAdmin)
+            return JpgmqClient(connectionManager, instrumentation, topicAdmin)
         }
     }
 }
