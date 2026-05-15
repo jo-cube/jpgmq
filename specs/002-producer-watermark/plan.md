@@ -15,7 +15,7 @@ Implement the producer write path (single-record and atomic batch), inflight wat
 **Testing**: JUnit 5 + MockK (unit), JUnit 5 + Docker Compose (integration, `@Tag("integration")`, separate `integrationTest` source set)  
 **Target Platform**: JVM (embedded library — no standalone process)  
 **Project Type**: Library (embedded dependency, no network surface)  
-**Performance Goals**: Single produce < 5ms p95 (on local Docker Compose), batch of 100 records < 50ms  
+**Performance Goals**: Single produce < 5ms p95 (on local Docker Compose), batch of 100 records < 50ms (informational targets — formal benchmarking infrastructure deferred to a dedicated phase)  
 **Constraints**: Raw JDBC on hot producer write path (no JDBI abstraction overhead); sequence calls OUTSIDE transactions (intentional offset gaps); inflight markers auto-committed BEFORE main transaction  
 **Scale/Scope**: Concurrent multi-instance producers sharing same Postgres; up to 256 partitions per topic; ConcurrentHashMap for topic config cache
 

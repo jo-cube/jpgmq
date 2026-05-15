@@ -169,7 +169,7 @@ The producer resolves and caches topic configuration (partition count, compactio
 
 - Phase 1 (foundation and admin) is complete: Flyway migrations, TopicAdmin, ConnectionManager, internal utilities (Naming, PartitionSelector, AdvisoryLocks) are all implemented and tested.
 - PostgreSQL 17 Alpine is the only target database. No other databases are supported.
-- The OTel Instrumentation class exists with `injectTraceContext()` and `extractTraceContext()` for header propagation plus active producer metric recording (`jpgmq.producer.latency_ms` histogram, `jpgmq.producer.batch_size` histogram). Full distributed tracing spans (creating/ending spans per produce call) are deferred to a later phase.
+- The OTel Instrumentation class is created in this phase with `injectTraceContext()` and `extractTraceContext()` for header propagation plus active producer metric recording (`jpgmq.producer.latency_ms` histogram, `jpgmq.producer.batch_size` histogram). Full distributed tracing spans (creating/ending spans per produce call) are deferred to a later phase.
 - Kotlin Coroutines are available for BatchAccumulator async behavior. The Producer interface uses suspend functions.
 - The HikariCP connection pool is configured and ConnectionManager is operational.
 - The retention job (responsible for inflight GC) is NOT part of this phase — stale inflight markers will persist until that is implemented.
