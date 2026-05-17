@@ -70,7 +70,7 @@ Produce and consume operations are linked by a distributed trace. The producer i
 **Acceptance Scenarios**:
 
 1. **Given** a producer with an active OTel span, **When** a record is produced, **Then** the headers JSONB contains `_otel_traceparent` and optionally `_otel_tracestate`.
-2. **Given** a consumer reads a record with `_otel_traceparent` in headers, **When** the consumer creates its processing span, **Then** the span's parent trace ID matches the producer's trace ID.
+2. **Given** a consumer reads a record with `_otel_traceparent` in headers, **When** `poll()` returns the `ConsumerRecord`, **Then** the library-created `jpgmq.consume` span is a child of the producer's `jpgmq.produce` span and has already ended (span scope closed at delivery).
 3. **Given** a consumer reads a record with `_otel_` prefixed header keys, **When** the `ConsumerRecord` is delivered to the caller, **Then** the `headers` map exposed to the caller does NOT include `_otel_` prefixed keys (they are internal transport).
 
 ---
@@ -86,7 +86,7 @@ All resources (consumers, batch accumulators, the client itself) support gracefu
 **Acceptance Scenarios**:
 
 1. **Given** a consumer with assigned partitions, **When** `consumer.close()` is called, **Then** membership is deleted, advisory locks are released, retention jobs are stopped, and pinned connection is closed.
-2. **Given** a BatchAccumulator with buffered records, **When** `accumulator.close()` is called, **Then** remaining records are flushed before returning, and subsequent `send()` calls throw.
+2. **Given** a BatchAccumulator with buffered records, **When** `accumulator.close()` is called, **Then** remaining records are flushed before returning (no built-in timeout — caller wraps with `withTimeout` for bounded shutdown), and subsequent `send()` calls throw.
 3. **Given** a JpgmqClient with active consumers and producers, **When** `client.close()` is called, **Then** the internal CoroutineScope is cancelled and the connection pool is closed.
 4. **Given** a consumer whose pinned connection drops unexpectedly, **When** the connection error is detected, **Then** the consumer attempts to rejoin the group (triggering rebalance).
 
@@ -117,6 +117,16 @@ A complete integration path validates that messages produced to a multi-partitio
 - What if the retention job fires but the partition table no longer exists? (SQL should handle gracefully — no unhandled exceptions.)
 - What if a consumer is assigned a partition with a very large backlog of inflight markers all older than 30s? (All are deleted in a single cleanup pass.)
 
+## Clarifications
+
+### Session 2026-05-15
+
+- Q: What attributes/tags should the 4 non-lag metrics carry? → A: `topic` on all metrics; `group_id`+`partition` added on consumer metrics; `group_id`+`topic` added on rebalance — matches Kafka client conventions, avoids high-cardinality explosion.
+- Q: When does the producer trace span start and end? → A: Span starts at `Producer.send()` / flush trigger entry and ends on DB INSERT commit — covers full library latency including any linger/batching wait.
+- Q: What is the scope of the consumer child span? → A: Span starts when `poll()` extracts the record from the DB result set and ends when `ConsumerRecord` is returned to the caller — library-visible delivery only; caller manages any downstream span.
+- Q: Is the retention interval configurable, and at what granularity? → A: Configurable globally via `JpgmqClient.Builder.retentionIntervalMs(Long)`, default 60 000 ms. The inflight GC threshold (30s) is a hardcoded correctness invariant and is not configurable.
+- Q: Does `BatchAccumulator.close()` / `consumer.close()` have a built-in timeout? → A: No built-in timeout on either. Both suspend until work completes. Callers requiring a bounded deadline MUST wrap with `kotlinx.coroutines.withTimeout { ... }`. This is a documented caller responsibility, not a library guarantee.
+
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
@@ -127,17 +137,17 @@ A complete integration path validates that messages produced to a multi-partitio
 - **FR-004**: For compacted topics with `retention_ms` configured, the retention job MUST delete only tombstone records (value IS NULL) with `produced_at` older than `retention_ms` milliseconds.
 - **FR-005**: The retention job MUST always clean up abandoned inflight markers in `pgmq_inflight_offsets` with `acquired_at` older than 30 seconds, regardless of whether `retention_ms` is configured.
 - **FR-006**: The retention job MUST release the advisory lock when the consumer is revoked from the partition or shuts down.
-- **FR-007**: The retention job's default run interval MUST be 60 seconds. The first pass MUST occur after one full interval, not immediately on start.
-- **FR-008**: The library MUST emit an OTel histogram metric `jpgmq.producer.latency_ms` recording end-to-end produce duration.
-- **FR-009**: The library MUST emit an OTel histogram metric `jpgmq.producer.batch_size` recording records per batch flush.
-- **FR-010**: The library MUST emit an OTel gauge metric `jpgmq.consumer.lag` recording (watermark - committed_offset) per partition.
-- **FR-011**: The library MUST emit an OTel histogram metric `jpgmq.consumer.poll_latency_ms` recording poll duration.
-- **FR-012**: The library MUST emit an OTel counter metric `jpgmq.rebalance.count` incremented on each completed rebalance.
-- **FR-013**: The producer MUST inject OTel trace context into message headers using `_otel_` prefixed keys (`_otel_traceparent`, `_otel_tracestate`).
-- **FR-014**: The consumer MUST extract OTel trace context from `_otel_` prefixed header keys and create a child span linked to the producer's trace.
+- **FR-007**: The retention job's default run interval MUST be 60 000 ms. The first pass MUST occur after one full interval, not immediately on start. The interval is configurable globally via `JpgmqClient.Builder.retentionIntervalMs(Long)`. The inflight GC threshold (30 seconds) is a hardcoded correctness invariant and MUST NOT be exposed as a configuration option.
+- **FR-008**: The library MUST emit an OTel histogram metric `jpgmq.producer.latency_ms` recording end-to-end produce duration. Attributes: `topic`.
+- **FR-009**: The library MUST emit an OTel histogram metric `jpgmq.producer.batch_size` recording records per batch flush. Attributes: `topic`.
+- **FR-010**: The library MUST emit an OTel gauge metric `jpgmq.consumer.lag` recording (watermark - committed_offset) per partition. Attributes: `topic`, `group_id`, `partition`.
+- **FR-011**: The library MUST emit an OTel histogram metric `jpgmq.consumer.poll_latency_ms` recording poll duration. Attributes: `topic`, `group_id`, `partition`.
+- **FR-012**: The library MUST emit an OTel counter metric `jpgmq.rebalance.count` incremented on each completed rebalance. Attributes: `topic`, `group_id`.
+- **FR-013**: The producer MUST start an OTel span named `jpgmq.produce` at `Producer.send()` / flush trigger entry, inject the current trace context into message headers using `_otel_` prefixed keys (`_otel_traceparent`, `_otel_tracestate`), and end the span when the DB INSERT commits.
+- **FR-014**: The consumer MUST extract OTel trace context from `_otel_` prefixed header keys and create a child span named `jpgmq.consume`. The span MUST start when `poll()` extracts the record from the DB result set and MUST end when the `ConsumerRecord` is returned to the caller. Callers manage any downstream span for their own processing.
 - **FR-015**: The `ConsumerRecord` delivered to the caller MUST NOT expose `_otel_` prefixed headers. These are internal transport keys.
 - **FR-016**: When `consumer.close()` is called, the consumer MUST delete its membership record, release all partition advisory locks, stop all retention jobs, and close its pinned connection.
-- **FR-017**: When `BatchAccumulator.close()` is called, it MUST flush all remaining buffered records before returning. After close returns, `send()` MUST throw `ClosedSendChannelException`.
+- **FR-017**: When `BatchAccumulator.close()` is called, it MUST flush all remaining buffered records before returning — with no built-in timeout. After close returns, `send()` MUST throw `ClosedSendChannelException`. Callers requiring a bounded deadline MUST wrap with `withTimeout { accumulator.close() }`.
 - **FR-018**: When `JpgmqClient.close()` is called, it MUST cancel the internal CoroutineScope and close the connection pool.
 - **FR-019**: The library MUST function correctly when no OTel SDK is configured (no-op telemetry). Metric and trace calls MUST not throw or cause degradation.
 - **FR-020**: `retention_ms = 0` or `retention_ms = null` MUST be treated as "no retention configured" — no records are deleted by the retention job (inflight cleanup still runs).
@@ -161,7 +171,7 @@ A complete integration path validates that messages produced to a multi-partitio
 - **SC-005**: Consumer lag is observable via the `lag()` API and recorded as an OTel metric with per-partition granularity.
 - **SC-006**: A distributed trace connects a producer span to the corresponding consumer span via propagated headers — verified by trace ID matching in an end-to-end test.
 - **SC-007**: All integration and end-to-end tests pass against a Docker Compose PostgreSQL 17 Alpine instance in a clean environment.
-- **SC-008**: Graceful shutdown of consumers and the client releases all advisory locks and connections within a bounded time (no resource leaks observed post-close).
+- **SC-008**: Graceful shutdown of consumers and the client releases all advisory locks and connections with no built-in library timeout. No resource leaks are observed post-close. Callers requiring bounded shutdown time MUST use `withTimeout { ... }` around `close()` calls.
 
 ## Assumptions
 
