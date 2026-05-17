@@ -6,6 +6,9 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.LongHistogram
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanKind
+import io.opentelemetry.api.trace.Tracer
 import io.opentelemetry.context.Context
 import io.opentelemetry.context.propagation.TextMapGetter
 import io.opentelemetry.context.propagation.TextMapSetter
@@ -26,6 +29,7 @@ import io.opentelemetry.context.propagation.TextMapSetter
 class Instrumentation(private val otel: OpenTelemetry) {
 
     private val meter = otel.getMeter("io.jpgmq")
+    private val tracer: Tracer = otel.getTracer("io.jpgmq", "1.0.0")
 
     private val latencyHistogram: DoubleHistogram = meter
         .histogramBuilder("jpgmq.producer.latency_ms")
@@ -59,6 +63,52 @@ class Instrumentation(private val otel: OpenTelemetry) {
         .counterBuilder("jpgmq.rebalance.count")
         .setDescription("Number of rebalance rounds executed")
         .build()
+
+    // ─── Trace Spans ──────────────────────────────────────────────────────────
+
+    /**
+     * Start a producer span named "jpgmq.produce".
+     * Caller MUST end the span after DB commit/rollback.
+     *
+     * @param topicName Topic being produced to.
+     * @return A started Span. Caller must call span.end() in a finally block.
+     */
+    fun startProduceSpan(topicName: String): Span {
+        return tracer.spanBuilder("jpgmq.produce")
+            .setSpanKind(SpanKind.PRODUCER)
+            .setAttribute(AttributeKey.stringKey("jpgmq.topic"), topicName)
+            .startSpan()
+    }
+
+    /**
+     * Start a consumer span named "jpgmq.consume" as a child of the
+     * extracted producer context.
+     *
+     * @param parentContext The OTel context extracted from record headers.
+     * @param topicName Topic being consumed from.
+     * @param partitionNum Partition number.
+     * @param offset Record offset.
+     * @param groupId Consumer group ID.
+     * @return A started Span. Caller must call span.end() after record delivery.
+     */
+    fun startConsumeSpan(
+        parentContext: Context,
+        topicName: String,
+        partitionNum: Int,
+        offset: Long,
+        groupId: String
+    ): Span {
+        return tracer.spanBuilder("jpgmq.consume")
+            .setSpanKind(SpanKind.CONSUMER)
+            .setParent(parentContext)
+            .setAttribute(AttributeKey.stringKey("jpgmq.topic"), topicName)
+            .setAttribute(AttributeKey.longKey("jpgmq.partition"), partitionNum.toLong())
+            .setAttribute(AttributeKey.longKey("jpgmq.offset"), offset)
+            .setAttribute(AttributeKey.stringKey("jpgmq.group_id"), groupId)
+            .startSpan()
+    }
+
+    // ─── Trace Context Propagation ──────────────────────────────────────────
 
     /**
      * Inject current trace context into message headers.

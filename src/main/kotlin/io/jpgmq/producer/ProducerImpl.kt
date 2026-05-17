@@ -6,6 +6,8 @@ import io.jpgmq.internal.HeaderCodec
 import io.jpgmq.internal.Naming
 import io.jpgmq.internal.PartitionSelector
 import io.jpgmq.otel.Instrumentation
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.trace.StatusCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
@@ -36,11 +38,22 @@ class ProducerImpl(
     override suspend fun produce(topicName: String, record: ProducerRecord): RecordAddress =
         withContext(Dispatchers.IO) {
             val startNanos = System.nanoTime()
+            val span = instrumentation.startProduceSpan(topicName)
+            val scope = span.makeCurrent()
             try {
-                connectionManager.withPooledConnection { conn ->
+                val addr = connectionManager.withPooledConnection { conn ->
                     produceInternal(conn, topicName, record)
                 }
+                span.setAttribute(AttributeKey.longKey("jpgmq.partition"), addr.partitionNum.toLong())
+                span.setAttribute(AttributeKey.longKey("jpgmq.offset"), addr.offset)
+                addr
+            } catch (e: Exception) {
+                span.setStatus(StatusCode.ERROR, e.message ?: "produce failed")
+                span.recordException(e)
+                throw e
             } finally {
+                scope.close()
+                span.end()
                 val durationMs = (System.nanoTime() - startNanos) / 1_000_000.0
                 instrumentation.recordProducerLatency(durationMs, topicName)
             }
@@ -54,11 +67,19 @@ class ProducerImpl(
 
         return withContext(Dispatchers.IO) {
             val startNanos = System.nanoTime()
+            val span = instrumentation.startProduceSpan(topicName)
+            val scope = span.makeCurrent()
             try {
                 connectionManager.withPooledConnection { conn ->
                     produceBatchInternal(conn, topicName, records)
                 }
+            } catch (e: Exception) {
+                span.setStatus(StatusCode.ERROR, e.message ?: "produceBatch failed")
+                span.recordException(e)
+                throw e
             } finally {
+                scope.close()
+                span.end()
                 val durationMs = (System.nanoTime() - startNanos) / 1_000_000.0
                 instrumentation.recordProducerLatency(durationMs, topicName)
                 instrumentation.recordBatchSize(records.size.toLong(), topicName)

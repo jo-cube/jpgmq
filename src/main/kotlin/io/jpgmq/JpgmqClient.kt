@@ -35,7 +35,9 @@ class JpgmqClient private constructor(
     /** Access to topic and consumer group administration. */
     val admin: TopicAdmin,
     internal val watermarkTracker: WatermarkTracker,
-    internal val scope: CoroutineScope
+    internal val scope: CoroutineScope,
+    /** Retention job loop interval in milliseconds. Passed to RetentionJob on partition assignment. */
+    internal val retentionIntervalMs: Long
 ) : AutoCloseable {
 
     /**
@@ -70,8 +72,16 @@ class JpgmqClient private constructor(
 
     /** Shut down all connections, cancel coroutines, and release resources. */
     override fun close() {
-        scope.cancel("JpgmqClient closed")
-        connectionManager.close()
+        try {
+            scope.cancel("JpgmqClient closed")
+        } catch (_: Exception) {
+            // Scope may already be cancelled
+        }
+        try {
+            connectionManager.close()
+        } catch (_: Exception) {
+            // Pool may already be closed
+        }
     }
 
     class Builder {
@@ -81,6 +91,7 @@ class JpgmqClient private constructor(
         private var connectionTimeoutMs: Long = 30_000
         private var openTelemetry: OpenTelemetry = OpenTelemetry.noop()
         private var coroutineScope: CoroutineScope? = null
+        private var retentionIntervalMs: Long = 60_000L
 
         /**
          * REQUIRED. The raw (unpooled) DataSource for PostgreSQL connections.
@@ -121,6 +132,12 @@ class JpgmqClient private constructor(
             return this
         }
 
+        /** Optional. Retention job loop interval in milliseconds (default: 60000). */
+        fun retentionIntervalMs(ms: Long): Builder {
+            this.retentionIntervalMs = ms
+            return this
+        }
+
         /**
          * Build the client. Applies Flyway migrations (idempotent).
          *
@@ -155,7 +172,7 @@ class JpgmqClient private constructor(
             val watermarkTracker = WatermarkTracker(connectionManager)
             val scope = coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-            return JpgmqClient(connectionManager, instrumentation, topicAdmin, watermarkTracker, scope)
+            return JpgmqClient(connectionManager, instrumentation, topicAdmin, watermarkTracker, scope, retentionIntervalMs)
         }
     }
 }

@@ -28,6 +28,15 @@ import java.util.concurrent.ConcurrentHashMap
  *   - Rebalance lock: pg_advisory_lock(class=3, key) — blocking.
  *   - Partition locks: pg_try_advisory_lock(class=2, key) — non-blocking.
  */
+/**
+ * Listener for partition assignment changes during rebalance.
+ * ConsumerImpl implements this to start/stop retention jobs.
+ */
+interface RebalanceListener {
+    fun onPartitionsAssigned(partitions: Set<Int>)
+    fun onPartitionsRevoked(partitions: Set<Int>)
+}
+
 class RebalanceCoordinator(
     val memberId: String,
     private val groupId: String,
@@ -40,6 +49,8 @@ class RebalanceCoordinator(
     private val scope: CoroutineScope,
     private val rebalanceDelayMs: Long = 500
 ) {
+    /** Optional listener for partition lifecycle events. */
+    var rebalanceListener: RebalanceListener? = null
     @Volatile
     var currentEpoch: Int = 0
         private set
@@ -50,7 +61,7 @@ class RebalanceCoordinator(
 
     @Volatile
     var status: MemberStatus = MemberStatus.JOINING
-        private set
+        internal set
 
     private val fetcherMap = ConcurrentHashMap<Int, PartitionFetcher>()
     private val pinnedConnections = ConcurrentHashMap<Int, Connection>()
@@ -236,6 +247,9 @@ class RebalanceCoordinator(
 
         // Release revoked partitions
         val revoked = currentPartitions - newPartitions
+        if (revoked.isNotEmpty()) {
+            rebalanceListener?.onPartitionsRevoked(revoked)
+        }
         for (p in revoked) {
             fetcherMap.remove(p)?.close()
             pinnedConnections.remove(p)?.let { conn ->
@@ -268,6 +282,12 @@ class RebalanceCoordinator(
 
         assignedPartitions = newPartitions.intersect(fetcherMap.keys)
         status = MemberStatus.STABLE
+
+        // Notify listener of newly acquired partitions
+        val actuallyAdded = added.intersect(fetcherMap.keys)
+        if (actuallyAdded.isNotEmpty()) {
+            rebalanceListener?.onPartitionsAssigned(actuallyAdded)
+        }
     }
 
     /**

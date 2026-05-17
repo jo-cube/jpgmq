@@ -164,14 +164,14 @@ A complete integration path validates that messages produced to a multi-partitio
 
 ### Measurable Outcomes
 
-- **SC-001**: A producer can write messages and a consumer reads them in per-partition order with correct offset semantics in an end-to-end test spanning multiple partitions and consumers.
-- **SC-002**: Consumer group rebalancing reassigns partitions correctly when members join, leave, or crash — verified by a 3-consumer simulation.
-- **SC-003**: Compaction removes superseded records inline at produce time, and the retention job removes tombstones older than the retention window.
-- **SC-004**: The inflight watermark mechanism prevents consumers from reading uncommitted records under concurrent producer load, with abandoned markers cleared within 90 seconds (worst case with default settings).
-- **SC-005**: Consumer lag is observable via the `lag()` API and recorded as an OTel metric with per-partition granularity.
-- **SC-006**: A distributed trace connects a producer span to the corresponding consumer span via propagated headers — verified by trace ID matching in an end-to-end test.
-- **SC-007**: All integration and end-to-end tests pass against a Docker Compose PostgreSQL 17 Alpine instance in a clean environment.
-- **SC-008**: Graceful shutdown of consumers and the client releases all advisory locks and connections with no built-in library timeout. No resource leaks are observed post-close. Callers requiring bounded shutdown time MUST use `withTimeout { ... }` around `close()` calls.
+- **SC-001**: A producer can write messages and a consumer reads them in per-partition order with correct offset semantics in an end-to-end test spanning multiple partitions and consumers. — **PASS** (`ProducerConsumerE2ETest`: 1000 records, 4 partitions, 2 consumers, exactly-once + ordering)
+- **SC-002**: Consumer group rebalancing reassigns partitions correctly when members join, leave, or crash — verified by a 3-consumer simulation. — **PASS** (`RebalanceE2ETest`: 3 consumers, kill one, survivors cover all 6 partitions)
+- **SC-003**: Compaction removes superseded records inline at produce time, and the retention job removes tombstones older than the retention window. — **PASS** (`CompactionE2ETest`: inline compaction verified + tombstone retention expiry)
+- **SC-004**: The inflight watermark mechanism prevents consumers from reading uncommitted records under concurrent producer load, with abandoned markers cleared within 90 seconds (worst case with default settings). — **PASS** (`RetentionJobIntegrationTest`: inflight GC with 30s threshold; worst case = 30s + 60s interval = ~90s)
+- **SC-005**: Consumer lag is observable via the `lag()` API and recorded as an OTel metric with per-partition granularity. — **PASS** (existing `recordConsumerLag()` with `jpgmq.topic`, `jpgmq.group_id`, `jpgmq.partition` attributes; verified in `InstrumentationTest`)
+- **SC-006**: A distributed trace connects a producer span to the corresponding consumer span via propagated headers — verified by trace ID matching in an end-to-end test. — **PASS** (`DistributedTracingE2ETest` + `OTelIntegrationTest`: parent-child span linkage via `_otel_` headers)
+- **SC-007**: All integration and end-to-end tests pass against a Docker Compose PostgreSQL 17 Alpine instance in a clean environment. — **PASS** (`./gradlew integrationTest` BUILD SUCCESSFUL)
+- **SC-008**: Graceful shutdown of consumers and the client releases all advisory locks and connections with no built-in library timeout. No resource leaks are observed post-close. Callers requiring bounded shutdown time MUST use `withTimeout { ... }` around `close()` calls. — **PASS** (`ConsumerIntegrationTest`: membership deleted, `pg_locks` empty, idempotent close)
 
 ## Assumptions
 

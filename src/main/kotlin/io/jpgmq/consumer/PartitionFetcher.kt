@@ -26,7 +26,7 @@ import java.sql.Connection
  *   - Upper bound: safeWatermark (from WatermarkTracker — never reads past inflight markers)
  */
 class PartitionFetcher(
-    private val pinnedConn: Connection,
+    internal val pinnedConn: Connection,
     private val topicName: String,
     private val partitionNum: Int,
     private val watermarkTracker: WatermarkTracker,
@@ -73,8 +73,12 @@ class PartitionFetcher(
                     val rawHeaders = HeaderCodec.fromJson(rs.getString(4))
                     val producedAt = rs.getTimestamp(5).toInstant()
 
-                    // Extract OTel context (for child spans — future use)
-                    instrumentation.extractTraceContext(rawHeaders)
+                    // Extract producer's OTel context and create child consumer span
+                    val parentContext = instrumentation.extractTraceContext(rawHeaders)
+                    val consumeSpan = instrumentation.startConsumeSpan(
+                        parentContext, topicName, partitionNum, offset, groupId
+                    )
+                    consumeSpan.end()
 
                     // Strip _otel_ prefix headers before exposing to application
                     val userHeaders = rawHeaders.filterKeys { !it.startsWith("_otel_") }

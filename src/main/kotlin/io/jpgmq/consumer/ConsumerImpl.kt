@@ -1,9 +1,12 @@
 package io.jpgmq.consumer
 
 import io.jpgmq.JpgmqClient
+import io.jpgmq.admin.TopicConfig
 import io.jpgmq.rebalance.MemberStatus
 import io.jpgmq.rebalance.MembershipHeartbeat
 import io.jpgmq.rebalance.RebalanceCoordinator
+import io.jpgmq.rebalance.RebalanceListener
+import io.jpgmq.retention.RetentionJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -26,11 +29,13 @@ internal class ConsumerImpl private constructor(
     private val config: ConsumerConfig,
     private val client: JpgmqClient,
     private val coordinator: RebalanceCoordinator,
-    private val offsetStore: OffsetStore
-) : Consumer {
+    private val offsetStore: OffsetStore,
+    private val topicConfig: TopicConfig
+) : Consumer, RebalanceListener {
 
     private val memberId: String = coordinator.memberId
     private var heartbeatJob: Job? = null
+    private val retentionJobs = mutableMapOf<Int, Job>()
 
     override suspend fun poll(): List<ConsumerRecord> {
         if (coordinator.status != MemberStatus.STABLE) return emptyList()
@@ -45,8 +50,10 @@ internal class ConsumerImpl private constructor(
                 try {
                     records.addAll(fetcher.fetch(config.maxRecordsPerPartition))
                 } catch (e: java.sql.SQLException) {
-                    // Pinned connection failed — trigger rejoin on next poll
-                    // For now, skip this partition
+                    // Pinned connection failed — mark for rejoin so the consumer
+                    // re-enters the group and re-acquires partition locks
+                    coordinator.status = MemberStatus.JOINING
+                    return emptyList()
                 }
             }
 
@@ -93,11 +100,47 @@ internal class ConsumerImpl private constructor(
 
     override fun assignedPartitions(): Set<Int> = coordinator.assignedPartitions
 
-    override fun close() {
-        heartbeatJob?.cancel()
-        kotlinx.coroutines.runBlocking {
-            coordinator.leave()
+    // ─── RebalanceListener ───────────────────────────────────────────────────
+
+    override fun onPartitionsAssigned(partitions: Set<Int>) {
+        for (partitionNum in partitions) {
+            val fetcher = coordinator.fetchers[partitionNum] ?: continue
+            val job = RetentionJob(
+                topicName = config.topicName,
+                partitionNum = partitionNum,
+                topicConfig = topicConfig,
+                pinnedConn = fetcher.pinnedConn,
+                intervalMs = client.retentionIntervalMs,
+                scope = client.scope
+            ).start()
+            if (job != null) retentionJobs[partitionNum] = job
         }
+    }
+
+    override fun onPartitionsRevoked(partitions: Set<Int>) {
+        for (partitionNum in partitions) {
+            retentionJobs.remove(partitionNum)?.cancel()
+        }
+    }
+
+    // ─── Lifecycle ───────────────────────────────────────────────────────────
+
+    override fun close() {
+        // 1. Cancel heartbeat
+        try {
+            heartbeatJob?.cancel()
+        } catch (_: Exception) { /* best effort */ }
+
+        // 2. Cancel all retention jobs
+        try {
+            retentionJobs.values.forEach { it.cancel() }
+            retentionJobs.clear()
+        } catch (_: Exception) { /* best effort */ }
+
+        // 3. Leave group (releases advisory locks, closes pinned connections)
+        try {
+            runBlocking { coordinator.leave() }
+        } catch (_: Exception) { /* best effort */ }
     }
 
     companion object {
@@ -107,9 +150,10 @@ internal class ConsumerImpl private constructor(
          */
         suspend fun create(config: ConsumerConfig, client: JpgmqClient): ConsumerImpl {
             // 1. Validate group exists and topic matches, join topics table for partition_count
-            val (partitionCount, rebalanceDelayMs) = client.connectionManager.withPooledConnection { conn ->
+            val (partitionCount, rebalanceDelayMs, topicConfig) = client.connectionManager.withPooledConnection { conn ->
                 conn.prepareStatement(
-                    """SELECT cg.topic_name, t.partition_count, cg.rebalance_delay_ms
+                    """SELECT cg.topic_name, t.partition_count, cg.rebalance_delay_ms,
+                              t.compacted, t.retention_ms
                        FROM pgmq_consumer_groups cg
                        JOIN pgmq_topics t ON t.topic_name = cg.topic_name
                        WHERE cg.group_id = ?"""
@@ -123,7 +167,15 @@ internal class ConsumerImpl private constructor(
                         check(dbTopic == config.topicName) {
                             "Config topicName '${config.topicName}' does not match group's topic '$dbTopic'"
                         }
-                        rs.getInt("partition_count") to rs.getLong("rebalance_delay_ms")
+                        val partCount = rs.getInt("partition_count")
+                        val rebalDelay = rs.getLong("rebalance_delay_ms")
+                        val tc = TopicConfig(
+                            topicName = dbTopic,
+                            partitionCount = partCount,
+                            compacted = rs.getBoolean("compacted"),
+                            retentionMs = rs.getLong("retention_ms").let { if (rs.wasNull()) null else it }
+                        )
+                        Triple(partCount, rebalDelay, tc)
                     }
                 }
             }
@@ -150,7 +202,8 @@ internal class ConsumerImpl private constructor(
             coordinator.join()
 
             // 5. Start heartbeat
-            val impl = ConsumerImpl(config, client, coordinator, offsetStore)
+            val impl = ConsumerImpl(config, client, coordinator, offsetStore, topicConfig)
+            coordinator.rebalanceListener = impl
             impl.heartbeatJob = MembershipHeartbeat(
                 memberId = memberId,
                 groupId = config.groupId,

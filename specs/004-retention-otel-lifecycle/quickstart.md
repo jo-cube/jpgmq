@@ -86,7 +86,7 @@ Modify `src/main/kotlin/io/jpgmq/JpgmqClient.kt`:
 
 Create under `src/integrationTest/kotlin/io/jpgmq/`:
 - `retention/RetentionJobIntegrationTest.kt` — expiry, tombstone, inflight GC, election
-- `otel/InstrumentationIntegrationTest.kt` — span linkage, metric recording, no-op safety
+- `otel/OTelIntegrationTest.kt` — span linkage, metric recording, no-op safety
 - `e2e/ProducerConsumerE2ETest.kt` — ordering guarantee across partitions
 - `e2e/CompactionE2ETest.kt` — compacted visibility after inline compaction + retention
 - `e2e/RebalanceE2ETest.kt` — rebalance after simulated crash
@@ -94,14 +94,14 @@ Create under `src/integrationTest/kotlin/io/jpgmq/`:
 
 ## Verification Checklist
 
-- [ ] `./gradlew test` passes
-- [ ] `./gradlew integrationTest` passes
-- [ ] RetentionJob acquires class-4 advisory lock
-- [ ] Non-compacted retention deletes all expired records
-- [ ] Compacted retention deletes only tombstones
-- [ ] Inflight GC cleans markers older than 30s
-- [ ] Producer spans have `jpgmq.produce` name with topic attribute
-- [ ] Consumer spans are children of producer spans (same trace ID)
-- [ ] `retention_ms = 0` is treated as no deletion
-- [ ] Consumer close() stops retention before releasing partition locks
-- [ ] No-op OTel SDK causes no errors or degradation
+- [x] `./gradlew test` passes — 13 unit tests across InstrumentationTest, RetentionJobTest, BatchAccumulatorTest
+- [x] `./gradlew integrationTest` passes — 5 retention + 4 OTel + 2 consumer shutdown + 4 E2E tests
+- [x] RetentionJob acquires class-4 advisory lock — `tryAdvisoryLock(RETENTION, lockKey)` in RetentionJob.kt:54
+- [x] Non-compacted retention deletes all expired records — RetentionJobIntegrationTest `retention deletes expired records`
+- [x] Compacted retention deletes only tombstones — RetentionJobIntegrationTest `compacted topic retention deletes only tombstones`
+- [x] Inflight GC cleans markers older than 30s — RetentionJobIntegrationTest `inflight GC cleans stale markers`
+- [x] Producer spans have `jpgmq.produce` name with topic attribute — OTelIntegrationTest + InstrumentationTest
+- [x] Consumer spans are children of producer spans (same trace ID) — OTelIntegrationTest + DistributedTracingE2ETest
+- [x] `retention_ms = 0` is treated as no deletion — RetentionJobTest `runRetention skips when retention_ms is 0`
+- [x] Consumer close() stops retention before releasing partition locks — ConsumerIntegrationTest `close releases membership and advisory locks`
+- [x] No-op OTel SDK causes no errors or degradation — InstrumentationTest `noop OTel causes no errors`

@@ -78,11 +78,11 @@ src/
 │   │       │   ├── Consumer.kt             # Existing — unchanged
 │   │       │   ├── ConsumerImpl.kt         # Modified: starts RetentionJob per partition, OTel span, close()
 │   │       │   ├── ConsumerConfig.kt       # Existing — unchanged
-│   │       │   ├── ConsumerRecord.kt       # Existing — _otel_ stripping already in place
-│   │       │   ├── PartitionFetcher.kt     # Modified: OTel child span creation on fetch
+│   │       │   ├── ConsumerRecord.kt       # Existing — unchanged
+│   │       │   ├── PartitionFetcher.kt     # Modified: OTel child span creation on fetch, _otel_ stripping
 │   │       │   └── OffsetStore.kt          # Existing — unchanged
 │   │       ├── rebalance/
-│   │       │   ├── RebalanceCoordinator.kt # Existing — unchanged
+│   │       │   ├── RebalanceCoordinator.kt # Modified: RebalanceListener interface, internal set on status
 │   │       │   ├── MembershipHeartbeat.kt  # Existing — unchanged
 │   │       │   └── StickyRoundRobin.kt     # Existing — unchanged
 │   │       ├── retention/
@@ -129,7 +129,7 @@ src/
                 └── DistributedTracingE2ETest.kt      # NEW: trace ID propagation end-to-end
 ```
 
-**Structure Decision**: Extends existing Phase 1-3 structure. New package: `retention/` (1 file). Modified packages: `otel/` (enhanced Instrumentation), `consumer/` (RetentionJob lifecycle integration, connection-drop hardening), `producer/` (OTel span wrapping). New test packages: `retention/`, `otel/`, `e2e/`. No new Flyway migrations.
+**Structure Decision**: Extends existing Phase 1-3 structure. New package: `retention/` (1 file). Modified packages: `otel/` (enhanced Instrumentation), `consumer/` (RetentionJob lifecycle integration, connection-drop hardening), `producer/` (OTel span wrapping + attribute enrichment), `rebalance/` (RebalanceListener interface, internal status setter). New test packages: `retention/`, `otel/`, `e2e/`. No new Flyway migrations.
 
 ## Complexity Tracking
 

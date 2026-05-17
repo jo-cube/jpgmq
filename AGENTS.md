@@ -6,7 +6,7 @@ jpgmq is a **Kotlin library** (not a standalone service) that implements Kafka-c
 
 ## Status
 
-The repo currently has only design documents (`docs/PRD.md`, `docs/HLD.md`, `docs/LLD.md`) and no source code. The LLD contains the full intended project structure, API signatures, SQL schemas, and test architecture. **Treat the LLD as the authoritative implementation spec.**
+The library is **fully implemented** through Phase 4 (Retention, OTel, Lifecycle & E2E Validation). All source code exists under `src/main/kotlin/io/jpgmq/`. Design documents live in `docs/PRD.md`, `docs/HLD.md`, `docs/LLD.md`. Implementation specs for each phase live under `specs/`. **Treat the LLD as the authoritative design spec; the source code is the authoritative implementation.**
 
 ## Build & toolchain
 
@@ -22,7 +22,7 @@ The repo currently has only design documents (`docs/PRD.md`, `docs/HLD.md`, `doc
 - Observability: OpenTelemetry Java SDK (metrics + tracing), SLF4J for logging
 - Database: PostgreSQL 17 Alpine only
 
-## Project structure (target)
+## Project structure
 
 ```
 src/main/kotlin/io/jpgmq/
@@ -30,12 +30,12 @@ src/main/kotlin/io/jpgmq/
   admin/                   # TopicAdmin (DDL, topic/group creation)
   producer/                # Producer, ProducerRecord, BatchAccumulator
   consumer/                # Consumer, ConsumerRecord, PartitionFetcher, OffsetStore
-  rebalance/               # RebalanceCoordinator, MembershipHeartbeat
+  rebalance/               # RebalanceCoordinator, MembershipHeartbeat, MemberStatus
   watermark/               # WatermarkTracker
   retention/               # RetentionJob
   connection/              # ConnectionManager (pooled + pinned connections)
   otel/                    # Instrumentation (OTel spans, metrics, context propagation)
-  internal/                # AdvisoryLocks, Naming, PartitionSelector
+  internal/                # AdvisoryLocks, Naming, PartitionSelector, HeaderCodec
 ```
 
 ## Testing
