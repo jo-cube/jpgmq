@@ -42,7 +42,7 @@ class ProducerImpl(
                 }
             } finally {
                 val durationMs = (System.nanoTime() - startNanos) / 1_000_000.0
-                instrumentation.recordProducerLatency(durationMs)
+                instrumentation.recordProducerLatency(durationMs, topicName)
             }
         }
 
@@ -60,8 +60,8 @@ class ProducerImpl(
                 }
             } finally {
                 val durationMs = (System.nanoTime() - startNanos) / 1_000_000.0
-                instrumentation.recordProducerLatency(durationMs)
-                instrumentation.recordBatchSize(records.size.toLong())
+                instrumentation.recordProducerLatency(durationMs, topicName)
+                instrumentation.recordBatchSize(records.size.toLong(), topicName)
             }
         }
     }

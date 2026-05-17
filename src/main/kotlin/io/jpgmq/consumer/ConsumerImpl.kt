@@ -36,7 +36,6 @@ internal class ConsumerImpl private constructor(
         if (coordinator.status != MemberStatus.STABLE) return emptyList()
 
         val deadline = System.currentTimeMillis() + config.pollTimeoutMs
-        val startTime = System.nanoTime()
 
         while (System.currentTimeMillis() < deadline) {
             if (coordinator.status != MemberStatus.STABLE) return emptyList()
@@ -52,16 +51,12 @@ internal class ConsumerImpl private constructor(
             }
 
             if (records.isNotEmpty()) {
-                val durationMs = (System.nanoTime() - startTime) / 1_000_000.0
-                client.instrumentation.recordPollLatency(durationMs)
                 return records
             }
 
             delay(100) // Wait before retry
         }
 
-        val durationMs = (System.nanoTime() - startTime) / 1_000_000.0
-        client.instrumentation.recordPollLatency(durationMs)
         return emptyList()
     }
 

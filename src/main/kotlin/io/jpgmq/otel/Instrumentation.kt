@@ -55,8 +55,8 @@ class Instrumentation(private val otel: OpenTelemetry) {
         .setUnit("ms")
         .build()
 
-    private val rebalanceCounter = meter
-        .counterBuilder("jpgmq.consumer.rebalance_total")
+    private val rebalanceCounter: LongCounter = meter
+        .counterBuilder("jpgmq.rebalance.count")
         .setDescription("Number of rebalance rounds executed")
         .build()
 
@@ -89,17 +89,25 @@ class Instrumentation(private val otel: OpenTelemetry) {
     /**
      * Record producer latency for a single produce or batch operation.
      * @param durationMs Wall-clock time of the produce operation in milliseconds.
+     * @param topicName Topic being produced to.
      */
-    fun recordProducerLatency(durationMs: Double) {
-        latencyHistogram.record(durationMs)
+    fun recordProducerLatency(durationMs: Double, topicName: String) {
+        val attrs = Attributes.of(
+            AttributeKey.stringKey("jpgmq.topic"), topicName
+        )
+        latencyHistogram.record(durationMs, attrs)
     }
 
     /**
      * Record batch size for a produceBatch operation.
      * @param size Number of records in the batch.
+     * @param topicName Topic being produced to.
      */
-    fun recordBatchSize(size: Long) {
-        batchSizeHistogram.record(size)
+    fun recordBatchSize(size: Long, topicName: String) {
+        val attrs = Attributes.of(
+            AttributeKey.stringKey("jpgmq.topic"), topicName
+        )
+        batchSizeHistogram.record(size, attrs)
     }
 
     /**
@@ -117,17 +125,32 @@ class Instrumentation(private val otel: OpenTelemetry) {
 
     /**
      * Record poll() latency including timeout waiting.
+     * @param durationMs Wall-clock time of the poll/fetch operation in milliseconds.
+     * @param topicName Topic being consumed from.
+     * @param groupId Consumer group ID.
+     * @param partitionNum Partition number.
      */
-    fun recordPollLatency(durationMs: Double) {
-        pollLatencyHistogram.record(durationMs)
+    fun recordPollLatency(durationMs: Double, topicName: String, groupId: String, partitionNum: Int) {
+        val attrs = Attributes.of(
+            AttributeKey.stringKey("jpgmq.topic"), topicName,
+            AttributeKey.stringKey("jpgmq.group_id"), groupId,
+            AttributeKey.longKey("jpgmq.partition"), partitionNum.toLong()
+        )
+        pollLatencyHistogram.record(durationMs, attrs)
     }
 
     /**
-     * Increment the rebalance counter.
+     * Increment the rebalance counter with group/topic attributes.
      * Called once per rebalance round executed by this consumer.
+     * @param topicName Topic the consumer group is subscribed to.
+     * @param groupId Consumer group ID.
      */
-    fun recordRebalance() {
-        rebalanceCounter.add(1)
+    fun recordRebalance(topicName: String, groupId: String) {
+        val attrs = Attributes.of(
+            AttributeKey.stringKey("jpgmq.topic"), topicName,
+            AttributeKey.stringKey("jpgmq.group_id"), groupId
+        )
+        rebalanceCounter.add(1, attrs)
     }
 
     /**

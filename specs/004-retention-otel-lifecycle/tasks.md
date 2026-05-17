@@ -19,7 +19,7 @@
 
 **Purpose**: Add test dependencies and prepare the build for Phase 4 work
 
-- [ ] T001 Add `opentelemetry-sdk-testing:1.38.0` to testImplementation and integrationTestImplementation in `build.gradle.kts`
+- [X] T001 Add `opentelemetry-sdk-testing:1.38.0` to testImplementation and integrationTestImplementation in `build.gradle.kts`
 
 ---
 
@@ -67,11 +67,11 @@
 
 ### Implementation for US3
 
-- [ ] T012 [US3] Add `topicName` parameter to `recordProducerLatency()` and `recordBatchSize()` methods; add `topicName`/`groupId`/`partitionNum` parameters to `recordPollLatency()`; rename `rebalance_total` metric to `rebalance.count` and add `topicName`/`groupId` parameters to `recordRebalance()` — all with `jpgmq.` prefixed attributes in `src/main/kotlin/io/jpgmq/otel/Instrumentation.kt`
-- [ ] T013 [P] [US3] Update `ProducerImpl` to pass `topicName` to `recordProducerLatency()` and `recordBatchSize()` calls in `src/main/kotlin/io/jpgmq/producer/ProducerImpl.kt`
-- [ ] T014 [P] [US3] Update `PartitionFetcher` to pass `topicName`, `groupId`, `partitionNum` to `recordPollLatency()` call in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
-- [ ] T015 [P] [US3] Update `RebalanceCoordinator` to pass `topicName`, `groupId` to renamed `recordRebalance()` call in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
-- [ ] T016 [US3] Write unit tests for metric attribute correctness (verify `jpgmq.topic`, `jpgmq.group_id`, `jpgmq.partition` attributes on all metrics) and no-op safety (no exceptions with `OpenTelemetry.noop()`) in `src/test/kotlin/io/jpgmq/otel/InstrumentationTest.kt`
+- [X] T012 [US3] Add `topicName` parameter to `recordProducerLatency()` and `recordBatchSize()` methods; add `topicName`/`groupId`/`partitionNum` parameters to `recordPollLatency()`; rename `rebalance_total` metric to `rebalance.count` and add `topicName`/`groupId` parameters to `recordRebalance()` — all with `jpgmq.` prefixed attributes in `src/main/kotlin/io/jpgmq/otel/Instrumentation.kt`
+- [X] T013 [P] [US3] Update `ProducerImpl` to pass `topicName` to `recordProducerLatency()` and `recordBatchSize()` calls in `src/main/kotlin/io/jpgmq/producer/ProducerImpl.kt`
+- [X] T014 [P] [US3] Update `PartitionFetcher` to pass `topicName`, `groupId`, `partitionNum` to `recordPollLatency()` call in `src/main/kotlin/io/jpgmq/consumer/PartitionFetcher.kt`
+- [X] T015 [P] [US3] Update `RebalanceCoordinator` to pass `topicName`, `groupId` to renamed `recordRebalance()` call in `src/main/kotlin/io/jpgmq/rebalance/RebalanceCoordinator.kt`
+- [X] T016 [US3] Write unit tests for metric attribute correctness (verify `jpgmq.topic`, `jpgmq.group_id`, `jpgmq.partition` attributes on all metrics) and no-op safety (no exceptions with `OpenTelemetry.noop()`) in `src/test/kotlin/io/jpgmq/otel/InstrumentationTest.kt`
 
 **Checkpoint**: All OTel metrics carry correct attributes; metric names align with LLD §10
 

@@ -63,10 +63,12 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     testImplementation("io.mockk:mockk:$mockkVersion")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:$otelVersion")
     testRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
 
     // Integration test
     integrationTestImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
+    integrationTestImplementation("io.opentelemetry:opentelemetry-sdk-testing:$otelVersion")
     integrationTestRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
 }
 

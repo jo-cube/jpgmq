@@ -53,6 +53,7 @@ class PartitionFetcher(
         }
 
         val records = mutableListOf<ConsumerRecord>()
+        val fetchStartNanos = System.nanoTime()
 
         pinnedConn.prepareStatement(
             """SELECT "offset", key, value, headers, produced_at
@@ -96,6 +97,10 @@ class PartitionFetcher(
         // Report lag: watermark - highest consumed offset (or committed if nothing fetched)
         val lag = watermark - (records.lastOrNull()?.offset ?: committed)
         instrumentation.recordConsumerLag(groupId, topicName, partitionNum, lag)
+
+        // Record per-partition fetch latency
+        val fetchDurationMs = (System.nanoTime() - fetchStartNanos) / 1_000_000.0
+        instrumentation.recordPollLatency(fetchDurationMs, topicName, groupId, partitionNum)
 
         return records
     }

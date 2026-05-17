@@ -192,7 +192,7 @@ class RebalanceCoordinator(
             }
         }
 
-        instrumentation.recordRebalance()
+        instrumentation.recordRebalance(topicName, groupId)
 
         // Apply the new assignment locally
         applyNewAssignmentFromDb()
