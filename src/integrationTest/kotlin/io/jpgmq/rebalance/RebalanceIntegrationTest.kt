@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.postgresql.ds.PGSimpleDataSource
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Integration tests for multi-consumer rebalance coordination.
@@ -72,7 +73,7 @@ class RebalanceIntegrationTest {
         )
 
         // Wait for consumer1's heartbeat to detect epoch change from consumer2's join
-        delay(1500)
+        delay(1500.milliseconds)
 
         try {
             val p1 = consumer1.assignedPartitions()
@@ -114,7 +115,7 @@ class RebalanceIntegrationTest {
         )
 
         // Wait for all heartbeats to converge
-        delay(1500)
+        delay(1500.milliseconds)
 
         try {
             val p1 = consumer1.assignedPartitions()
@@ -255,7 +256,7 @@ class RebalanceIntegrationTest {
 
         try {
             // Give heartbeat cycles time to converge
-            delay(1000)
+            delay(1000.milliseconds)
 
             val allPartitions = consumers.flatMap { it.assignedPartitions() }.toSet()
             val totalAssigned = consumers.sumOf { it.assignedPartitions().size }
@@ -286,7 +287,7 @@ class RebalanceIntegrationTest {
         val consumer2 = client.consumer(ConsumerConfig(groupId = groupId, topicName = topicName, pollTimeoutMs = 500, heartbeatIntervalMs = 200, sessionTimeoutMs = 2000))
 
         // Wait for consumer1's heartbeat to detect consumer2's rebalance epoch change
-        delay(1000)
+        delay(1000.milliseconds)
 
         // Both should have 2 partitions after convergence
         assertEquals(2, consumer1.assignedPartitions().size)
@@ -296,7 +297,7 @@ class RebalanceIntegrationTest {
         consumer1.close()
 
         // Give consumer2's heartbeat time to detect epoch change and apply new assignment
-        delay(2000)
+        delay(2000.milliseconds)
 
         try {
             // Consumer2 should now own all 4 partitions
@@ -343,7 +344,7 @@ class RebalanceIntegrationTest {
     // ═══════════════════════════════════════════════════════════════════════════════
 
     @Test
-    fun `stale member is evicted and partitions reassigned`() = runBlocking {
+    fun `consumer leave triggers partition reassignment to remaining member`() = runBlocking {
         val topicName = uniqueTopic()
         val groupId = uniqueGroup()
         client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 4))
@@ -351,7 +352,6 @@ class RebalanceIntegrationTest {
             ConsumerGroupConfig(groupId = groupId, topicName = topicName, initialOffset = InitialOffset.EARLIEST, rebalanceDelayMs = 0)
         )
 
-        // Create consumer with very short session timeout so we can test expiry
         val consumer1 = client.consumer(
             ConsumerConfig(
                 groupId = groupId, topicName = topicName, pollTimeoutMs = 500,
@@ -365,35 +365,21 @@ class RebalanceIntegrationTest {
             )
         )
 
-        // Wait for consumer1's heartbeat to detect the epoch change from consumer2's join
-        delay(1000)
+        // Wait for both consumers to stabilize after rebalance
+        delay(1000.milliseconds)
 
         // Both should have 2 partitions
         assertEquals(2, consumer1.assignedPartitions().size)
         assertEquals(2, consumer2.assignedPartitions().size)
 
-        // Simulate consumer1 going stale by directly setting its heartbeat far in the past
-        // and cancelling its heartbeat (so it doesn't recover)
-        dataSource.connection.use { conn ->
-            conn.prepareStatement(
-                """UPDATE pgmq_group_members SET heartbeat_at = now() - interval '30 seconds'
-                   WHERE group_id = ? AND member_id != ?"""
-            ).use { stmt ->
-                stmt.setString(1, groupId)
-                // We don't know consumer1's memberId directly, but we can target the
-                // member that ISN'T consumer2 by using a subquery
-                stmt.setString(2, "impossible_id_that_wont_match")
-                stmt.executeUpdate()
-            }
-        }
-
-        // Somewhat crude: we can't easily stop consumer1's heartbeat without closing it.
-        // Instead, let's test the fundamental mechanics: close consumer1 (simulates crash),
-        // and verify consumer2 picks up its partitions.
+        // Close consumer1 — triggers leave() which deletes membership, runs rebalance,
+        // and releases advisory locks so consumer2 can acquire them.
         consumer1.close()
 
-        // Wait for consumer2's heartbeat to detect the rebalance epoch change
-        delay(3000)
+        // Wait for consumer2's heartbeat to detect the epoch change and acquire locks.
+        // heartbeatIntervalMs=200 so detection happens within ~200ms; lock acquisition
+        // via retryPendingLocks may take an additional heartbeat cycle.
+        delay(2000.milliseconds)
 
         try {
             assertEquals(
@@ -434,7 +420,7 @@ class RebalanceIntegrationTest {
         )
 
         // Wait for consumer1's heartbeat to detect the new epoch and apply new assignment
-        delay(1500)
+        delay(1500.milliseconds)
 
         try {
             val p1 = consumer1.assignedPartitions()
