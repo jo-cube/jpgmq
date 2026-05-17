@@ -53,6 +53,8 @@
 - [ ] T010 [US2] Write integration test: insert stale inflight marker (acquired_at > 30s ago), run retention job, verify marker is deleted; insert fresh marker (<30s), verify NOT deleted in `src/integrationTest/kotlin/io/jpgmq/retention/RetentionJobIntegrationTest.kt`
 - [ ] T011 [US1] Write integration test: two consumers attempt retention on same partition — verify only one acquires the class-4 advisory lock and the second returns null in `src/integrationTest/kotlin/io/jpgmq/retention/RetentionJobIntegrationTest.kt`
 
+- [ ] T034 [US1] Write integration test: verify retention job handles gracefully when the partition table has been dropped mid-lifecycle (no unhandled exceptions, retention loop continues for other work) in `src/integrationTest/kotlin/io/jpgmq/retention/RetentionJobIntegrationTest.kt`
+
 **Checkpoint**: Retention job works end-to-end — expired records are cleaned up, inflight markers are garbage collected, and only one retention instance runs per partition
 
 ---
@@ -104,8 +106,11 @@
 - [ ] T022 [US5] Harden `ConsumerImpl.close()` shutdown ordering: (1) cancel heartbeat, (2) cancel all retention job coroutines and clear retentionJobs map, (3) call `coordinator.leave()` — ensuring retention cancellation happens BEFORE leave() closes pinned connections in `src/main/kotlin/io/jpgmq/consumer/ConsumerImpl.kt`
 - [ ] T023 [US5] Verify `JpgmqClient.close()` cancels internal `CoroutineScope` and closes HikariCP connection pool; add error handling for partial-close scenarios in `src/main/kotlin/io/jpgmq/JpgmqClient.kt`
 - [ ] T024 [US5] Write integration test: start consumer with assigned partitions, call `close()`, verify membership row deleted, advisory locks released (query `pg_locks`), retention jobs stopped, connection closed in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
+- [ ] T035 [US5] Write test for `BatchAccumulator.close()` semantics (US5 AS2): verify remaining buffered records are flushed before `close()` returns, and subsequent `send()` throws `ClosedSendChannelException` in `src/test/kotlin/io/jpgmq/producer/BatchAccumulatorTest.kt`
+- [ ] T036 [US5] Harden connection-drop handling in `ConsumerImpl.poll()` (US5 AS4): replace the catch-and-skip stub at `ConsumerImpl.kt:~48` with logic that marks the coordinator for rejoin (e.g., set status to trigger rebalance on next heartbeat/poll cycle), ensuring the consumer re-enters the group after a pinned connection failure in `src/main/kotlin/io/jpgmq/consumer/ConsumerImpl.kt`
+- [ ] T037 [US5] Write integration test for connection-drop recovery (US5 AS4): simulate pinned connection failure during fetch, verify consumer triggers rejoin and rebalance rather than silently skipping the partition in `src/integrationTest/kotlin/io/jpgmq/consumer/ConsumerIntegrationTest.kt`
 
-**Checkpoint**: Graceful shutdown releases all resources in correct order; no advisory lock leaks
+**Checkpoint**: Graceful shutdown releases all resources in correct order; no advisory lock leaks; connection-drop triggers rejoin
 
 ---
 
@@ -147,7 +152,7 @@
 - **US1+US2 Retention (Phase 3)**: Depends on Foundational (T002) — MVP target
 - **US3 Metrics (Phase 4)**: Depends on Setup (T001) — independent of US1/US2
 - **US4 Tracing (Phase 5)**: Depends on US3 (T012 modifies Instrumentation.kt first, then T017 adds tracer) — sequential with US3
-- **US5 Lifecycle (Phase 6)**: Depends on US1/US2 (T007 adds retentionJobs to ConsumerImpl; T022 hardens close ordering)
+- **US5 Lifecycle (Phase 6)**: Depends on US1/US2 (T007 adds retentionJobs to ConsumerImpl; T022 hardens close ordering; T036 hardens connection-drop handling)
 - **US6 E2E (Phase 7)**: Depends on ALL previous stories (composite validation)
 - **Polish (Phase 8)**: Depends on all implementation complete
 
@@ -238,4 +243,7 @@ Since most stories modify shared files (`Instrumentation.kt`, `ProducerImpl.kt`,
 - The RETENTION advisory lock class constant (4) and `retentionKey()` helper already exist in `AdvisoryLocks.kt`
 - No new Flyway migrations — all metadata tables exist from V1/V2
 - `_otel_` header stripping is already implemented in `PartitionFetcher` — US4 adds span creation using the extracted context
+- `recordConsumerLag()` already carries correct attributes (`topicName`, `groupId`, `partitionNum`) — T012 only enriches metrics that currently lack attributes
+- `BatchAccumulator.close()` semantics already implemented per plan — T035 adds explicit test coverage for US5 AS2
+- Connection-drop handling in `ConsumerImpl.poll()` is currently a catch-and-skip stub — T036 implements proper rejoin per US5 AS4
 - Docker Compose Postgres 17 Alpine on port 5433 required for all integration/E2E tests

@@ -94,7 +94,7 @@ src/
 │   │       ├── connection/
 │   │       │   └── ConnectionManager.kt    # Existing — unchanged
 │   │       └── internal/
-│   │           ├── AdvisoryLocks.kt        # Modified: add RETENTION lock class constant (4)
+│   │           ├── AdvisoryLocks.kt        # Existing — unchanged (RETENTION class=4 and retentionKey() already present)
 │   │           ├── Naming.kt               # Existing — unchanged
 │   │           ├── PartitionSelector.kt    # Existing — unchanged
 │   │           └── HeaderCodec.kt          # Existing — unchanged
@@ -129,7 +129,7 @@ src/
                 └── DistributedTracingE2ETest.kt      # NEW: trace ID propagation end-to-end
 ```
 
-**Structure Decision**: Extends existing Phase 1-3 structure. New package: `retention/` (1 file). Modified packages: `otel/` (enhanced Instrumentation), `consumer/` (RetentionJob lifecycle integration), `producer/` (OTel span wrapping), `internal/` (advisory lock class constant). New test packages: `retention/`, `otel/`, `e2e/`. No new Flyway migrations.
+**Structure Decision**: Extends existing Phase 1-3 structure. New package: `retention/` (1 file). Modified packages: `otel/` (enhanced Instrumentation), `consumer/` (RetentionJob lifecycle integration, connection-drop hardening), `producer/` (OTel span wrapping). New test packages: `retention/`, `otel/`, `e2e/`. No new Flyway migrations.
 
 ## Complexity Tracking
 

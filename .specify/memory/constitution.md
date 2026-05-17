@@ -43,8 +43,8 @@ principle and MUST be rejected.
 
 ### IV. Flyway Scope Boundary
 
-Flyway manages ONLY the `pgmq_*` metadata tables (the single migration
-`V1__create_metadata_tables.sql`). Topic tables, partition tables,
+Flyway manages ONLY the `pgmq_*` metadata tables (migrations
+`V1__create_metadata_tables.sql`, `V2__add_rebalance_epoch.sql`). Topic tables, partition tables,
 sequences, and indexes are created dynamically by `TopicAdmin` using
 idempotent DDL (`IF NOT EXISTS`) and MUST NEVER appear in Flyway
 migrations.
