@@ -29,7 +29,7 @@
 **Purpose**: Initialize Gradle project, dependencies, Docker Compose, and test infrastructure
 
 - [x] T001 Create `settings.gradle.kts` with project name "jpgmq" and plugin management (Kotlin 2.0.x)
-- [x] T002 Create `build.gradle.kts` with Kotlin JVM plugin (JVM 17 target), all dependencies (HikariCP 5.1.x, Flyway 10.x, JDBI 3.45.x, Guava 33.x, SLF4J 2.0.x, OpenTelemetry SDK 1.38.x, Kotlin Coroutines 1.9.x, PostgreSQL JDBC 42.7.x), test dependencies (JUnit 5.11.x, MockK 1.13.x, Logback for test runtime), and `integrationTest` source set configuration per research.md
+- [x] T002 Create `build.gradle.kts` with Kotlin JVM plugin (JVM 17 target), dependencies (HikariCP 5.1.x, Flyway 10.x, Guava 33.x, SLF4J 2.0.x, OpenTelemetry SDK 1.38.x, Kotlin Coroutines 1.9.x, PostgreSQL JDBC 42.7.x), test dependencies (JUnit 5.11.x, MockK 1.13.x, Logback for test runtime), and `integrationTest` source set configuration per research.md
 - [x] T003 [P] Create `docker/docker-compose.yml` with PostgreSQL 17 Alpine service on port 5433, database `jpgmq_test`, user `jpgmq`, password `jpgmq`, and `pg_isready` health check
 - [x] T004 [P] Create `scripts/test-up.sh` that starts Docker Compose and waits for Postgres health check
 - [x] T005 [P] Create `scripts/test-down.sh` that stops and removes Docker Compose containers

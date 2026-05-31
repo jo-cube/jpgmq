@@ -1,11 +1,8 @@
 package io.jpgmq.retention
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.TopicConfig
-import io.jpgmq.internal.AdvisoryLockClass
-import io.jpgmq.internal.AdvisoryLocks
 import io.jpgmq.internal.Naming
-import io.jpgmq.internal.tryAdvisoryLock
 import io.jpgmq.producer.Producer
 import io.jpgmq.producer.ProducerRecord
 import kotlinx.coroutines.CoroutineScope
@@ -18,9 +15,6 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.sql.Connection
-import java.util.UUID
 
 /**
  * Integration tests for RetentionJob — retention deletes, inflight GC,
@@ -30,34 +24,19 @@ import java.util.UUID
  * Tasks: T008, T009, T010, T011, T034
  */
 @Tag("integration")
-class RetentionJobIntegrationTest {
+class RetentionJobIntegrationTest : IntegrationTestBase() {
 
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
     private lateinit var producer: Producer
 
     @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
+    fun setUpProducer() {
         producer = client.producer()
     }
 
     @AfterEach
-    fun tearDown() {
+    fun tearDownProducer() {
         producer.close()
-        client.close()
     }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-
-    private fun openConnection(): Connection = dataSource.connection
 
     // ═══════════════════════════════════════════════════════════════════════════════
     // T008: Non-compacted topic — retention deletes expired records
@@ -88,14 +67,13 @@ class RetentionJobIntegrationTest {
 
         // Start a RetentionJob with a very short interval
         val scope = CoroutineScope(Dispatchers.Default)
-        val pinnedConn = openConnection()
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, retentionMs = retentionMs)
             val job = RetentionJob(
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = 100, // very short interval for testing
                 scope = scope
             )
@@ -113,7 +91,6 @@ class RetentionJobIntegrationTest {
             assertEquals(0, countRecords(), "All expired records should be deleted")
         } finally {
             scope.cancel()
-            pinnedConn.close()
         }
     }
 
@@ -160,14 +137,13 @@ class RetentionJobIntegrationTest {
 
         // Run retention
         val scope = CoroutineScope(Dispatchers.Default)
-        val pinnedConn = openConnection()
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, compacted = true, retentionMs = retentionMs)
             val job = RetentionJob(
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -185,7 +161,6 @@ class RetentionJobIntegrationTest {
             assertTrue(remainingRecords >= 2, "Non-tombstone records should survive retention (got $remainingRecords)")
         } finally {
             scope.cancel()
-            pinnedConn.close()
         }
     }
 
@@ -237,14 +212,13 @@ class RetentionJobIntegrationTest {
 
         // Run retention (with retentionMs = null so runRetention() is a no-op, only cleanupInflight runs)
         val scope = CoroutineScope(Dispatchers.Default)
-        val pinnedConn = openConnection()
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, retentionMs = null)
             val job = RetentionJob(
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -272,7 +246,6 @@ class RetentionJobIntegrationTest {
             }
         } finally {
             scope.cancel()
-            pinnedConn.close()
         }
     }
 
@@ -286,8 +259,6 @@ class RetentionJobIntegrationTest {
         client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1))
 
         val scope = CoroutineScope(Dispatchers.Default)
-        val conn1 = openConnection()
-        val conn2 = openConnection()
 
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, retentionMs = null)
@@ -296,7 +267,7 @@ class RetentionJobIntegrationTest {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = conn1,
+                connectionManager = client.connectionManager,
                 intervalMs = 60_000, // long interval — won't fire during test
                 scope = scope
             )
@@ -305,7 +276,7 @@ class RetentionJobIntegrationTest {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = conn2,
+                connectionManager = client.connectionManager,
                 intervalMs = 60_000,
                 scope = scope
             )
@@ -323,8 +294,6 @@ class RetentionJobIntegrationTest {
             coroutine1.join()
         } finally {
             scope.cancel()
-            conn1.close()
-            conn2.close()
         }
     }
 
@@ -342,7 +311,6 @@ class RetentionJobIntegrationTest {
         producer.produce(topicName, ProducerRecord(key = "k".toByteArray(), value = "v".toByteArray()))
 
         val scope = CoroutineScope(Dispatchers.Default)
-        val pinnedConn = openConnection()
 
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, retentionMs = retentionMs)
@@ -350,7 +318,7 @@ class RetentionJobIntegrationTest {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = 100, // fast cycles for testing
                 scope = scope
             )
@@ -380,7 +348,6 @@ class RetentionJobIntegrationTest {
             retentionJob.join()
         } finally {
             scope.cancel()
-            pinnedConn.close()
         }
     }
 }

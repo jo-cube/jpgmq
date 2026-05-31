@@ -53,7 +53,7 @@ These are non-negotiable implementation properties. Breaking them causes data lo
 | Adding auto-creation of topics/groups | Explicit creation is a design choice, not a missing feature |
 | Using `pg_try_advisory_lock` for topic creation | Must be blocking to ensure serialization |
 | Adding Mockito | The project uses MockK exclusively |
-| Using JDBI for hot-path queries | Raw JDBC is used deliberately for performance |
+| Adding JDBI or ORM abstractions for SQL | Raw JDBC is used deliberately throughout this library |
 | Modifying header keys starting with `_otel_` | Reserved for trace context propagation |
 
 ## Safe Change Workflow

@@ -10,7 +10,7 @@ Implement the producer write path (single-record and atomic batch), inflight wat
 ## Technical Context
 
 **Language/Version**: Kotlin 2.0.21 (JVM 17)  
-**Primary Dependencies**: HikariCP 5.1.0 (connection pooling), Flyway 10.21.0 (metadata only — already applied in Phase 1), JDBI 3.45.4 (available but not used on hot path), Guava 33.3.1-jre (Murmur3 hashing via `PartitionSelector`), OpenTelemetry SDK 1.38.0 (metrics — `Instrumentation` class), Kotlin Coroutines 1.9.0 (for `BatchAccumulator`), PostgreSQL JDBC 42.7.4, SLF4J 2.0.16  
+**Primary Dependencies**: HikariCP 5.1.0 (connection pooling), Flyway 10.21.0 (metadata only — already applied in Phase 1), raw JDBC, Guava 33.3.1-jre (Murmur3 hashing via `PartitionSelector`), OpenTelemetry SDK 1.38.0 (metrics — `Instrumentation` class), Kotlin Coroutines 1.9.0 (for `BatchAccumulator`), PostgreSQL JDBC 42.7.4, SLF4J 2.0.16
 **Storage**: PostgreSQL 17 Alpine (single node, Docker Compose for tests)  
 **Testing**: JUnit 5 + MockK (unit), JUnit 5 + Docker Compose (integration, `@Tag("integration")`, separate `integrationTest` source set)  
 **Target Platform**: JVM (embedded library — no standalone process)  
@@ -25,7 +25,7 @@ Implement the producer write path (single-record and atomic batch), inflight wat
 
 | # | Principle | Phase 2 Compliance | Status |
 |---|-----------|-------------------|--------|
-| I | LLD as Authoritative Spec | All implementations follow LLD §5 (Producer), §6 (WatermarkTracker), §3 (internal utilities). Raw JDBC on hot path, API signatures match LLD exactly | PASS |
+| I | Source Code and Tests Are Authoritative | Current implementation and tests define runtime behavior; LLD/HLD/PRD are updated when confirmed stale. | PASS |
 | II | Library, Not Broker | No standalone process. Producer is instantiated from JpgmqClient. No network listener | PASS |
 | III | Explicit Creation | Producer throws `IllegalStateException` for non-existent topics. No auto-creation on produce | PASS |
 | IV | Flyway Scope Boundary | No new Flyway migrations. Metadata tables (`pgmq_inflight_offsets`) already exist from V1. Topic DDL remains TopicAdmin only | PASS |
@@ -33,7 +33,7 @@ Implement the producer write path (single-record and atomic batch), inflight wat
 | VI | Session-Scoped Locks on Pinned Connections | N/A — Producer uses pooled connections only. Pinned is consumer-side | N/A |
 | VII | Sequence Calls Outside Transactions | `nextval()` called on auto-commit connection BEFORE main transaction. Offset gaps from rollbacks are intentional | PASS |
 | VIII | Inflight Watermark Protocol | INSERT with auto-commit BEFORE tx, DELETE INSIDE tx. Stale markers remain until GC. WatermarkTracker returns MIN(inflight) - 1 | PASS |
-| IX | Sequence `is_called` Awareness | WatermarkTracker uses `last_value` from sequence state when no inflights exist (consumer reads query uses this) | PASS |
+| IX | Sequence `is_called` Awareness | WatermarkTracker uses `last_value` when `is_called=true`, otherwise `last_value - 1` when no inflights exist. | PASS |
 | X | Monotonic Offset Commits | N/A — no consumer commit in this phase | N/A |
 | XI | Inline Compaction | DELETE of superseded records happens INSIDE the producer's transaction for compacted topics. Tombstone persisted, prior same-key records deleted | PASS |
 | XII | Retention Job Ownership | N/A — retention job not implemented in this phase. Stale inflights persist until future retention implementation | N/A |

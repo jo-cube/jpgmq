@@ -19,7 +19,7 @@ A Kotlin library that implements durable, partitioned messaging on PostgreSQL 17
 | Concept | Description |
 |---------|-------------|
 | **Topic** | A named, partitioned message stream. Backed by per-partition tables (`topic_{name}_p{n}`). |
-| **Partition** | An ordered, append-only log within a topic. Messages are routed by key hash (Murmur3) or round-robin. |
+| **Partition** | An ordered, append-only log within a topic. Messages are routed by key hash (Murmur3) or randomly when no key is provided. |
 | **Offset** | A monotonically increasing sequence number per partition. Gaps are expected (rollback-safe design). |
 | **Consumer group** | A set of consumers that cooperatively consume a topic. Each partition is assigned to exactly one member. |
 | **Rebalance** | Automatic redistribution of partitions when members join or leave. Uses sticky round-robin assignment. |
@@ -89,6 +89,9 @@ client.close()
 # Integration tests (requires running Postgres)
 ./gradlew integrationTest
 
+# Unit + integration tests (requires running Postgres)
+./gradlew verify
+
 # Stop and remove test database
 ./scripts/test-down.sh
 ```
@@ -104,6 +107,7 @@ client.close()
 - **At-least-once delivery.** Offset commits are explicit. Reprocessing after crash is expected.
 - **Offset gaps are normal.** Sequences are incremented outside transactions; rolled-back writes leave gaps.
 - **Advisory locks coordinate everything** — topic creation, consumer assignment, retention job election.
+- **Retention jobs hold their own pinned connections** for class-4 advisory locks and are tied to partition ownership.
 - The `DataSource` passed to the builder **must be unpooled** (e.g., `PGSimpleDataSource`). jpgmq rejects `HikariDataSource`.
 
 ## Observability

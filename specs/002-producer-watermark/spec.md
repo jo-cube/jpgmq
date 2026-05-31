@@ -53,7 +53,7 @@ Consumers never read records whose producing transaction has not yet committed. 
 1. **Given** a producer begins writing a record but has not committed, **When** the safe watermark is computed for that partition, **Then** the watermark is at most MIN(inflight offset) - 1.
 2. **Given** a producer commits its transaction, **When** the safe watermark is next computed, **Then** the inflight entry is removed and the watermark advances.
 3. **Given** a producer's transaction rolls back, **When** the safe watermark is computed, **Then** the stale inflight marker continues to block reads at that offset until garbage collected (entries eligible after 30 seconds).
-4. **Given** no inflight offsets exist for a partition, **When** the safe watermark is computed, **Then** the watermark equals the sequence's current last_value.
+4. **Given** no inflight offsets exist for a partition, **When** the safe watermark is computed, **Then** the watermark equals the sequence's current last_value when the sequence has been used, or last_value - 1 when it has not been used.
 
 ---
 
@@ -133,7 +133,7 @@ The producer resolves and caches topic configuration (partition count, compactio
 - **FR-012**: System MUST provide a BatchAccumulator that flushes when buffer reaches maxBatchSize OR lingerDuration elapses since the first buffered record.
 - **FR-013**: BatchAccumulator close() MUST stop accepting new records, flush remaining buffered records, wait for any in-flight flush to complete, and only then return.
 - **FR-014**: BatchAccumulator close() MUST be a suspending operation. Callers who need bounded shutdown can wrap with withTimeout().
-- **FR-015**: System MUST compute the safe watermark for a partition as MIN(inflight offset) - 1 when inflight entries exist, or the sequence last_value when none exist.
+- **FR-015**: System MUST compute the safe watermark for a partition as MIN(inflight offset) - 1 when inflight entries exist, or the sequence last_value adjusted for `is_called` when none exist.
 - **FR-016**: System MUST NOT skip or reorder inflight registration relative to the main transaction — the inflight entry must be visible before the main transaction begins.
 - **FR-017**: System MUST restore the connection's autoCommit state to true after each produce operation completes (for pool return safety).
 - **FR-018**: System MUST support user-defined headers on producer records. The `_otel_` key prefix is reserved for trace context propagation; constructing a ProducerRecord with any `_otel_`-prefixed header key MUST throw IllegalArgumentException immediately (fail-fast at record creation).

@@ -8,11 +8,12 @@
 
 ```sql
 CREATE TABLE pgmq_inflight_offsets (
-    topic_name   TEXT    NOT NULL,
-    partition_num INT    NOT NULL,
-    offset_value BIGINT  NOT NULL,
-    acquired_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (topic_name, partition_num, offset_value)
+    topic_name      TEXT        NOT NULL,
+    partition_num   SMALLINT    NOT NULL,
+    "offset"        BIGINT      NOT NULL,
+    producer_id     TEXT        NOT NULL,
+    acquired_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (topic_name, partition_num, "offset")
 );
 ```
 
@@ -36,11 +37,12 @@ CREATE TABLE pgmq_topics (
 
 ```sql
 CREATE TABLE topic_{name}_p{n} (
-    offset      BIGINT PRIMARY KEY,
-    key         TEXT,
-    value       BYTEA,
-    headers     JSONB,
-    produced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    partition_num SMALLINT NOT NULL,
+    "offset"      BIGINT NOT NULL,
+    key           BYTEA,
+    value         BYTEA,
+    headers       JSONB,
+    produced_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
@@ -93,7 +95,7 @@ Trace context is stored in the `headers` JSONB column of partition tables:
 |-------|-------|-------|
 | 1 | Topic DDL | Phase 1 |
 | 2 | Consumer partition assignment | Phase 3 |
-| 3 | Consumer membership heartbeat | Phase 3 |
+| 3 | Rebalance coordinator election | Phase 3 |
 | 4 | Retention job election | Phase 4 (NEW usage) |
 
 The `AdvisoryLocks.retentionKey(topicName, partitionNum)` helper already exists from Phase 3. Phase 4 is the first phase to actually acquire class-4 locks.

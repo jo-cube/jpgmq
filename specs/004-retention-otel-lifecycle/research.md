@@ -79,7 +79,7 @@ RetentionJob(topicName, partitionNum, topicConfig, conn, scope) {
 
 Key design decisions:
 1. **Election on start**: `pg_try_advisory_lock` (non-blocking). If lock held, silently return — another consumer already runs retention for this partition.
-2. **Pinned connection**: RetentionJob uses the consumer's pinned connection for the partition. This means the advisory lock is automatically released if the connection drops.
+2. **Pinned connection**: RetentionJob acquires its own raw pinned connection for the partition. This keeps retention SQL independent from the consumer fetch connection and still releases the advisory lock automatically if the connection drops.
 3. **First pass delay**: The first retention pass fires after one full interval, not immediately. This prevents a burst of DELETEs on consumer startup.
 4. **Inflight GC is unconditional**: Always runs, even when `retention_ms` is null/0.
 5. **retention_ms = 0 treated as null**: No record deletion. (FR-020)
@@ -112,7 +112,7 @@ All questions from the spec clarification session are resolved. No NEEDS CLARIFI
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| RetentionJob + PartitionFetcher sharing the same pinned connection may cause contention (both issue SQL on same connection) | Medium — could block fetches during DELETE | Both run on coroutine dispatchers; retention runs on `delay()` interval so overlap is brief. In v1, accept this; document that retention SQL runs on the fetch connection. |
+| RetentionJob connection leak or contention | Medium — could leak advisory locks or block fetches | RetentionJob owns a separate pinned connection and releases it in the coroutine `finally` block on cancellation. |
 | Span-per-record in high-throughput scenarios generates many short spans | Low — OTel batching handles this; no-op SDK avoids overhead entirely | Document that callers should configure OTel sampling for high-volume topics. |
 | Metric rename (`rebalance_total` → `rebalance.count`) is a breaking change | Very Low — Phase 3 just shipped, no external consumers | Rename in this phase; note in changelog. |
 | `retention_ms = 0` edge case could be misinterpreted as "delete immediately" | Medium — data loss if mishandled | Explicitly treat 0 as null (no deletion) per FR-020. Unit test for this case. |

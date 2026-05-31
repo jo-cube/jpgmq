@@ -1,6 +1,6 @@
 package io.jpgmq.e2e
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.ConsumerGroupConfig
 import io.jpgmq.admin.InitialOffset
 import io.jpgmq.admin.TopicConfig
@@ -13,13 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 
 /**
  * T026: End-to-end compaction test — produce multiple versions of same keys,
@@ -27,30 +23,7 @@ import java.util.UUID
  * verify tombstones removed after retention window.
  */
 @Tag("integration")
-class CompactionE2ETest {
-
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
-
-    @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
-    }
-
-    @AfterEach
-    fun tearDown() {
-        client.close()
-    }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private fun uniqueGroup() = "group_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+class CompactionE2ETest : IntegrationTestBase() {
 
     @Test
     fun `compaction retains only latest version per key visible to consumer`() = runBlocking {
@@ -116,14 +89,13 @@ class CompactionE2ETest {
 
         // Run retention
         val scope = CoroutineScope(Dispatchers.Default)
-        val pinnedConn = dataSource.connection
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, compacted = true, retentionMs = retentionMs)
             val job = RetentionJob(
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                pinnedConn = pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -146,7 +118,6 @@ class CompactionE2ETest {
             assertEquals(1, remainingCount, "Non-tombstone record X should survive retention")
         } finally {
             scope.cancel()
-            pinnedConn.close()
         }
     }
 }

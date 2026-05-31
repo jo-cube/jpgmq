@@ -26,7 +26,7 @@ import java.sql.Connection
  *   - Upper bound: safeWatermark (from WatermarkTracker — never reads past inflight markers)
  */
 class PartitionFetcher(
-    internal val pinnedConn: Connection,
+    private val pinnedConn: Connection,
     private val topicName: String,
     private val partitionNum: Int,
     private val watermarkTracker: WatermarkTracker,
@@ -109,15 +109,4 @@ class PartitionFetcher(
         return records
     }
 
-    /**
-     * Close the fetcher and release the pinned connection.
-     * Closing the connection auto-releases the session-scoped advisory lock.
-     */
-    fun close() {
-        try {
-            if (!pinnedConn.isClosed) pinnedConn.close()
-        } catch (_: Exception) {
-            // Best effort — connection may already be broken
-        }
-    }
 }

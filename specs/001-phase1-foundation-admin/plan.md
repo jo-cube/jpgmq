@@ -10,7 +10,7 @@ Implement the foundational layer of the jpgmq library: project scaffolding (Grad
 ## Technical Context
 
 **Language/Version**: Kotlin 2.0+ (JVM 17+)  
-**Primary Dependencies**: HikariCP (connection pooling), Flyway (metadata migrations), JDBI 3 (available but Phase 1 uses raw JDBC per LLD), Guava (Murmur3 hashing), SLF4J (logging), OpenTelemetry SDK (accepted as dependency, no spans in Phase 1), Kotlin Coroutines (dependency only, not exercised in Phase 1)  
+**Primary Dependencies**: HikariCP (connection pooling), Flyway (metadata migrations), raw JDBC, Guava (Murmur3 hashing), SLF4J (logging), OpenTelemetry SDK (accepted as dependency, no spans in Phase 1), Kotlin Coroutines (dependency only, not exercised in Phase 1)
 **Storage**: PostgreSQL 17 Alpine (single node)  
 **Testing**: JUnit 5 + MockK (unit), JUnit 5 + Docker Compose (integration, `@Tag("integration")`)  
 **Target Platform**: JVM (library artifact, no standalone process)  
@@ -25,7 +25,7 @@ Implement the foundational layer of the jpgmq library: project scaffolding (Grad
 
 | # | Principle | Phase 1 Compliance | Status |
 |---|-----------|-------------------|--------|
-| I | LLD as Authoritative Spec | All implementations follow LLD §2-4 signatures and semantics | PASS |
+| I | Source Code and Tests Are Authoritative | Current implementation and tests define runtime behavior; LLD/HLD/PRD are updated when confirmed stale. | PASS |
 | II | Library, Not Broker | No standalone process, no network listener. All coordination via shared DB | PASS |
 | III | Explicit Creation | Topics and consumer groups created explicitly via TopicAdmin methods | PASS |
 | IV | Flyway Scope Boundary | Only `V1__create_metadata_tables.sql` in Flyway. Topic DDL via TopicAdmin with IF NOT EXISTS | PASS |

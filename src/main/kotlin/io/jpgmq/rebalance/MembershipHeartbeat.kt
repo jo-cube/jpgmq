@@ -44,7 +44,7 @@ class MembershipHeartbeat(
     }
 
     private suspend fun heartbeatIteration() {
-        val staleMembersDeleted = connectionManager.withPooledConnection { conn ->
+        val (dbEpoch, staleMembersDeleted) = connectionManager.withPooledConnection { conn ->
             // 1. Update own heartbeat
             conn.prepareStatement(
                 "UPDATE pgmq_group_members SET heartbeat_at = now() WHERE group_id = ? AND member_id = ?"
@@ -65,16 +65,7 @@ class MembershipHeartbeat(
                 }
             }
 
-            if (dbEpoch > coordinator.currentEpoch) {
-                coordinator.applyNewAssignment(dbEpoch)
-            }
-
-            // 3. Retry lock acquisition for assigned-but-unlocked partitions
-            // (handles the race where rebalance assigns partitions but the previous
-            //  owner hadn't released its advisory locks yet)
-            coordinator.retryPendingLocks()
-
-            // 4. Delete stale members (never self-evict)
+            // 3. Delete stale members (never self-evict)
             val deleted = conn.prepareStatement(
                 """DELETE FROM pgmq_group_members
                    WHERE group_id = ? AND member_id != ?
@@ -86,10 +77,17 @@ class MembershipHeartbeat(
                 stmt.executeUpdate()
             }
 
-            deleted > 0
+            dbEpoch to (deleted > 0)
         }
 
-        // 5. Trigger rebalance if we removed stale members
+        if (dbEpoch > coordinator.currentEpoch) {
+            coordinator.applyNewAssignment(dbEpoch)
+        }
+
+        // Retry after releasing the heartbeat connection to avoid nested pool acquisition.
+        coordinator.retryPendingLocks()
+
+        // 4. Trigger rebalance if we removed stale members
         if (staleMembersDeleted) {
             coordinator.runRebalance()
         }

@@ -1,40 +1,13 @@
 package io.jpgmq.admin
 
-import io.jpgmq.JpgmqClient
-import org.junit.jupiter.api.AfterEach
+import io.jpgmq.IntegrationTestBase
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 
 @Tag("integration")
-class TopicAdminConsumerGroupIntegrationTest {
-
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
-
-    @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
-    }
-
-    @AfterEach
-    fun tearDown() {
-        client.close()
-    }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private fun uniqueGroup() = "group_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+class TopicAdminConsumerGroupIntegrationTest : IntegrationTestBase() {
 
     @Test
     fun `EARLIEST sets committed_offset to -1 for all partitions`() {

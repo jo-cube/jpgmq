@@ -1,13 +1,9 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change: 0.0.0 → 1.0.0 (initial adoption)
-Modified principles: N/A (first version)
-Added sections:
-  - Core Principles (17 principles)
-  - Scope Boundaries (v1 non-goals)
-  - Development Workflow (testing, infra, phasing)
-  - Governance
+Version change: 1.0.0 → 1.1.0
+Modified principles:
+  - I. LLD as Authoritative Spec → Source Code and Tests Are Authoritative
 Removed sections: N/A
 Templates requiring updates:
   - .specify/templates/plan-template.md ✅ no changes needed (Constitution Check section is generic)
@@ -20,12 +16,12 @@ Follow-up TODOs: None
 
 ## Core Principles
 
-### I. LLD as Authoritative Spec
+### I. Source Code and Tests Are Authoritative
 
-`docs/LLD.md` is the single source of truth for implementation details.
-When conflicts arise between any other document (PRD, HLD, inline comments,
-or conversation context) and the LLD, the LLD wins. Changes to behaviour
-MUST be reflected in the LLD before or alongside code changes.
+Current source code and tests are the single source of truth for runtime
+semantics. Design documents (`docs/LLD.md`, `docs/HLD.md`, `docs/PRD.md`,
+and `specs/**`) are historical planning references and MUST be updated when
+confirmed stale, but they do not override implemented and verified behavior.
 
 ### II. Library, Not Broker
 
@@ -176,7 +172,7 @@ The library does NOT provide:
 |---------|--------|
 | Language | Kotlin (JVM) |
 | Build | Gradle (Kotlin DSL) |
-| SQL access | JDBI 3 (general); raw JDBC (hot consumer path) |
+| SQL access | Raw JDBC |
 | Connection pool | HikariCP |
 | Schema migrations | Flyway |
 | Async | Kotlin Coroutines + Flow |
@@ -204,14 +200,14 @@ the current phase checkpoint passes is a constitution violation.
 
 ## Governance
 
-This constitution supersedes all other development practices and
-conventions for the jpgmq project. When in doubt, the constitution
-governs.
+This constitution governs development practices and conventions for the
+jpgmq project. Runtime semantics are still determined by the current source
+code and tests per Principle I.
 
 ### Amendment Procedure
 
 1. Propose amendment with rationale in a dedicated commit or PR.
-2. Update `docs/LLD.md` if the amendment affects implementation
+2. Update affected docs/specs if the amendment affects implementation
    semantics.
 3. Increment constitution version per semantic versioning:
    - MAJOR: Principle removal or backward-incompatible redefinition.
@@ -230,4 +226,4 @@ governs.
 - Runtime development guidance is maintained in `AGENTS.md` and MUST
   remain consistent with this constitution.
 
-**Version**: 1.0.0 | **Ratified**: 2026-04-30 | **Last Amended**: 2026-05-01
+**Version**: 1.1.0 | **Ratified**: 2026-04-30 | **Last Amended**: 2026-05-31

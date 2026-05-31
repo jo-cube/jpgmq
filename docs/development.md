@@ -48,10 +48,16 @@ scripts/test-down.sh                Stop test database and remove volumes
 # Run integration tests
 ./gradlew integrationTest
 
+# Run unit + integration tests
+./gradlew verify
+
+# Alias for full local verification
+./gradlew ci
+
 # Stop test Postgres
 ./scripts/test-down.sh
 
-# Full build (compile + unit tests)
+# Full build (compile + unit tests; integration tests remain explicit)
 ./gradlew build
 ```
 
@@ -98,7 +104,7 @@ docker compose -f docker/docker-compose.yml down -v
 - **Advisory locks**: Two-argument form `pg_advisory_lock(class, id)`, classes 1–4
 - **Coroutines**: Suspend functions for all I/O operations
 - **AutoCloseable**: All resources implement `AutoCloseable` (`JpgmqClient`, `Producer`, `Consumer`)
-- **No JDBI on hot paths**: Raw JDBC for performance-critical operations (produce, consume, watermark queries)
+- **SQL access**: Raw JDBC throughout the library
 - **Naming conventions**:
   - Tables: `topic_{name}`, `topic_{name}_p{n}`
   - Sequences: `topic_{name}_p{n}_offset_seq`

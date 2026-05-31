@@ -1,6 +1,6 @@
 package io.jpgmq.watermark
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.TopicConfig
 import io.jpgmq.internal.Naming
 import io.jpgmq.producer.Producer
@@ -11,38 +11,23 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 
 @Tag("integration")
-class WatermarkTrackerIntegrationTest {
+class WatermarkTrackerIntegrationTest : IntegrationTestBase() {
 
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
     private lateinit var producer: Producer
     private lateinit var watermarkTracker: WatermarkTracker
 
     @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
+    fun setUpProducerAndWatermark() {
         producer = client.producer()
         watermarkTracker = WatermarkTracker(client.connectionManager)
     }
 
     @AfterEach
-    fun tearDown() {
+    fun tearDownProducer() {
         producer.close()
-        client.close()
     }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
     // ─── T023: Cross-session visibility — inflight blocks watermark ──────────────
 
@@ -182,7 +167,30 @@ class WatermarkTrackerIntegrationTest {
         Unit
     }
 
-    // ─── T026: No inflight — watermark equals sequence last_value ────────────────
+    // ─── T026: No inflight — watermark equals latest allocated offset ────────────
+
+    @Test
+    fun `watermark accounts for unused sequence is_called state`() = runBlocking {
+        val topicName = uniqueTopic()
+        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1))
+
+        val seqName = Naming.offsetSequence(topicName, 0)
+        val expectedWatermark = dataSource.connection.use { conn ->
+            conn.prepareStatement("SELECT last_value, is_called FROM \"$seqName\"").use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    val lastValue = rs.getLong("last_value")
+                    val isCalled = rs.getBoolean("is_called")
+                    if (isCalled) lastValue else lastValue - 1
+                }
+            }
+        }
+
+        dataSource.connection.use { conn ->
+            val watermark = watermarkTracker.safeWatermark(conn, topicName, 0)
+            assertEquals(expectedWatermark, watermark)
+        }
+    }
 
     @Test
     fun `watermark equals sequence last_value when no inflight offsets exist`() = runBlocking {

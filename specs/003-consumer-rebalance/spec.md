@@ -103,6 +103,7 @@ Committing an offset that is less than or equal to the currently committed offse
 1. **Given** committed_offset for a partition is 10, **When** a consumer commits offset 5, **Then** committed_offset remains 10 (no error is raised).
 2. **Given** committed_offset is 10, **When** a consumer commits offset 10 (equal), **Then** committed_offset remains 10 (no error).
 3. **Given** committed_offset is 10, **When** a consumer commits offset 15, **Then** committed_offset becomes 15.
+4. **Given** a consumer polled a record and then lost that partition during a rebalance, **When** it tries to commit that partition, **Then** the commit is rejected because the partition is no longer assigned to that consumer.
 
 ---
 
@@ -142,6 +143,7 @@ Consumers expose lag (watermark - committed_offset per assigned partition) and t
 ### Edge Cases
 
 - What happens when a consumer polls during an active rebalance? Returns empty list (status='joining').
+- What happens when a partition is revoked after poll but before commit? Commit is rejected for that partition; callers should handle this rebalance race and rely on at-least-once redelivery.
 - What happens when the only consumer in a group leaves? Assignments are cleared (no partitions assigned to anyone).
 - What happens when a consumer group has more consumers than partitions? Extra consumers get zero partitions assigned and poll() returns empty.
 - What happens when a pinned connection fails mid-poll (network partition)? The advisory lock is auto-released by Postgres; the consumer detects the failure and triggers rejoin.

@@ -140,7 +140,7 @@ A complete integration path validates that messages produced to a multi-partitio
 - **FR-007**: The retention job's default run interval MUST be 60 000 ms. The first pass MUST occur after one full interval, not immediately on start. The interval is configurable globally via `JpgmqClient.Builder.retentionIntervalMs(Long)`. The inflight GC threshold (30 seconds) is a hardcoded correctness invariant and MUST NOT be exposed as a configuration option.
 - **FR-008**: The library MUST emit an OTel histogram metric `jpgmq.producer.latency_ms` recording end-to-end produce duration. Attributes: `topic`.
 - **FR-009**: The library MUST emit an OTel histogram metric `jpgmq.producer.batch_size` recording records per batch flush. Attributes: `topic`.
-- **FR-010**: The library MUST emit an OTel gauge metric `jpgmq.consumer.lag` recording (watermark - committed_offset) per partition. Attributes: `topic`, `group_id`, `partition`.
+- **FR-010**: The library MUST emit an OTel histogram metric `jpgmq.consumer.lag` recording (watermark - committed_offset) per partition. Attributes: `topic`, `group_id`, `partition`.
 - **FR-011**: The library MUST emit an OTel histogram metric `jpgmq.consumer.poll_latency_ms` recording poll duration. Attributes: `topic`, `group_id`, `partition`.
 - **FR-012**: The library MUST emit an OTel counter metric `jpgmq.rebalance.count` incremented on each completed rebalance. Attributes: `topic`, `group_id`.
 - **FR-013**: The producer MUST start an OTel span named `jpgmq.produce` at `Producer.send()` / flush trigger entry, inject the current trace context into message headers using `_otel_` prefixed keys (`_otel_traceparent`, `_otel_tracestate`), and end the span when the DB INSERT commits.
@@ -165,7 +165,7 @@ A complete integration path validates that messages produced to a multi-partitio
 ### Measurable Outcomes
 
 - **SC-001**: A producer can write messages and a consumer reads them in per-partition order with correct offset semantics in an end-to-end test spanning multiple partitions and consumers. — **PASS** (`ProducerConsumerE2ETest`: 1000 records, 4 partitions, 2 consumers, exactly-once + ordering)
-- **SC-002**: Consumer group rebalancing reassigns partitions correctly when members join, leave, or crash — verified by a 3-consumer simulation. — **PASS** (`RebalanceE2ETest`: 3 consumers, kill one, survivors cover all 6 partitions)
+- **SC-002**: Consumer group rebalancing reassigns partitions correctly when members join, leave, or crash — verified by a 3-consumer simulation. — **PASS** (`RebalanceE2ETest`: 3 consumers, kill one, survivors cover all 6 partitions; commits after partition revocation are tolerated as at-least-once rebalance races)
 - **SC-003**: Compaction removes superseded records inline at produce time, and the retention job removes tombstones older than the retention window. — **PASS** (`CompactionE2ETest`: inline compaction verified + tombstone retention expiry)
 - **SC-004**: The inflight watermark mechanism prevents consumers from reading uncommitted records under concurrent producer load, with abandoned markers cleared within 90 seconds (worst case with default settings). — **PASS** (`RetentionJobIntegrationTest`: inflight GC with 30s threshold; worst case = 30s + 60s interval = ~90s)
 - **SC-005**: Consumer lag is observable via the `lag()` API and recorded as an OTel metric with per-partition granularity. — **PASS** (existing `recordConsumerLag()` with `jpgmq.topic`, `jpgmq.group_id`, `jpgmq.partition` attributes; verified in `InstrumentationTest`)
@@ -180,4 +180,4 @@ A complete integration path validates that messages produced to a multi-partitio
 - OpenTelemetry SDK is an optional runtime dependency — the library uses the OTel API and functions correctly with the no-op implementation.
 - Callers are expected to close consumers and batch accumulators before calling `JpgmqClient.close()` for orderly shutdown. If they do not, background coroutines are cancelled non-cooperatively.
 - `retention_ms` values of 0 and null are semantically equivalent: no time-based record deletion occurs.
-- The implementation follows the LLD as the authoritative spec. No features beyond the documented PRD/HLD/LLD scope are added.
+- Current code and tests are authoritative. The LLD/HLD/PRD documents are historical planning references and should be updated when confirmed stale.

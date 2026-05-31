@@ -43,7 +43,7 @@ import java.sql.Connection
  * @param topicName The topic name.
  * @param partitionNum The partition number.
  * @param topicConfig Topic configuration (retention_ms, compacted).
- * @param pinnedConn The consumer's pinned connection (holds the lock).
+ * @param connectionManager Used to acquire a raw pinned connection for the retention lock.
  * @param intervalMs Retention loop interval in milliseconds (default: 60000).
  * @param scope CoroutineScope for launching the background loop.
  */

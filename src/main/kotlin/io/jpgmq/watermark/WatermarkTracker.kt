@@ -14,10 +14,10 @@ import java.sql.Connection
  *   - If inflight offsets exist for (topic, partition):
  *     watermark = MIN(inflight.offset) - 1
  *   - If no inflight offsets exist:
- *     watermark = sequence last_value (all allocated offsets are committed)
+ *     watermark = latest sequence value, accounting for PostgreSQL is_called state
  *
  * Edge cases:
- *   - Empty partition (never produced to): returns sequence initial value
+ *   - Empty partition (never produced to): returns sequence initial value - 1
  *   - Stale inflight (crashed producer): blocks reads until GC (30s+ worst case ~90s)
  *   - Concurrent producers: each registers independent inflight markers;
  *     watermark reflects the lowest uncommitted offset across all producers
@@ -40,13 +40,11 @@ class WatermarkTracker(private val connectionManager: ConnectionManager) {
     fun safeWatermark(conn: Connection, topicName: String, partitionNum: Int): Long {
         val seqName = Naming.offsetSequence(topicName, partitionNum)
 
-        // Single atomic query: if inflight exists → MIN(offset) - 1
-        //                      else → sequence last_value
         conn.prepareStatement(
             """SELECT COALESCE(
                  (SELECT MIN("offset") - 1 FROM pgmq_inflight_offsets
                   WHERE topic_name = ? AND partition_num = ?),
-                 (SELECT last_value FROM "$seqName")
+                 (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM "$seqName")
                )"""
         ).use { stmt ->
             stmt.setString(1, topicName)

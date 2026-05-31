@@ -1,6 +1,7 @@
 package io.jpgmq.retention
 
 import io.jpgmq.admin.TopicConfig
+import io.jpgmq.connection.ConnectionManager
 import io.mockk.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
@@ -14,14 +15,20 @@ import java.sql.ResultSet
 class RetentionJobTest {
 
     private lateinit var conn: Connection
+    private lateinit var connectionManager: ConnectionManager
     private lateinit var stmt: PreparedStatement
     private lateinit var rs: ResultSet
 
     @BeforeEach
     fun setUp() {
         conn = mockk(relaxed = true)
+        connectionManager = mockk(relaxed = true)
         stmt = mockk(relaxed = true)
         rs = mockk(relaxed = true)
+        every { connectionManager.acquirePinnedConnection() } returns conn
+        every { connectionManager.releasePinnedConnection(conn) } answers {
+            conn.close()
+        }
         every { conn.isClosed } returns false
         every { conn.prepareStatement(any()) } returns stmt
         every { stmt.executeQuery() } returns rs
@@ -38,7 +45,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 60_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 100,
             scope = this
         )
@@ -55,7 +62,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 60_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 100,
             scope = this
         )
@@ -74,7 +81,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 60_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 100,
             scope = this
         )
@@ -96,7 +103,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 1,
             topicConfig = TopicConfig("orders", retentionMs = 30_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 50,
             scope = this
         )
@@ -122,7 +129,7 @@ class RetentionJobTest {
             topicName = "events",
             partitionNum = 2,
             topicConfig = TopicConfig("events", retentionMs = null),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 50,
             scope = this
         )
@@ -147,7 +154,7 @@ class RetentionJobTest {
             topicName = "events",
             partitionNum = 0,
             topicConfig = TopicConfig("events", retentionMs = null),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 50,
             scope = this
         )
@@ -172,7 +179,7 @@ class RetentionJobTest {
             topicName = "users",
             partitionNum = 0,
             topicConfig = TopicConfig("users", compacted = true, retentionMs = 10_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 50,
             scope = this
         )
@@ -197,7 +204,7 @@ class RetentionJobTest {
             topicName = "logs",
             partitionNum = 3,
             topicConfig = TopicConfig("logs", compacted = false, retentionMs = 10_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 50,
             scope = this
         )
@@ -230,7 +237,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 5_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 30,
             scope = this
         )
@@ -260,7 +267,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 5_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 30,
             scope = this
         )
@@ -282,7 +289,7 @@ class RetentionJobTest {
             topicName = "orders",
             partitionNum = 0,
             topicConfig = TopicConfig("orders", retentionMs = 60_000L),
-            pinnedConn = conn,
+            connectionManager = connectionManager,
             intervalMs = 5000,
             scope = this
         )

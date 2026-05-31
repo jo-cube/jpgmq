@@ -67,6 +67,15 @@ class ConnectionManager(
         return conn
     }
 
+    fun releasePinnedConnection(conn: Connection) {
+        pinnedConnections.remove(conn)
+        try {
+            if (!conn.isClosed) conn.close()
+        } catch (_: Exception) {
+            // Best effort
+        }
+    }
+
     /**
      * Run Flyway migrations using the raw DataSource.
      * Idempotent — Flyway's schema lock prevents concurrent races.

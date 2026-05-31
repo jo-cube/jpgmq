@@ -4,6 +4,9 @@ package io.jpgmq.internal
  * Serializes and deserializes message headers to/from JSON strings
  * for storage in PostgreSQL JSONB columns.
  *
+ * Only supports flat String→String maps. Not a general-purpose JSON parser —
+ * nested objects, arrays, and non-string values are not handled.
+ *
  * Format: Standard JSON object with string keys and string values.
  * Example: {"key1":"value1","_otel_traceparent":"00-abc-def-01"}
  *

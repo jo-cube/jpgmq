@@ -35,10 +35,10 @@ Flyway runs at `JpgmqClient.build()` time. Topic DDL is never Flyway-managed.
 
 ## Producer Write Path
 
-1. **Partition selection**: Key present → Murmur3 hash mod partition count. No key → round-robin.
-2. **Inflight marker INSERT** (auto-commit, immediately visible): row in `pgmq_inflight_offsets` with the next sequence value.
-3. **Begin transaction.**
-4. **Allocate offset**: `nextval('topic_{name}_p{n}_offset_seq')` — called outside the transaction boundary (intentionally).
+1. **Partition selection**: Key present → Murmur3 hash mod partition count. No key → random partition.
+2. **Allocate offset**: `nextval('topic_{name}_p{n}_offset_seq')` — called outside the transaction boundary (intentionally).
+3. **Inflight marker INSERT** (auto-commit, immediately visible): row in `pgmq_inflight_offsets` with the allocated sequence value.
+4. **Begin transaction.**
 5. **INSERT record** into `topic_{name}_p{n}`.
 6. **Inline compaction** (compacted topics only): DELETE prior records with same key within this transaction.
 7. **DELETE inflight marker** — inside the same transaction, so it disappears atomically on commit.
@@ -50,8 +50,9 @@ On rollback: the inflight marker remains (stale). It becomes eligible for GC aft
 
 Consumers must not read records that a producer has allocated but not yet committed. The watermark works as follows:
 
-- `WatermarkTracker` queries `MIN(offset)` from `pgmq_inflight_offsets` for the partition.
-- Consumer's `PartitionFetcher` reads only records with `offset < MIN(inflight) - 1` or all records if no inflight markers exist.
+- `WatermarkTracker` queries `MIN("offset")` from `pgmq_inflight_offsets` for the partition.
+- Consumer's `PartitionFetcher` reads only records with `offset <= MIN(inflight) - 1` or all committed records up to the sequence state if no inflight markers exist.
+- When no inflight marker exists, `WatermarkTracker` accounts for PostgreSQL sequence `is_called`; unused partitions return `last_value - 1`.
 - This guarantees consumers never observe a partially-committed write.
 - Stale markers (from crashed producers) are cleaned up by `RetentionJob` after 30 seconds.
 
@@ -61,7 +62,7 @@ Consumers must not read records that a producer has allocated but not yet commit
 2. **Check epoch**: Compare local `rebalance_epoch` against DB value. If different, re-fetch partition assignments.
 3. **For each assigned partition**:
    - Query watermark (min inflight offset).
-   - Fetch records from `topic_{name}_p{n}` where `offset > committed_offset AND offset < watermark`.
+    - Fetch records from `topic_{name}_p{n}` where `offset > committed_offset AND offset <= watermark`.
    - Limit: `maxRecordsPerPartition` per poll.
 4. **Extract trace context** from `_otel_` headers and create consumer spans.
 5. **Return records** to application code.
@@ -91,9 +92,10 @@ Offset commits are explicit: `consumer.commit(partition, offset)` or `consumer.c
 |---------|------|-----------|
 | General queries (produce, admin, metadata) | HikariCP | Returned after each operation |
 | Consumer partition locks | Raw DataSource (unpooled) | Pinned for consumer lifetime |
-| Retention job locks | Same pinned connection as consumer | Tied to partition ownership |
+| Retention job locks | Raw DataSource (unpooled) | Own pinned connection tied to partition ownership |
 
 Consumers acquire connections directly from the raw `DataSource` to hold session-scoped `pg_advisory_lock`. Returning these to HikariCP would release the lock.
+Retention jobs also use raw pinned connections so retention SQL does not share or close the consumer fetch connection.
 
 ## Tracing and Metrics
 
@@ -101,7 +103,7 @@ Consumers acquire connections directly from the raw `DataSource` to hold session
 - **Producer spans**: `jpgmq.produce` (PRODUCER kind), attributes: `jpgmq.topic`.
 - **Consumer spans**: `jpgmq.consume` (CONSUMER kind), linked to producer span via context propagation.
 - **Context propagation**: Stored in `headers` JSONB column with `_otel_` prefix keys. Codec: `HeaderCodec`.
-- **Metrics**: producer latency, batch size, consumer lag, poll latency, rebalance count.
+- **Metrics**: producer latency, batch size, consumer lag histogram, poll latency, rebalance count.
 - User-provided header keys starting with `_otel_` are rejected at `ProducerRecord` construction.
 
 ## Advisory Lock Key Space

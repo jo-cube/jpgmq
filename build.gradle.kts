@@ -35,7 +35,6 @@ val integrationTestRuntimeOnly by configurations.getting {
 
 val hikariVersion = "5.1.0"
 val flywayVersion = "10.21.0"
-val jdbiVersion = "3.45.4"
 val guavaVersion = "33.3.1-jre"
 val slf4jVersion = "2.0.16"
 val otelVersion = "1.38.0"
@@ -51,7 +50,6 @@ dependencies {
     implementation("com.zaxxer:HikariCP:$hikariVersion")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    implementation("org.jdbi:jdbi3-core:$jdbiVersion")
     implementation("com.google.guava:guava:$guavaVersion")
     implementation("org.slf4j:slf4j-api:$slf4jVersion")
     implementation("io.opentelemetry:opentelemetry-api:$otelVersion")
@@ -92,4 +90,16 @@ tasks.register<Test>("integrationTest") {
     testLogging {
         showStandardStreams = true
     }
+}
+
+tasks.register("verify") {
+    description = "Runs unit and Docker-backed integration tests."
+    group = "verification"
+    dependsOn(tasks.test, tasks.named("integrationTest"))
+}
+
+tasks.register("ci") {
+    description = "Runs the full local verification suite."
+    group = "verification"
+    dependsOn(tasks.named("verify"))
 }

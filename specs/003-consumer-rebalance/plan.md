@@ -25,7 +25,7 @@ Implement the consumer subsystem: partition-fetching via raw JDBC on pinned conn
 
 | # | Principle | Phase 3 Compliance | Status |
 |---|-----------|-------------------|--------|
-| I | LLD as Authoritative Spec | All implementations follow LLD §7 (Consumer), §8 (RebalanceCoordinator), §9 (RetentionJob reference only), §10 (OTel). API signatures match LLD exactly. | PASS |
+| I | Source Code and Tests Are Authoritative | Current implementation and tests define runtime behavior; LLD/HLD/PRD are updated when confirmed stale. | PASS |
 | II | Library, Not Broker | No standalone process. Consumer is instantiated from `JpgmqClient.consumer()`. No network listener. All coordination via shared Postgres. | PASS |
 | III | Explicit Creation | Consumer throws if group or topic doesn't exist. No auto-creation on consume. `createConsumerGroup()` must have been called first. | PASS |
 | IV | Flyway Scope Boundary | No new Flyway migrations. All metadata tables (`pgmq_group_members`, `pgmq_partition_assignments`, `pgmq_offsets`) already exist from V1. | PASS |

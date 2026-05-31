@@ -104,12 +104,11 @@ internal class ConsumerImpl private constructor(
 
     override fun onPartitionsAssigned(partitions: Set<Int>) {
         for (partitionNum in partitions) {
-            val fetcher = coordinator.fetchers[partitionNum] ?: continue
             val job = RetentionJob(
                 topicName = config.topicName,
                 partitionNum = partitionNum,
                 topicConfig = topicConfig,
-                pinnedConn = fetcher.pinnedConn,
+                connectionManager = client.connectionManager,
                 intervalMs = client.retentionIntervalMs,
                 scope = client.scope
             ).start()
@@ -194,7 +193,6 @@ internal class ConsumerImpl private constructor(
                 offsetStore = offsetStore,
                 watermarkTracker = client.watermarkTracker,
                 instrumentation = client.instrumentation,
-                scope = client.scope,
                 rebalanceDelayMs = rebalanceDelayMs
             )
 

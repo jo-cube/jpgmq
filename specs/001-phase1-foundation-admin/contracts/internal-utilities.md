@@ -120,7 +120,7 @@ object AdvisoryLocks {
     /** Key for rebalance lock: hash of group + topic. */
     fun rebalanceKey(groupId: String, topicName: String): Int
 
-    /** Key for retention lock: same as partitionKey. */
+    /** Key for retention lock: global per topic partition. */
     fun retentionKey(topicName: String, partitionNum: Int): Int
 }
 

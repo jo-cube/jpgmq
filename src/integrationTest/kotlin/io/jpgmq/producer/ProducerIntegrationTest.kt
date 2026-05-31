@@ -1,6 +1,6 @@
 package io.jpgmq.producer
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.TopicConfig
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -9,36 +9,21 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 
 @Tag("integration")
-class ProducerIntegrationTest {
+class ProducerIntegrationTest : IntegrationTestBase() {
 
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
     private lateinit var producer: Producer
 
     @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
+    fun setUpProducer() {
         producer = client.producer()
     }
 
     @AfterEach
-    fun tearDown() {
+    fun tearDownProducer() {
         producer.close()
-        client.close()
     }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
     // ─── T011: Produce single record with non-null key ──────────────────────────
 

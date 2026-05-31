@@ -99,14 +99,14 @@
 
 ### Implementation for User Story 3
 
-- [x] T022 [US3] Implement WatermarkTracker.safeWatermark() (single SQL query with COALESCE: MIN(inflight) - 1 OR sequence last_value) in `src/main/kotlin/io/jpgmq/watermark/WatermarkTracker.kt`
+- [x] T022 [US3] Implement WatermarkTracker.safeWatermark() (single SQL query with COALESCE: MIN(inflight) - 1 OR sequence last_value adjusted for `is_called`) in `src/main/kotlin/io/jpgmq/watermark/WatermarkTracker.kt`
 
 ### Integration Tests for User Story 3
 
 - [x] T023 [US3] Integration test: two-connection cross-session visibility — hold uncommitted produce on conn1, query watermark on conn2, verify watermark < inflight offset in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
 - [x] T024 [US3] Integration test: after producer commits, inflight deleted and watermark advances to cover the new offset in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
 - [x] T025 [US3] Integration test: on rollback, stale inflight marker persists and blocks watermark advancement in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
-- [x] T026 [US3] Integration test: no inflight offsets — watermark equals sequence last_value in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
+- [x] T026 [US3] Integration test: no inflight offsets — watermark equals sequence last_value when used, or last_value - 1 when unused, in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
 - [x] T027 [US3] Integration test: concurrent producers to same partition — verify non-overlapping offsets returned to each producer AND watermark reflects lowest uncommitted offset across both (validates SC-009) in `src/integrationTest/kotlin/io/jpgmq/watermark/WatermarkTrackerIntegrationTest.kt`
 
 **Checkpoint**: Watermark safety invariant proven via cross-session integration tests.

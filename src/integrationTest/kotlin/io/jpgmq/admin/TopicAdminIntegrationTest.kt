@@ -1,41 +1,15 @@
 package io.jpgmq.admin
 
-import io.jpgmq.JpgmqClient
-import org.junit.jupiter.api.AfterEach
+import io.jpgmq.IntegrationTestBase
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
 @Tag("integration")
-class TopicAdminIntegrationTest {
-
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
-
-    @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
-    }
-
-    @AfterEach
-    fun tearDown() {
-        client.close()
-    }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+class TopicAdminIntegrationTest : IntegrationTestBase() {
 
     @Test
     fun `createTopic creates parent table, partition tables, sequences, BRIN indexes, and metadata`() {

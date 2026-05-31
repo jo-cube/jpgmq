@@ -1,6 +1,6 @@
 package io.jpgmq.rebalance
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.ConsumerGroupConfig
 import io.jpgmq.admin.InitialOffset
 import io.jpgmq.admin.TopicConfig
@@ -8,13 +8,9 @@ import io.jpgmq.consumer.ConsumerConfig
 import io.jpgmq.producer.ProducerRecord
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -25,30 +21,7 @@ import kotlin.time.Duration.Companion.milliseconds
  *        T022 (heartbeat expiry), T023 (session timeout), T024-T025 (graceful shutdown).
  */
 @Tag("integration")
-class RebalanceIntegrationTest {
-
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
-
-    @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
-    }
-
-    @AfterEach
-    fun tearDown() {
-        client.close()
-    }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private fun uniqueGroup() = "group_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+class RebalanceIntegrationTest : IntegrationTestBase() {
 
     // ═══════════════════════════════════════════════════════════════════════════════
     // T020: Multi-Consumer Rebalance — partitions distributed across consumers

@@ -1,6 +1,7 @@
 package io.jpgmq.retention
 
 import io.jpgmq.admin.TopicConfig
+import io.jpgmq.connection.ConnectionManager
 import io.jpgmq.internal.AdvisoryLockClass
 import io.jpgmq.internal.AdvisoryLocks
 import io.jpgmq.internal.Naming
@@ -14,6 +15,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import org.slf4j.LoggerFactory
 import java.sql.Connection
+
+/**
+ * Per-partition retention configuration.
+ */
+data class RetentionJobConfig(
+    val topicName: String,
+    val partitionNum: Int,
+    val topicConfig: TopicConfig,
+    val intervalMs: Long = 60_000L
+)
 
 /**
  * Background retention job for a single partition.
@@ -33,15 +44,29 @@ import java.sql.Connection
  *   - Cancellation releases the advisory lock via finally block.
  */
 class RetentionJob(
-    private val topicName: String,
-    private val partitionNum: Int,
-    private val topicConfig: TopicConfig,
-    private val pinnedConn: Connection,
-    private val intervalMs: Long = 60_000L,
+    private val config: RetentionJobConfig,
+    private val connectionManager: ConnectionManager,
     private val scope: CoroutineScope
 ) {
+    constructor(
+        topicName: String,
+        partitionNum: Int,
+        topicConfig: TopicConfig,
+        connectionManager: ConnectionManager,
+        intervalMs: Long = 60_000L,
+        scope: CoroutineScope
+    ) : this(
+        config = RetentionJobConfig(topicName, partitionNum, topicConfig, intervalMs),
+        connectionManager = connectionManager,
+        scope = scope
+    )
+    private val topicName get() = config.topicName
+    private val partitionNum get() = config.partitionNum
+    private val topicConfig get() = config.topicConfig
+    private val intervalMs get() = config.intervalMs
+
     private val log = LoggerFactory.getLogger(RetentionJob::class.java)
-    private val lockKey = AdvisoryLocks.retentionKey(topicName, partitionNum)
+    private val lockKey = AdvisoryLocks.retentionKey(config.topicName, config.partitionNum)
 
     /**
      * Attempt to start the retention job.
@@ -50,15 +75,24 @@ class RetentionJob(
      *         instance already owns retention for this partition.
      */
     fun start(): Job? {
+        val pinnedConn = try {
+            connectionManager.acquirePinnedConnection()
+        } catch (e: Exception) {
+            log.debug("Failed to acquire retention connection for {}:p{}: {}", topicName, partitionNum, e.message)
+            return null
+        }
+
         val acquired = try {
             pinnedConn.tryAdvisoryLock(AdvisoryLockClass.RETENTION, lockKey)
         } catch (e: Exception) {
             log.debug("Failed to acquire retention lock for {}:p{}: {}", topicName, partitionNum, e.message)
+            connectionManager.releasePinnedConnection(pinnedConn)
             return null
         }
 
         if (!acquired) {
             log.debug("Retention lock already held for {}:p{}", topicName, partitionNum)
+            connectionManager.releasePinnedConnection(pinnedConn)
             return null
         }
 
@@ -70,7 +104,7 @@ class RetentionJob(
                     delay(intervalMs)
                     if (!isActive || pinnedConn.isClosed) break
                     try {
-                        runRetention()
+                        runRetention(pinnedConn)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -78,7 +112,7 @@ class RetentionJob(
                         if (pinnedConn.isClosed) break
                     }
                     try {
-                        cleanupInflight()
+                        cleanupInflight(pinnedConn)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -94,6 +128,8 @@ class RetentionJob(
                     }
                 } catch (e: Exception) {
                     log.debug("Failed to release retention lock for {}:p{}: {}", topicName, partitionNum, e.message)
+                } finally {
+                    connectionManager.releasePinnedConnection(pinnedConn)
                 }
             }
         }
@@ -104,7 +140,7 @@ class RetentionJob(
      * - Non-compacted: DELETE all records with produced_at < now() - retention interval
      * - Compacted: DELETE only tombstones (value IS NULL) past retention
      */
-    private fun runRetention() {
+    private fun runRetention(pinnedConn: Connection) {
         val retentionMs = topicConfig.retentionMs
         if (retentionMs == null || retentionMs <= 0) return
 
@@ -129,7 +165,7 @@ class RetentionJob(
      * Clean up abandoned inflight markers older than 30 seconds.
      * Runs unconditionally regardless of retention configuration.
      */
-    private fun cleanupInflight() {
+    private fun cleanupInflight(pinnedConn: Connection) {
         val sql = """
             DELETE FROM pgmq_inflight_offsets
             WHERE topic_name = ? AND partition_num = ?

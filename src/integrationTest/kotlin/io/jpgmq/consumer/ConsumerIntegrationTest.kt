@@ -1,9 +1,11 @@
 package io.jpgmq.consumer
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.ConsumerGroupConfig
 import io.jpgmq.admin.InitialOffset
 import io.jpgmq.admin.TopicConfig
+import io.jpgmq.internal.AdvisoryLockClass
+import io.jpgmq.internal.AdvisoryLocks
 import io.jpgmq.internal.Naming
 import io.jpgmq.producer.Producer
 import io.jpgmq.producer.ProducerRecord
@@ -14,8 +16,6 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 
 /**
  * Integration tests for single-consumer poll-commit-resume lifecycle.
@@ -24,33 +24,19 @@ import java.util.UUID
  * Tests: T018 (poll, commit, resume, latest) and T019 (watermark-safe polling).
  */
 @Tag("integration")
-class ConsumerIntegrationTest {
+class ConsumerIntegrationTest : IntegrationTestBase() {
 
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
     private lateinit var producer: Producer
 
     @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
+    fun setUpProducer() {
         producer = client.producer()
     }
 
     @AfterEach
-    fun tearDown() {
+    fun tearDownProducer() {
         producer.close()
-        client.close()
     }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private fun uniqueGroup() = "group_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
     // ═══════════════════════════════════════════════════════════════════════════════
     // T018: Single Consumer — poll, commit, resume from committed offset
@@ -480,21 +466,25 @@ class ConsumerIntegrationTest {
 
             // Terminate the pinned connection from the server side by finding it
             // via pg_stat_activity and issuing pg_terminate_backend
-            val partitionTable = Naming.partitionTable(topicName, 0)
+            val partitionLockKey = Integer.toUnsignedLong(AdvisoryLocks.partitionKey(groupId, topicName, 0))
             dataSource.connection.use { conn ->
-                // Find the backend PID that holds the advisory lock for partition 0
-                // The pinned connection has a specific application_name or we can find it
-                // by looking for sessions with advisory locks
+                // Terminate the consumer's class-2 partition lock connection, not
+                // the class-4 retention lock connection for the same partition.
                 conn.prepareStatement(
                     """SELECT pid FROM pg_stat_activity
                        WHERE pid != pg_backend_pid()
                        AND datname = 'jpgmq_test'
                        AND state = 'idle'
                        AND pid IN (
-                           SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+                           SELECT pid FROM pg_locks
+                           WHERE locktype = 'advisory'
+                             AND classid::bigint = ?
+                             AND objid::bigint = ?
                        )
                        LIMIT 1"""
                 ).use { stmt ->
+                    stmt.setLong(1, AdvisoryLockClass.PARTITION_CONSUMER.toLong())
+                    stmt.setLong(2, partitionLockKey)
                     stmt.executeQuery().use { rs ->
                         if (rs.next()) {
                             val pid = rs.getInt("pid")

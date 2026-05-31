@@ -10,13 +10,13 @@ Implement the retention subsystem (partition-local background job with advisory 
 ## Technical Context
 
 **Language/Version**: Kotlin 2.0.21 (JVM 17)  
-**Primary Dependencies**: HikariCP 5.1.0 (pooled connections), raw JDBC (pinned connections + retention/fetch hot paths), Kotlin Coroutines 1.9.0 (retention loop, heartbeat, poll timeout), OpenTelemetry SDK 1.38.0 (producer/consumer spans, metrics, trace context propagation), PostgreSQL JDBC 42.7.4, JDBI 3.45.4 (general queries), Flyway 10.21.0 (metadata-only migrations), SLF4J 2.0.16, MockK 1.13.13 (unit test mocks), OpenTelemetry SDK Testing (in-memory exporter for test assertions)  
+**Primary Dependencies**: HikariCP 5.1.0 (pooled connections), raw JDBC (pinned connections + retention/fetch hot paths), Kotlin Coroutines 1.9.0 (retention loop, heartbeat, poll timeout), OpenTelemetry SDK 1.38.0 (producer/consumer spans, metrics, trace context propagation), PostgreSQL JDBC 42.7.4, Flyway 10.21.0 (metadata-only migrations), SLF4J 2.0.16, MockK 1.13.13 (unit test mocks), OpenTelemetry SDK Testing (in-memory exporter for test assertions)
 **Storage**: PostgreSQL 17 Alpine (single node, Docker Compose for tests). Metadata tables (`pgmq_topics`, `pgmq_partitions`, `pgmq_consumer_groups`, `pgmq_offsets`, `pgmq_group_members`, `pgmq_partition_assignments`, `pgmq_inflight_offsets`) already exist from V1+V2 migrations.  
 **Testing**: JUnit 5 + MockK (unit tests for `RetentionJob` logic, `Instrumentation` span creation), JUnit 5 + Docker Compose (integration: `@Tag("integration")`, separate `integrationTest` source set), OpenTelemetry SDK Testing (in-memory span/metric exporters for asserting trace linkage and metric recording)  
 **Target Platform**: JVM (embedded library — no standalone process)  
 **Project Type**: Library (embedded dependency, no network surface)  
 **Performance Goals**: Retention job deletes expired records within one interval cycle (default 60s); inflight GC clears stale markers within ~90s worst case (30s threshold + 60s interval); E2E test: 1000 records produced and consumed in order within 10 seconds  
-**Constraints**: Retention job uses `pg_try_advisory_lock` (non-blocking, class=4) — NOT `pg_advisory_lock`; retention runs on the consumer's pinned connection; inflight GC threshold (30s) is hardcoded and not configurable; `_otel_` header stripping must happen before ConsumerRecord delivery; no-op OTel must not throw or degrade  
+**Constraints**: Retention job uses `pg_try_advisory_lock` (non-blocking, class=4) — NOT `pg_advisory_lock`; retention owns a raw pinned connection separate from the consumer fetch connection; inflight GC threshold (30s) is hardcoded and not configurable; `_otel_` header stripping must happen before ConsumerRecord delivery; no-op OTel must not throw or degrade
 **Scale/Scope**: Up to 256 partitions per topic; one retention job per assigned partition per consumer; retention deletes are unbounded per pass (no batch limit in v1)
 
 ## Constitution Check
@@ -25,12 +25,12 @@ Implement the retention subsystem (partition-local background job with advisory 
 
 | # | Principle | Phase 4 Compliance | Status |
 |---|-----------|-------------------|--------|
-| I | LLD as Authoritative Spec | All implementations follow LLD §9 (RetentionJob), §10 (OTel Instrumentation), §11 (JpgmqClient lifecycle). API signatures, SQL, and behaviour match LLD exactly. | PASS |
+| I | Source Code and Tests Are Authoritative | Current implementation and tests define runtime behavior; LLD/HLD/PRD are updated when confirmed stale. | PASS |
 | II | Library, Not Broker | No standalone process. RetentionJob is started by ConsumerImpl as a coroutine in the caller-provided scope. No network listener. All coordination via shared Postgres. | PASS |
 | III | Explicit Creation | No change. Retention and OTel enhancements do not introduce auto-creation. Topics/groups must still be created explicitly before use. | PASS |
 | IV | Flyway Scope Boundary | No new Flyway migrations needed. All metadata tables exist. RetentionJob operates on dynamically-created topic partition tables. | PASS |
 | V | Blocking Advisory Locks for DDL and Rebalance | N/A for retention. Retention uses `pg_try_advisory_lock` (non-blocking, class=4) for election — this is correct per LLD. Rebalance/DDL blocking locks unchanged. | PASS |
-| VI | Session-Scoped Locks on Pinned Connections | RetentionJob holds class-4 lock on the consumer's pinned connection. Lock released when consumer is revoked from partition (connection closed or explicit unlock). | PASS |
+| VI | Session-Scoped Locks on Pinned Connections | RetentionJob holds class-4 lock on its own raw pinned connection. Lock released when the job is cancelled after partition revocation or consumer close. | PASS |
 | VII | Sequence Calls Outside Transactions | N/A — retention does not call nextval. Producer unchanged. | N/A |
 | VIII | Inflight Watermark Protocol | Inflight GC in RetentionJob deletes markers older than 30s — exactly as specified. Does not interfere with the producer's INSERT/DELETE protocol. | PASS |
 | IX | Sequence `is_called` Awareness | N/A — no group creation changes. | N/A |

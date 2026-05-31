@@ -20,7 +20,7 @@ import io.jpgmq.connection.ConnectionManager
  *   - If inflight offsets exist for (topic, partition):
  *     watermark = MIN(inflight.offset) - 1
  *   - If no inflight offsets exist:
- *     watermark = sequence last_value (all allocated offsets are committed)
+ *     watermark = sequence last_value when is_called=true, otherwise last_value - 1
  *
  * Edge cases:
  *   - Empty partition (never produced to): returns sequence initial value
@@ -50,7 +50,8 @@ class WatermarkTracker(private val connectionManager: ConnectionManager) {
      *   SELECT COALESCE(
      *     (SELECT MIN(offset) - 1 FROM pgmq_inflight_offsets
      *      WHERE topic_name = ? AND partition_num = ?),
-     *     (SELECT last_value FROM topic_{name}_p{N}_offset_seq)
+ *     (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+ *      FROM topic_{name}_p{N}_offset_seq)
      *   )
      */
     fun safeWatermark(conn: java.sql.Connection, topicName: String, partitionNum: Int): Long = TODO()
@@ -62,6 +63,6 @@ class WatermarkTracker(private val connectionManager: ConnectionManager) {
 ## Invariants
 
 1. `safeWatermark()` NEVER returns a value >= any uncommitted inflight offset for that partition.
-2. When no inflight entries exist, the watermark equals the sequence `last_value` — meaning all offsets allocated by `nextval()` have been committed (or rolled back and gapped).
+2. When no inflight entries exist, the watermark equals the sequence `last_value` if the sequence has been used, or `last_value - 1` if unused.
 3. The query is atomic (single SQL statement with COALESCE) — no TOCTOU race between checking inflight and reading sequence.
 4. A stale inflight entry (producer crash) conservatively blocks reads. This is the correct safety behavior — false negatives (blocking valid reads temporarily) are preferred over false positives (exposing uncommitted data).

@@ -1,23 +1,20 @@
 package io.jpgmq.e2e
 
-import io.jpgmq.JpgmqClient
+import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.ConsumerGroupConfig
 import io.jpgmq.admin.InitialOffset
 import io.jpgmq.admin.TopicConfig
 import io.jpgmq.consumer.Consumer
 import io.jpgmq.consumer.ConsumerConfig
+import io.jpgmq.consumer.ConsumerRecord
 import io.jpgmq.producer.ProducerRecord
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
-import org.postgresql.ds.PGSimpleDataSource
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -27,30 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * all 6 partitions after rebalance.
  */
 @Tag("integration")
-class RebalanceE2ETest {
-
-    private lateinit var client: JpgmqClient
-    private lateinit var dataSource: PGSimpleDataSource
-
-    @BeforeEach
-    fun setUp() {
-        dataSource = PGSimpleDataSource().apply {
-            serverNames = arrayOf("localhost")
-            portNumbers = intArrayOf(5433)
-            databaseName = "jpgmq_test"
-            user = "jpgmq"
-            password = "jpgmq"
-        }
-        client = JpgmqClient.Builder().dataSource(dataSource).build()
-    }
-
-    @AfterEach
-    fun tearDown() {
-        client.close()
-    }
-
-    private fun uniqueTopic() = "test_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private fun uniqueGroup() = "group_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+class RebalanceE2ETest : IntegrationTestBase() {
 
     @Test
     fun `rebalance after consumer death redistributes all partitions to survivors`() = runBlocking {
@@ -160,8 +134,18 @@ class RebalanceE2ETest {
             for (record in records) {
                 partitions.add(record.partitionNum)
                 totalConsumed.incrementAndGet()
-                consumer.commit(record.partitionNum, record.offset)
+                commitIfStillAssigned(consumer, record)
             }
+        }
+    }
+
+    private suspend fun commitIfStillAssigned(consumer: Consumer, record: ConsumerRecord) {
+        if (record.partitionNum !in consumer.assignedPartitions()) return
+
+        try {
+            consumer.commit(record.partitionNum, record.offset)
+        } catch (e: IllegalArgumentException) {
+            if (e.message?.contains("not currently assigned") != true) throw e
         }
     }
 }

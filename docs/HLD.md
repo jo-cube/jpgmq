@@ -26,7 +26,7 @@ jpgmq is an embedded Kotlin library. There is no broker process. Every applicati
 │  │   TopicAdmin │ ConnectionManager │ WatermarkTracker        │  │
 │  │   RebalanceCoordinator │ OffsetStore │ OTel Instrumentation│  │
 │  └──────────────────────────┬─────────────────────────────────┘  │
-│                             │  JDBC / JDBI                       │
+│                             │  JDBC                              │
 └─────────────────────────────┼───────────────────────────────────┘
                               │
                     ┌─────────▼──────────┐
@@ -79,8 +79,7 @@ CREATE TABLE topic_{name} (
 CREATE TABLE topic_{name}_p{n}
     PARTITION OF topic_{name} FOR VALUES IN ({n});
 
-CREATE SEQUENCE topic_{name}_p{n}_offset_seq
-    OWNED BY topic_{name}_p{n}.offset;
+CREATE SEQUENCE topic_{name}_p{n}_offset_seq;
 
 CREATE INDEX ON topic_{name}_p{n} USING BRIN (offset);
 
@@ -96,7 +95,7 @@ Notes:
 
 ### 2.2 Metadata Tables (Flyway-managed)
 
-These tables are created by the Flyway migration `V1__create_metadata_tables.sql` and are the ONLY tables managed by Flyway. Topic tables are managed dynamically by `TopicAdmin`.
+These tables are created by Flyway migrations `V1__create_metadata_tables.sql` and `V2__add_rebalance_epoch.sql` and are the only tables managed by Flyway. Topic tables are managed dynamically by `TopicAdmin`.
 
 ```sql
 -- Topic registry
@@ -114,6 +113,7 @@ CREATE TABLE pgmq_consumer_groups (
     topic_name          TEXT    NOT NULL REFERENCES pgmq_topics(topic_name),
     initial_offset      TEXT    NOT NULL DEFAULT 'latest',  -- 'earliest' | 'latest'
     rebalance_delay_ms  INT     NOT NULL DEFAULT 500,
+    rebalance_epoch     INT     NOT NULL DEFAULT 0,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -202,7 +202,7 @@ Stateless except for its async batch buffer. The core write path for a single re
 1. Validate topic exists in `pgmq_topics` (cached after first lookup).
 2. Compute partition via `Murmur3(key) mod partition_count` (or `ThreadLocalRandom` for null key).
 3. Call `nextval(topic_{name}_p{n}_offset_seq)` — non-transactional, immediately committed.
-4. **Register inflight:** INSERT into `pgmq_inflight_offsets` with auto-commit ON — this makes the inflight marker immediately visible to all concurrent sessions.
+4. **Register inflight:** INSERT into `pgmq_inflight_offsets` with auto-commit ON using the already allocated offset — this makes the inflight marker immediately visible to all concurrent sessions.
 5. **Begin main transaction** (autoCommit = false):
    - INSERT record into `topic_{name}`.
    - For compacted topics: DELETE superseded records (`WHERE key = :k AND offset < :new_offset`).
@@ -223,15 +223,16 @@ A read-only component used by consumers to compute the safe read watermark for a
 
 ```sql
 SELECT COALESCE(MIN(offset) - 1,
-    (SELECT last_value FROM topic_{name}_p{n}_offset_seq))
+    (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+     FROM topic_{name}_p{n}_offset_seq))
 FROM pgmq_inflight_offsets
 WHERE topic_name = :t AND partition_num = :p
 ```
 
 **Semantics:**
-- If no in-flight offsets exist, the watermark equals the sequence's `last_value` — everything committed is safe to read.
+- If no in-flight offsets exist, the watermark equals the sequence's latest safe value, accounting for PostgreSQL `is_called` (`last_value - 1` for unused sequences, otherwise `last_value`).
 - If any offsets are in-flight, consumers read only up to one below the minimum in-flight offset.
-- For a newly created partition with no records produced: `last_value = 1` and `is_called = false`. The watermark query returns `last_value` (1), but the consumer's committed offset for a `latest` group is 0 (`last_value - 1`), so it queries for `offset > 0 AND offset <= 1`. Since no records exist yet, this returns an empty result (harmless). For an `earliest` group, committed offset is -1, so it queries `offset > -1 AND offset <= 1` — also returns empty (harmless).
+- For a newly created partition with no records produced: `last_value = 1` and `is_called = false`. The watermark query returns `last_value - 1` (0), so `latest` groups start after offset 0 and `earliest` groups still return no rows until the first record exists.
 
 ### 3.5 Consumer
 
@@ -277,14 +278,14 @@ Handles the full rebalance lifecycle for a consumer group.
 6. Sticky round-robin: keep existing (member → partition) pairs where member
    still present; distribute freed/new partitions round-robin
 7. Write new assignments to pgmq_partition_assignments (increment epoch)
-8. Update all members' rebalance_epoch and set status='stable'
+8. Increment the group rebalance_epoch and set all members status='stable'
 9. Release rebalance advisory lock
 10. Each member applies its assignment: acquire partition advisory locks,
     start PartitionFetcher and RetentionJob per assigned partition
 ```
 
 **Epoch-based rebalance detection (non-coordinator members):**
-Each member's heartbeat loop compares the member's local `rebalance_epoch` with the epoch stored in `pgmq_group_members`. If the DB epoch is greater than the local epoch:
+Each member's heartbeat loop compares the member's local `rebalance_epoch` with the epoch stored in `pgmq_consumer_groups`. If the DB epoch is greater than the local epoch:
 1. The member pauses fetching (local status = 'joining').
 2. Re-reads its assignments from `pgmq_partition_assignments`.
 3. Releases advisory locks for partitions it no longer owns.
@@ -352,9 +353,9 @@ Advisory locks use the two-argument form `pg_advisory_lock(class, id)` or `pg_tr
 | Class | Purpose | Lock type | ID derivation |
 |---|---|---|---|
 | 1 | Topic DDL lock | Blocking (`pg_advisory_lock`) | `hashCode(topic_name)` |
-| 2 | Partition consumer lock | Try (`pg_try_advisory_lock`) | `(topic_hash << 16) \| partition_num` |
+| 2 | Partition consumer lock | Try (`pg_try_advisory_lock`) | `hashCode(group_id + ':' + topic_name + ':' + partition_num)` |
 | 3 | Rebalance coordinator lock | Blocking (`pg_advisory_lock`) | `hashCode(group_id + topic_name)` |
-| 4 | Retention job lock | Try (`pg_try_advisory_lock`) | `(topic_hash << 16) \| partition_num` |
+| 4 | Retention job lock | Try (`pg_try_advisory_lock`) | `hashCode('retention:' + topic_name + ':' + partition_num)` |
 
 Class values are constants defined in the library. This prevents collisions between different lock types that share the same ID derivation (e.g., classes 2 and 4 use the same ID formula but different class values).
 
@@ -389,7 +390,7 @@ The OTel Java agent instruments HikariCP and JDBC automatically, so SQL queries 
 ### What Flyway manages:
 - All `pgmq_*` metadata tables (topic registry, consumer groups, members, assignments, offsets, inflight offsets).
 - Migration classpath: `db/migration/` within the library JAR.
-- Static migrations: `V1__create_metadata_tables.sql`.
+- Static migrations: `V1__create_metadata_tables.sql`, `V2__add_rebalance_epoch.sql`.
 - Flyway is configured with `baselineOnMigrate = true` and `outOfOrder = false`.
 - Applied on `JpgmqClient.Builder.build()`. The first instance to start acquires the Flyway schema lock and applies pending migrations; subsequent instances skip them.
 
@@ -426,8 +427,7 @@ Pod B crashes → advisory locks released → A and C detect stale heartbeat
 | Concern | Choice |
 |---|---|
 | Language | Kotlin |
-| SQL access (general) | JDBI 3 |
-| SQL access (hot fetch path) | Raw JDBC |
+| SQL access | Raw JDBC |
 | Connection pooling | HikariCP (library-managed) |
 | Schema management (metadata) | Flyway |
 | Schema management (topics) | TopicAdmin (dynamic DDL) |

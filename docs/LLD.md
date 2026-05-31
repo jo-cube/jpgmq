@@ -14,13 +14,10 @@ jpgmq/
 ├── settings.gradle.kts
 ├── docker/
 │   ├── docker-compose.yml          # integration test environment
-│   ├── docker-compose.ci.yml       # CI override (no port exposure)
-│   └── postgres/
-│       └── Dockerfile              # postgres:17-alpine + init config
+│   └── docker-compose.yml          # CI/local integration test environment
 ├── scripts/
 │   ├── test-up.sh                  # start compose, wait for health
-│   ├── test-down.sh
-│   └── test-run.sh                 # up + gradle test + down
+│   └── test-down.sh
 └── src/
     ├── main/
     │   ├── kotlin/
@@ -54,7 +51,8 @@ jpgmq/
     │   │           └── PartitionSelector.kt
     │   └── resources/
     │       └── db/migration/
-    │           └── V1__create_metadata_tables.sql
+    │           ├── V1__create_metadata_tables.sql
+    │           └── V2__add_rebalance_epoch.sql
     └── test/
         ├── kotlin/
         │   └── io/jpgmq/
@@ -91,7 +89,7 @@ jpgmq/
 
 ### V1__create_metadata_tables.sql
 
-This is the ONLY Flyway migration. It creates the `pgmq_*` metadata tables. Topic tables are NOT Flyway-managed.
+This creates the initial `pgmq_*` metadata tables. `V2__add_rebalance_epoch.sql` adds the consumer-group rebalance epoch used by heartbeat polling. Topic tables are NOT Flyway-managed.
 
 ```sql
 CREATE TABLE pgmq_topics (
@@ -108,6 +106,7 @@ CREATE TABLE pgmq_consumer_groups (
     initial_offset      TEXT    NOT NULL DEFAULT 'latest'
                                 CHECK (initial_offset IN ('earliest', 'latest')),
     rebalance_delay_ms  INT     NOT NULL DEFAULT 500,
+    rebalance_epoch     INT     NOT NULL DEFAULT 0,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -174,14 +173,14 @@ object AdvisoryLocks {
     fun topicDdlKey(topicName: String): Int =
         topicName.hashCode()
 
-    fun partitionKey(topicName: String, partitionNum: Int): Int =
-        (topicName.hashCode() shl 16) or (partitionNum and 0xFFFF)
+    fun partitionKey(groupId: String, topicName: String, partitionNum: Int): Int =
+        "$groupId:$topicName:$partitionNum".hashCode()
 
     fun rebalanceKey(groupId: String, topicName: String): Int =
         (groupId + topicName).hashCode()
 
     fun retentionKey(topicName: String, partitionNum: Int): Int =
-        partitionKey(topicName, partitionNum)
+        "retention:$topicName:$partitionNum".hashCode()
 }
 
 // Extension on java.sql.Connection
@@ -282,10 +281,10 @@ package io.jpgmq.connection
  *    - Thread safety: pool is thread-safe; connections are not shared across threads.
  *
  * 2. PINNED connections (bypassing HikariCP):
- *    - Used for: consumer partition advisory locks, partition fetch queries,
- *      retention job advisory locks.
- *    - Lifecycle: acquired from the underlying DataSource directly. Held for the
- *      entire duration of a partition assignment. NEVER returned to the pool.
+    *    - Used for: consumer partition advisory locks, partition fetch queries,
+    *      and retention job advisory locks.
+    *    - Lifecycle: acquired from the underlying DataSource directly and released
+    *      through releasePinnedConnection(). NEVER returned to the pool.
  *    - The advisory lock is session-scoped; returning the connection would release it.
  *    - Released on: graceful leave, rebalance revocation, or connection failure.
  *
@@ -317,6 +316,11 @@ class ConnectionManager(private val dataSource: javax.sql.DataSource) : AutoClos
      * The returned connection has autoCommit=true by default.
      */
     fun acquirePinnedConnection(): java.sql.Connection { TODO() }
+
+    /**
+     * Release a pinned connection and remove it from lifecycle tracking.
+     */
+    fun releasePinnedConnection(conn: java.sql.Connection) { TODO() }
 
     /**
      * Run Flyway migrations. Idempotent — uses Flyway's built-in schema lock.
@@ -402,7 +406,8 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
      * Postconditions: pgmq_consumer_groups row exists; pgmq_offsets rows
      *                 initialized for all partitions.
      * Initial offset behaviour:
-     *   - LATEST: committed_offset = current last_value of partition sequence
+     *   - LATEST: committed_offset = current last_value if sequence has been used,
+     *             otherwise last_value - 1
      *   - EARLIEST: committed_offset = -1
      * Idempotency: INSERT ... ON CONFLICT DO NOTHING.
      */
@@ -940,16 +945,12 @@ class WatermarkTracker(private val connectionManager: ConnectionManager) {
      *
      * Semantics:
      *   - If any inflight offsets exist: returns MIN(inflight offset) - 1
-     *   - If no inflight offsets exist: returns current sequence last_value
-     *     (all produced records have been committed)
+     *   - If no inflight offsets exist: returns current sequence last_value when
+     *     is_called is true, otherwise last_value - 1
      *
      * Edge cases:
-     *   - Empty partition (no records ever produced): returns the sequence's
-     *     initial last_value (1 with is_called=false). For a 'latest' group,
-     *     committed_offset = 0 (last_value - 1), so the consumer queries
-     *     offset > 0 AND offset <= 1 — returns no rows (harmless). For an
-     *     'earliest' group, committed_offset = -1, so it queries offset > -1
-     *     AND offset <= 1 — also returns no rows.
+     *   - Empty partition (no records ever produced): returns last_value - 1
+     *     (0 for the default START WITH 1 sequence).
      *   - Stale inflight marker (producer crashed): returns MIN(stale) - 1,
      *     which temporarily blocks reads. GC removes entries older than 30s
      *     on the next retention job cycle (worst case ~90s with defaults).
@@ -959,9 +960,10 @@ class WatermarkTracker(private val connectionManager: ConnectionManager) {
     fun safeWatermark(conn: java.sql.Connection, topicName: String, partitionNum: Int): Long {
         conn.prepareStatement("""
             SELECT COALESCE(
-                (SELECT MIN(offset) - 1 FROM pgmq_inflight_offsets
+                (SELECT MIN("offset") - 1 FROM pgmq_inflight_offsets
                  WHERE topic_name = ? AND partition_num = ?),
-                (SELECT last_value FROM ${Naming.offsetSequence(topicName, partitionNum)})
+                (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+                 FROM ${Naming.offsetSequence(topicName, partitionNum)})
             )
         """).use { stmt ->
             stmt.setString(1, topicName)
@@ -1426,8 +1428,8 @@ class RebalanceCoordinator(
     }
 
     private fun setAllMembersStable(conn: java.sql.Connection, members: List<String>, epoch: Int) {
-        // UPDATE pgmq_group_members SET status = 'stable', rebalance_epoch = ?
-        // WHERE group_id = ? AND member_id IN (...)
+        // UPDATE pgmq_consumer_groups SET rebalance_epoch = ? WHERE group_id = ?
+        // UPDATE pgmq_group_members SET status = 'stable' WHERE group_id = ?
         TODO()
     }
 }
@@ -1491,11 +1493,10 @@ class MembershipHeartbeat(
     private suspend fun checkEpochChange() {
         val dbEpoch = connectionManager.withPooledConnection { conn ->
             conn.prepareStatement("""
-                SELECT rebalance_epoch FROM pgmq_group_members
-                WHERE group_id = ? AND member_id = ?
+                SELECT rebalance_epoch FROM pgmq_consumer_groups
+                WHERE group_id = ?
             """).use { stmt ->
                 stmt.setString(1, groupId)
-                stmt.setString(2, memberId)
                 stmt.executeQuery().use { rs ->
                     if (rs.next()) rs.getInt(1) else 0
                 }
@@ -1591,12 +1592,16 @@ class RetentionJob(
     private val intervalMs: Long = 60_000,
     private val scope: CoroutineScope
 ) {
-    fun start(): Job = scope.launch {
+    fun start(): Job? {
         val lockKey = AdvisoryLocks.retentionKey(topicName, partitionNum)
-        connectionManager.withPinnedConnection { conn ->
-            val acquired = conn.tryAdvisoryLock(AdvisoryLockClass.RETENTION, lockKey)
-            if (!acquired) return@withPinnedConnection  // another instance holds it
+        val conn = connectionManager.acquirePinnedConnection()
+        val acquired = conn.tryAdvisoryLock(AdvisoryLockClass.RETENTION, lockKey)
+        if (!acquired) {
+            connectionManager.releasePinnedConnection(conn)
+            return null
+        }
 
+        return scope.launch {
             try {
                 while (isActive) {
                     delay(intervalMs)
@@ -1604,13 +1609,18 @@ class RetentionJob(
                     cleanupInflight(conn)
                 }
             } finally {
-                conn.releaseAdvisoryLock(AdvisoryLockClass.RETENTION, lockKey)
+                try {
+                    conn.releaseAdvisoryLock(AdvisoryLockClass.RETENTION, lockKey)
+                } finally {
+                    connectionManager.releasePinnedConnection(conn)
+                }
             }
         }
     }
 
     private fun runRetention(conn: java.sql.Connection) {
         val retentionMs = topicConfig.retentionMs ?: return  // no retention configured
+        if (retentionMs <= 0) return
         val sql = if (topicConfig.compacted) {
             // Tombstones only
             """DELETE FROM ${Naming.partitionTable(topicName, partitionNum)}
@@ -1663,7 +1673,7 @@ import io.opentelemetry.context.propagation.TextMapPropagator
  * Metrics emitted:
  *   - jpgmq.producer.latency_ms (histogram): end-to-end produce time
  *   - jpgmq.producer.batch_size (histogram): records per batch flush
- *   - jpgmq.consumer.lag (gauge): watermark - committed_offset per partition
+  *   - jpgmq.consumer.lag (histogram): watermark - committed_offset per partition
  *   - jpgmq.consumer.poll_latency_ms (histogram): time spent in poll()
  *   - jpgmq.rebalance.count (counter): number of rebalance rounds executed
  *
@@ -1680,7 +1690,7 @@ class Instrumentation(private val otel: OpenTelemetry) {
     // Metrics
     val producerLatency  = meter.histogramBuilder("jpgmq.producer.latency_ms").build()
     val batchSize        = meter.histogramBuilder("jpgmq.producer.batch_size").ofLongs().build()
-    val consumerLag      = meter.gaugeBuilder("jpgmq.consumer.lag").ofLongs().build()
+    val consumerLag      = meter.histogramBuilder("jpgmq.consumer.lag").ofLongs().build()
     val pollLatency      = meter.histogramBuilder("jpgmq.consumer.poll_latency_ms").build()
     val rebalanceCounter = meter.counterBuilder("jpgmq.rebalance.count").build()
 
@@ -1943,21 +1953,19 @@ object TestDataSource {
 
 ```kotlin
 dependencies {
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
-    implementation("org.jdbi:jdbi3-core:3.45.0")
-    implementation("org.jdbi:jdbi3-kotlin:3.45.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("com.zaxxer:HikariCP:5.1.0")
-    implementation("org.flywaydb:flyway-core:10.12.0")
-    implementation("org.flywaydb:flyway-database-postgresql:10.12.0")
-    implementation("org.postgresql:postgresql:42.7.3")
-    implementation("com.google.common:guava:33.2.0-jre")   // Murmur3
+    implementation("org.flywaydb:flyway-core:10.21.0")
+    implementation("org.flywaydb:flyway-database-postgresql:10.21.0")
+    implementation("org.postgresql:postgresql:42.7.4")
+    implementation("com.google.guava:guava:33.3.1-jre")   // Murmur3
     implementation("io.opentelemetry:opentelemetry-api:1.38.0")
     implementation("io.opentelemetry:opentelemetry-sdk:1.38.0")
-    implementation("org.slf4j:slf4j-api:2.0.13")
+    implementation("org.slf4j:slf4j-api:2.0.16")
 
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testImplementation("io.mockk:mockk:1.13.11")
-    testRuntimeOnly("ch.qos.logback:logback-classic:1.5.6")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
+    testImplementation("io.mockk:mockk:1.13.13")
+    testRuntimeOnly("ch.qos.logback:logback-classic:1.5.12")
 }
 ```
 
@@ -1995,7 +2003,7 @@ This section enumerates key invariants that MUST hold for correctness.
 
 ### Rebalance Invariants
 - Only one rebalance executes at a time per (group, topic), enforced by blocking advisory lock.
-- The rebalance epoch increments on each completed rebalance and is written to `pgmq_group_members.rebalance_epoch` for all active members.
+- The rebalance epoch increments on each completed rebalance and is written to `pgmq_consumer_groups.rebalance_epoch`.
 - Members with status='joining' pause fetching until status becomes 'stable'.
 - Stale member detection uses server-side `now()` to avoid clock skew issues.
 - Stale member deletion ALWAYS excludes the detecting member (prevents self-eviction).

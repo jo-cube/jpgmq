@@ -14,7 +14,7 @@ jpgmq is a **Kotlin library** (not a service) implementing Kafka-compatible mess
 | Build | Gradle (Kotlin DSL) — `build.gradle.kts` |
 | Package | `io.jpgmq` |
 | Entry point | `JpgmqClient` (builder pattern) |
-| SQL access | Raw JDBC for hot paths; JDBI 3 is a dependency but raw JDBC dominates |
+| SQL access | Raw JDBC |
 | Connection pooling | HikariCP (managed internally by `ConnectionManager`) |
 | Schema management | Flyway (metadata only — see invariants below) |
 | Async | Kotlin Coroutines + Flow |
@@ -157,7 +157,6 @@ Consumer:
 |---------|---------|---------|
 | HikariCP | 5.1.0 | Connection pooling |
 | Flyway | 10.21.0 | Metadata schema migrations |
-| JDBI 3 | 3.45.4 | SQL convenience (limited use) |
 | Guava | 33.3.1-jre | Murmur3 hashing |
 | SLF4J | 2.0.16 | Logging API |
 | OpenTelemetry | 1.38.0 | Tracing + metrics |

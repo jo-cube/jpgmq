@@ -132,8 +132,9 @@ Tracks the last processed offset per (group, topic, partition).
 |--------|------|-------------|-------------|
 | group_id | `TEXT` | PK | Consumer group identifier |
 | topic_name | `TEXT` | NOT NULL | Topic this group consumes |
-| offset_reset | `TEXT` | NOT NULL, IN ('earliest', 'latest') | Initial offset policy |
+| initial_offset | `TEXT` | NOT NULL, IN ('earliest', 'latest') | Initial offset policy |
 | rebalance_delay_ms | `INT` | NOT NULL DEFAULT 500 | Delay before triggering rebalance after join |
+| rebalance_epoch | `INT` | NOT NULL DEFAULT 0 | Global rebalance generation for heartbeat polling |
 
 **Phase 3 Usage**: `rebalance_delay_ms` is read by `RebalanceCoordinator.join()` to determine the batch window.
 
@@ -153,7 +154,7 @@ ConsumerConfig ──constructs──► ConsumerImpl
                                   ├── MembershipHeartbeat (background loop)
                                   │       │
                                   │       ├── pgmq_group_members.heartbeat_at (UPDATE)
-                                  │       └── pgmq_group_members.rebalance_epoch (epoch check)
+                                  │       └── pgmq_consumer_groups.rebalance_epoch (epoch check)
                                   │
                                   ├── Map<Int, PartitionFetcher> (one per assigned partition)
                                   │       │

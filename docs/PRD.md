@@ -130,7 +130,7 @@ PostgreSQL already provides durability, transactions, ordered storage, and rich 
 - NFR-02: The caller provides connection parameters (JDBC URL) or a `javax.sql.DataSource`. The library creates its own internal HikariCP connection pool for pooled operations. Pinned connections (for advisory-lock-holding consumers) are acquired separately from the pool and held for the lifetime of the consumer's partition assignment — they are not returned to the pool.
 - NFR-03: Library-internal metadata tables (`pgmq_*`) are managed by Flyway. The library applies pending migrations on first use via `JpgmqClient.Builder.build()`, guarded by Flyway's built-in schema lock to prevent races in multi-instance deployments.
 - NFR-04: Topic creation uses `CREATE TABLE IF NOT EXISTS` and `CREATE SEQUENCE IF NOT EXISTS` throughout, guarded by a per-topic blocking advisory lock (`pg_advisory_lock`). Concurrent callers wait for the lock holder to finish.
-- NFR-05: The library is packaged as a standard JVM library. It has no runtime dependencies beyond PostgreSQL 17, JDBI 3, HikariCP, Flyway, the OTel Java SDK, Guava (Murmur3), and the Kotlin coroutines library.
+- NFR-05: The library is packaged as a standard JVM library. It has no runtime dependencies beyond PostgreSQL 17, HikariCP, Flyway, the OTel Java SDK, Guava (Murmur3), and the Kotlin coroutines library.
 - NFR-06: Integration tests run against a real Postgres 17 Alpine instance managed by Docker Compose. Testcontainers is not used.
 
 ---
@@ -138,7 +138,7 @@ PostgreSQL already provides durability, transactions, ordered storage, and rich 
 ## 8. Constraints
 
 - PostgreSQL 17 (Alpine) is the only supported database.
-- JDBI 3 is used for all SQL interactions except the consumer inner fetch loop, which uses raw JDBC for minimal overhead.
+- Raw JDBC is used for SQL interactions to preserve precise transaction, autocommit, and pinned-connection control.
 - Kotlin coroutines and Flows are used for async batching and background jobs.
 - Flyway is used for metadata schema management only.
 - OpenTelemetry Java SDK for metrics and tracing.

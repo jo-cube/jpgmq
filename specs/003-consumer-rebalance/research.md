@@ -47,11 +47,10 @@ SELECT rebalance_delay_ms FROM pgmq_consumer_groups WHERE group_id = ?
 
 ### Q3: How is epoch determined during `writeAssignments()`?
 
-**Resolution**: `MAX(epoch) + 1` from `pgmq_partition_assignments` for the current (group, topic). If no rows exist (first assignment), epoch starts at 1. The epoch is written both to `pgmq_partition_assignments.epoch` and `pgmq_group_members.rebalance_epoch`.
+**Resolution**: The current implementation increments `pgmq_consumer_groups.rebalance_epoch` during each completed rebalance and writes that epoch to `pgmq_partition_assignments.epoch`. Members compare their local epoch with `pgmq_consumer_groups.rebalance_epoch` during heartbeat.
 
 ```sql
-SELECT COALESCE(MAX(epoch), 0) + 1 FROM pgmq_partition_assignments
-WHERE group_id = ? AND topic_name = ?
+SELECT rebalance_epoch FROM pgmq_consumer_groups WHERE group_id = ?
 ```
 
 ### Q4: What happens when `PartitionFetcher.fetch()` encounters a closed/failed pinned connection?
@@ -344,7 +343,7 @@ Add to `Instrumentation.kt`:
 
 ```kotlin
 // New metrics for Phase 3
-private val consumerLagGauge = meter.gaugeBuilder("jpgmq.consumer.lag")
+private val consumerLagHistogram = meter.histogramBuilder("jpgmq.consumer.lag")
     .setDescription("Watermark minus committed offset per partition")
     .setUnit("records")
     .ofLongs()

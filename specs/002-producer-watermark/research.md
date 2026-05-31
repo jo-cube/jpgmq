@@ -10,7 +10,7 @@
 **Decision**: Raw JDBC (java.sql.Connection + PreparedStatement)
 
 **Rationale**: 
-- The LLD §5 explicitly specifies raw JDBC for the producer write path (`ProducerImpl.kt`). The constitution (Principle I: LLD as Authoritative Spec) mandates this.
+- The source code and tests use raw JDBC for the producer write path (`ProducerImpl.kt`). This preserves precise transaction and autocommit control required by the inflight watermark protocol.
 - The hot path requires precise control over `autoCommit` state transitions: auto-commit for `nextval()` and inflight registration, then `autoCommit = false` for the main transaction.
 - JDBI's `Handle` abstraction manages connection lifecycle automatically, which conflicts with the need to control `autoCommit` transitions within a single connection borrow.
 - Performance: eliminates JDBI's reflection-based mapping and lambda overhead on every produce call.

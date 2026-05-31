@@ -22,7 +22,7 @@ client.admin.createTopic(TopicConfig(topicName = "orders", partitionCount = 4))
 client.admin.createConsumerGroup(ConsumerGroupConfig(
     groupId = "order-processor",
     topicName = "orders",
-    offsetReset = "latest"
+    initialOffset = InitialOffset.LATEST
 ))
 
 // Create a consumer — joins group, triggers rebalance, acquires partitions
@@ -167,6 +167,7 @@ consumer.commitAll(
 8. **Watermark bounds reads** — consumer never sees records with uncommitted inflight markers from active producers
 9. **Single topic per consumer** — v1 does not support multi-topic subscription
 10. **No auto-reconnect** — if the pooled connection source fails entirely, create a new consumer
+11. **Commit requires current ownership** — if a rebalance revokes a partition between poll and commit, that commit is rejected and the record may be redelivered
 
 ## Running Tests
 

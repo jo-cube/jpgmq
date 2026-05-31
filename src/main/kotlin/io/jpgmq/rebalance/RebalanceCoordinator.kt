@@ -10,7 +10,6 @@ import io.jpgmq.internal.releaseAdvisoryLock
 import io.jpgmq.internal.tryAdvisoryLock
 import io.jpgmq.otel.Instrumentation
 import io.jpgmq.watermark.WatermarkTracker
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
@@ -46,7 +45,6 @@ class RebalanceCoordinator(
     private val offsetStore: OffsetStore,
     private val watermarkTracker: WatermarkTracker,
     private val instrumentation: Instrumentation,
-    private val scope: CoroutineScope,
     private val rebalanceDelayMs: Long = 500
 ) {
     /** Optional listener for partition lifecycle events. */
@@ -106,9 +104,10 @@ class RebalanceCoordinator(
      */
     internal suspend fun runRebalance() {
         connectionManager.withPooledConnection { conn ->
-            // Acquire blocking rebalance lock
+            val previousAutoCommit = conn.autoCommit
             conn.advisoryLock(AdvisoryLockClass.REBALANCE, rebalanceLockKey)
             try {
+                conn.autoCommit = false
                 // Fetch active members
                 val members = mutableListOf<String>()
                 conn.prepareStatement(
@@ -198,8 +197,21 @@ class RebalanceCoordinator(
                     stmt.setString(1, groupId)
                     stmt.executeUpdate()
                 }
+                conn.commit()
+            } catch (e: Exception) {
+                try {
+                    conn.rollback()
+                } catch (_: Exception) {
+                    // Preserve the original failure.
+                }
+                throw e
             } finally {
-                conn.releaseAdvisoryLock(AdvisoryLockClass.REBALANCE, rebalanceLockKey)
+                try {
+                    conn.autoCommit = true
+                    conn.releaseAdvisoryLock(AdvisoryLockClass.REBALANCE, rebalanceLockKey)
+                } finally {
+                    conn.autoCommit = previousAutoCommit
+                }
             }
         }
 
@@ -251,10 +263,8 @@ class RebalanceCoordinator(
             rebalanceListener?.onPartitionsRevoked(revoked)
         }
         for (p in revoked) {
-            fetcherMap.remove(p)?.close()
-            pinnedConnections.remove(p)?.let { conn ->
-                try { if (!conn.isClosed) conn.close() } catch (_: Exception) {}
-            }
+            fetcherMap.remove(p)
+            pinnedConnections.remove(p)?.let(connectionManager::releasePinnedConnection)
         }
 
         // Acquire new partitions
@@ -276,7 +286,7 @@ class RebalanceCoordinator(
                 )
             } else {
                 // Could not acquire lock — another consumer still holds it
-                try { pinnedConn.close() } catch (_: Exception) {}
+                connectionManager.releasePinnedConnection(pinnedConn)
             }
         }
 
@@ -329,7 +339,7 @@ class RebalanceCoordinator(
                     groupId = groupId
                 )
             } else {
-                try { pinnedConn.close() } catch (_: Exception) {}
+                connectionManager.releasePinnedConnection(pinnedConn)
             }
         }
 
@@ -346,8 +356,9 @@ class RebalanceCoordinator(
         status = MemberStatus.LEAVING
 
         // Release all partition locks and close fetchers
-        for ((p, fetcher) in fetcherMap) {
-            fetcher.close()
+        for (p in fetcherMap.keys.toList()) {
+            fetcherMap.remove(p)
+            pinnedConnections.remove(p)?.let(connectionManager::releasePinnedConnection)
         }
         fetcherMap.clear()
         pinnedConnections.clear()

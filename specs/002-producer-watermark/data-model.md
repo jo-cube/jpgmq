@@ -105,7 +105,7 @@ TopicConfig ◄──resolveTopicConfig()── pgmq_topics
                               (one-time lookup, then cached)
 
 WatermarkTracker ──safeWatermark()──► pgmq_inflight_offsets + offset sequence
-                              (MIN(inflight) - 1 OR last_value)
+                              (MIN(inflight) - 1 OR is_called-aware sequence value)
 ```
 
 ---
