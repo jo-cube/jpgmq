@@ -1,6 +1,6 @@
 # jpgmq
 
-A Kotlin library that implements durable, partitioned messaging on PostgreSQL 17. Embed it as a dependency — no broker required. All coordination happens through the shared database using advisory locks, heartbeat rows, and partition assignments.
+A Kotlin library that implements durable, partitioned messaging on PostgreSQL 18+. Embed it as a dependency — no broker required. All coordination happens through the shared database using advisory locks, heartbeat rows, and partition assignments.
 
 ## When to use jpgmq
 
@@ -100,7 +100,7 @@ client.close()
 
 ## Operational Notes
 
-- **PostgreSQL 17** is required (uses features specific to PG17).
+- **PostgreSQL 18+** is the supported target. jpgmq does not depend on PG18-only SQL, but PG18's asynchronous I/O and partition planning improvements are a good fit for large scans, retention, and many-partition workloads.
 - **Flyway manages only `pgmq_*` metadata tables.** Topic partition tables are created dynamically by `TopicAdmin` using `IF NOT EXISTS`.
 - **Topics and consumer groups must be explicitly created** before use. No auto-creation.
 - **Consumers hold pinned connections** for the lifetime of their advisory locks. These bypass the HikariCP pool.
@@ -150,7 +150,6 @@ JpgmqClient.Builder()
 - [Development Guide](docs/development.md) — repo layout, build, test, conventions
 - [Agent Guide](docs/agent-guide.md) — for coding agents working in this repo
 - [AGENTS.md](AGENTS.md) — detailed agent-facing reference
-- [Design docs](docs/) — PRD, HLD, LLD (historical context; source code is authoritative)
 
 ## License
 

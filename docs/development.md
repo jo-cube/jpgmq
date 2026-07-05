@@ -2,9 +2,9 @@
 
 ## Prerequisites
 
-- JDK 17+
+- JDK 25+
 - Docker (for integration tests)
-- Gradle (wrapper included — use `./gradlew`)
+- Gradle wrapper (`./gradlew`)
 
 ## Repository Layout
 
@@ -28,7 +28,7 @@ src/main/resources/db/migration/
 src/test/kotlin/io/jpgmq/          Unit tests (no Docker, no DB)
 src/integrationTest/kotlin/io/jpgmq/  Integration tests (requires Postgres)
 
-docker/docker-compose.yml           Postgres 17 Alpine on port 5433 (tmpfs)
+docker/docker-compose.yml           Postgres 18 Alpine on port 5433 (tmpfs)
 scripts/test-up.sh                  Start test database
 scripts/test-down.sh                Stop test database and remove volumes
 ```
@@ -63,7 +63,7 @@ scripts/test-down.sh                Stop test database and remove volumes
 
 ## Docker Compose Workflow
 
-The integration test database is PostgreSQL 17 Alpine on port **5433** (not 5432) using tmpfs for speed.
+The integration test database is PostgreSQL 18 Alpine on port **5433** (not 5432) using tmpfs for speed.
 
 ```bash
 # Start
@@ -101,7 +101,7 @@ docker compose -f docker/docker-compose.yml down -v
 - **Package**: `io.jpgmq`
 - **Topic names**: `[a-z0-9_]+` (enforced by `Naming.validateTopicName`)
 - **All DDL is idempotent**: `IF NOT EXISTS` / `ON CONFLICT DO NOTHING`
-- **Advisory locks**: Two-argument form `pg_advisory_lock(class, id)`, classes 1–4
+- **Advisory locks**: Stable 64-bit lock IDs derived from the lock class and logical resource
 - **Coroutines**: Suspend functions for all I/O operations
 - **AutoCloseable**: All resources implement `AutoCloseable` (`JpgmqClient`, `Producer`, `Consumer`)
 - **SQL access**: Raw JDBC throughout the library
@@ -127,7 +127,7 @@ Topic tables are created dynamically by `TopicAdmin.createTopic()`:
 
 1. Modify the DDL in `TopicAdmin.kt` (look for `CREATE TABLE IF NOT EXISTS` blocks).
 2. All DDL must be idempotent — existing topics must not break.
-3. Topic creation is serialized by a class-1 blocking advisory lock.
+3. Topic creation is serialized by a blocking advisory lock.
 4. Run `TopicAdminIntegrationTest` to verify.
 
 ## Debugging Integration Tests

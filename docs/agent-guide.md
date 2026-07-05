@@ -6,9 +6,8 @@ Guide for coding agents working in the jpgmq repository.
 
 1. **Current code and tests** — always authoritative
 2. **AGENTS.md** — agent-facing summary of invariants and conventions
-3. **docs/LLD.md** — low-level design (historical; may diverge from code)
-4. **docs/HLD.md** — high-level design (historical)
-5. **docs/PRD.md** — requirements and scope (historical)
+3. **docs/architecture.md** — maintained architecture overview
+4. **docs/development.md** — local development workflow
 
 If code conflicts with design docs, the code is correct. Update documentation if you confirm a divergence.
 
@@ -16,7 +15,7 @@ If code conflicts with design docs, the code is correct. Update documentation if
 
 These are non-negotiable implementation properties. Breaking them causes data loss or correctness bugs:
 
-1. **Topic DDL is NOT Flyway-managed.** Only `pgmq_*` metadata tables use Flyway. Topic tables are created dynamically by `TopicAdmin` with `IF NOT EXISTS`, serialized by blocking advisory locks (class 1).
+1. **Topic DDL is NOT Flyway-managed.** Only `pgmq_*` metadata tables use Flyway. Topic tables are created dynamically by `TopicAdmin` with `IF NOT EXISTS`, serialized by a blocking topic advisory lock.
 
 2. **Consumers hold pinned connections** for the lifetime of their partition advisory locks. These come from the raw `DataSource`, NOT HikariCP. Never return them to a pool.
 

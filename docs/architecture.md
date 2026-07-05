@@ -2,7 +2,7 @@
 
 ## Overview
 
-jpgmq is an embedded Kotlin library — not a service. Multiple application instances coordinate through a shared PostgreSQL 17 database using advisory locks, heartbeat rows, and atomic SQL operations. There is no broker.
+jpgmq is an embedded Kotlin library — not a service. Multiple application instances coordinate through a shared PostgreSQL 18+ database using advisory locks, heartbeat rows, and atomic SQL operations. There is no broker.
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -18,7 +18,7 @@ jpgmq is an embedded Kotlin library — not a service. Multiple application inst
 └─────────────────────────┼─────────────────────────┘
                           │ JDBC
                 ┌─────────▼─────────┐
-                │   PostgreSQL 17   │
+                │   PostgreSQL 18+  │
                 │  pgmq_* metadata  │
                 │  topic_* tables   │
                 └───────────────────┘
@@ -71,7 +71,7 @@ Offset commits are explicit: `consumer.commit(partition, offset)` or `consumer.c
 
 ## Rebalance Model
 
-- **Coordinator**: The consumer that holds the class-2 advisory lock for the group.
+- **Coordinator**: Whichever consumer is currently running a rebalance under the rebalance advisory lock.
 - **Trigger**: New member joins, existing member times out (no heartbeat for `sessionTimeoutMs`), or member explicitly leaves.
 - **Delay**: On join, the coordinator waits `rebalance_delay_ms` (default 500ms) to batch concurrent joiners.
 - **Algorithm**: Sticky round-robin (`StickyRoundRobin`) — preserves existing assignments where possible.
@@ -99,7 +99,7 @@ Retention jobs also use raw pinned connections so retention SQL does not share o
 
 ## Tracing and Metrics
 
-- **Library**: OpenTelemetry Java SDK (optional, no-op default).
+- **Library**: OpenTelemetry API (optional, no-op default).
 - **Producer spans**: `jpgmq.produce` (PRODUCER kind), attributes: `jpgmq.topic`.
 - **Consumer spans**: `jpgmq.consume` (CONSUMER kind), linked to producer span via context propagation.
 - **Context propagation**: Stored in `headers` JSONB column with `_otel_` prefix keys. Codec: `HeaderCodec`.
@@ -111,8 +111,8 @@ Retention jobs also use raw pinned connections so retention SQL does not share o
 | Class | Purpose |
 |-------|---------|
 | 1 | Topic creation serialization (blocking) |
-| 2 | Consumer group coordinator election |
-| 3 | Partition assignment locks (consumer ownership) |
+| 2 | Partition assignment locks (consumer ownership) |
+| 3 | Rebalance serialization |
 | 4 | Retention job election per partition (non-blocking try) |
 
-All use the two-argument form: `pg_advisory_lock(class, id)`.
+All lock IDs are stable 64-bit values derived from the lock class and a SHA-256 hash of the logical resource.

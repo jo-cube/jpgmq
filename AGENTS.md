@@ -4,13 +4,13 @@ Agent-facing reference for the jpgmq codebase. Treat the source code as authorit
 
 ## What this is
 
-jpgmq is a **Kotlin library** (not a service) implementing Kafka-compatible messaging on PostgreSQL 17. It is embedded as a dependency. All coordination between instances happens via the shared Postgres database (advisory locks, heartbeat rows, partition assignments). There is no broker.
+jpgmq is a **Kotlin library** (not a service) implementing Kafka-compatible messaging on PostgreSQL 18+. It is embedded as a dependency. All coordination between instances happens via the shared Postgres database (advisory locks, heartbeat rows, partition assignments). There is no broker.
 
 ## Build & toolchain
 
 | Aspect | Detail |
 |--------|--------|
-| Language | Kotlin 2.0, JVM 17 |
+| Language | Kotlin 2.4, JVM 25 |
 | Build | Gradle (Kotlin DSL) — `build.gradle.kts` |
 | Package | `io.jpgmq` |
 | Entry point | `JpgmqClient` (builder pattern) |
@@ -19,8 +19,8 @@ jpgmq is a **Kotlin library** (not a service) implementing Kafka-compatible mess
 | Schema management | Flyway (metadata only — see invariants below) |
 | Async | Kotlin Coroutines + Flow |
 | Hashing | Guava Murmur3 for partition selection |
-| Observability | OpenTelemetry Java SDK (metrics + tracing), SLF4J for logging |
-| Database | PostgreSQL 17 Alpine (test env via Docker Compose) |
+| Observability | OpenTelemetry API (metrics + tracing), SLF4J for logging |
+| Database | PostgreSQL 18 Alpine (test env via Docker Compose) |
 
 ## Project layout
 
@@ -52,7 +52,7 @@ src/integrationTest/kotlin/io/jpgmq/  Integration tests (Docker Compose Postgres
 |---------|-------------|--------------|
 | `./gradlew test` | Unit tests only | None |
 | `./gradlew integrationTest` | Integration tests | Docker Compose running |
-| `scripts/test-up.sh` | Start Postgres 17 on port 5433 | Docker |
+| `scripts/test-up.sh` | Start Postgres 18 on port 5433 | Docker |
 | `scripts/test-down.sh` | Stop Postgres, remove volumes | Docker |
 
 - Test JDBC URL: `jdbc:postgresql://localhost:5433/jpgmq_test` (user: `jpgmq`, pass: `jpgmq`)
@@ -69,7 +69,7 @@ JpgmqClient.Builder()
   .minIdle(2)                  // optional
   .connectionTimeoutMs(30000)  // optional
   .openTelemetry(otel)         // optional (noop default)
-  .coroutineScope(scope)       // optional (SupervisorJob + Dispatchers.IO default)
+  .coroutineScope(scope)       // optional parent scope (client creates/cancels a child scope)
   .retentionIntervalMs(60000)  // optional
   .build()                     // applies Flyway, returns JpgmqClient
 
@@ -117,7 +117,7 @@ Consumer:
 
 9. **Inline compaction:** For compacted topics, DELETE of superseded records happens inside the producer's transaction. The retention job only handles tombstone expiry.
 
-10. **Advisory lock key space** uses two-argument form `pg_advisory_lock(class, id)` with class constants 1–4.
+10. **Advisory lock key space** uses stable 64-bit lock IDs derived from the lock class and logical resource.
 
 11. **OTel trace context** is stored in the `headers` JSONB column with `_otel_` prefix keys. Consumer spans link to producer spans.
 
@@ -133,7 +133,7 @@ Consumer:
 
 ## Naming conventions
 
-- Topic names: `[a-z0-9_]+` (enforced by `Naming.validateTopicName`)
+- Topic names: `[a-z0-9_]+`, max 40 chars (enforced by `Naming.validateTopicName`)
 - Tables: `topic_{name}`, `topic_{name}_p{n}`
 - Sequences: `topic_{name}_p{n}_offset_seq`
 - BRIN indexes: `topic_{name}_p{n}_offset_brin`
@@ -156,20 +156,15 @@ Consumer:
 | Library | Version | Purpose |
 |---------|---------|---------|
 | HikariCP | 5.1.0 | Connection pooling |
-| Flyway | 10.21.0 | Metadata schema migrations |
+| Flyway | 12.6.0 | Metadata schema migrations |
 | Guava | 33.3.1-jre | Murmur3 hashing |
 | SLF4J | 2.0.16 | Logging API |
-| OpenTelemetry | 1.38.0 | Tracing + metrics |
-| Kotlin Coroutines | 1.9.0 | Async execution |
+| OpenTelemetry API | 1.38.0 | Tracing + metrics |
+| Kotlin Coroutines | 1.11.0 | Async execution |
 | PostgreSQL JDBC | 42.7.4 | Database driver |
 
-Test dependencies: JUnit 5 (5.11.3), MockK (1.13.13), Logback (1.5.12), OTel SDK Testing.
+Test dependencies: JUnit 5 (5.11.3), MockK (1.14.11), Logback (1.5.12), OTel SDK Testing.
 
 ## Design documents
 
-Historical design context lives in `docs/` and `specs/`. These informed the implementation but the source code is authoritative where they differ.
-
-- `docs/PRD.md` — Requirements and scope definition
-- `docs/HLD.md` — High-level architecture and schema design
-- `docs/LLD.md` — Low-level implementation details
-- `specs/001-004` — Phase-by-phase implementation specifications
+Maintained docs live in `docs/`. The source code is authoritative where docs differ.
