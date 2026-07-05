@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm") version "2.0.21"
+    kotlin("jvm") version "2.4.0"
 }
 
 group = "io.jpgmq"
@@ -7,12 +7,12 @@ version = "0.1.0-SNAPSHOT"
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(17))
+        languageVersion.set(JavaLanguageVersion.of(25))
     }
 }
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(25)
 }
 
 // ─── Integration Test Source Set ────────────────────────────────────────────
@@ -34,15 +34,16 @@ val integrationTestRuntimeOnly by configurations.getting {
 // ─── Dependencies ───────────────────────────────────────────────────────────
 
 val hikariVersion = "5.1.0"
-val flywayVersion = "10.21.0"
+val flywayVersion = "12.6.0"
 val guavaVersion = "33.3.1-jre"
 val slf4jVersion = "2.0.16"
 val otelVersion = "1.38.0"
-val coroutinesVersion = "1.9.0"
+val coroutinesVersion = "1.11.0"
 val postgresJdbcVersion = "42.7.4"
 
 val junitVersion = "5.11.3"
-val mockkVersion = "1.13.13"
+val junitPlatformVersion = "1.11.3"
+val mockkVersion = "1.14.11"
 val logbackVersion = "1.5.12"
 
 dependencies {
@@ -53,7 +54,6 @@ dependencies {
     implementation("com.google.guava:guava:$guavaVersion")
     implementation("org.slf4j:slf4j-api:$slf4jVersion")
     implementation("io.opentelemetry:opentelemetry-api:$otelVersion")
-    implementation("io.opentelemetry:opentelemetry-sdk:$otelVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutinesVersion")
     implementation("org.postgresql:postgresql:$postgresJdbcVersion")
 
@@ -62,11 +62,13 @@ dependencies {
     testImplementation("io.mockk:mockk:$mockkVersion")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
     testImplementation("io.opentelemetry:opentelemetry-sdk-testing:$otelVersion")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:$junitPlatformVersion")
     testRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
 
     // Integration test
     integrationTestImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
     integrationTestImplementation("io.opentelemetry:opentelemetry-sdk-testing:$otelVersion")
+    integrationTestRuntimeOnly("org.junit.platform:junit-platform-launcher:$junitPlatformVersion")
     integrationTestRuntimeOnly("ch.qos.logback:logback-classic:$logbackVersion")
 }
 

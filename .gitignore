@@ -2,7 +2,6 @@
 build/
 out/
 .gradle/
-!gradle/wrapper/gradle-wrapper.jar
 
 # Kotlin
 .kotlin/
@@ -17,6 +16,7 @@ out/
 *.class
 *.jar
 *.war
+!gradle/wrapper/gradle-wrapper.jar
 
 # Logs
 *.log
