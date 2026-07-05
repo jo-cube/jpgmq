@@ -15,7 +15,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Integration tests for multi-consumer rebalance coordination.
- * Requires Docker Compose Postgres 17 on port 5433.
+ * Requires Docker Compose Postgres on port 5433.
  *
  * Tests: T020 (multi-consumer rebalance), T021 (advisory lock serialization),
  *        T022 (heartbeat expiry), T023 (session timeout), T024-T025 (graceful shutdown).

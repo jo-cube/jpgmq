@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test
 /**
  * Integration tests for RetentionJob — retention deletes, inflight GC,
  * lock election, and error resilience.
- * Requires Docker Compose Postgres 17 on port 5433.
+ * Requires Docker Compose Postgres on port 5433.
  *
  * Tasks: T008, T009, T010, T011, T034
  */
