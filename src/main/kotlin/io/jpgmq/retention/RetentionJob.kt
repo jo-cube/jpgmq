@@ -8,6 +8,7 @@ import io.jpgmq.internal.Naming
 import io.jpgmq.internal.releaseAdvisoryLock
 import io.jpgmq.internal.tryAdvisoryLock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import org.slf4j.LoggerFactory
 import java.sql.Connection
+import kotlin.coroutines.ContinuationInterceptor
 
 /**
  * Per-partition retention configuration.
@@ -98,7 +100,7 @@ class RetentionJob(
 
         log.info("Acquired retention lock for {}:p{}", topicName, partitionNum)
 
-        return scope.launch {
+        return scope.launch(scope.coroutineContext[ContinuationInterceptor] ?: Dispatchers.IO) {
             try {
                 while (isActive && !pinnedConn.isClosed) {
                     delay(intervalMs)

@@ -13,6 +13,7 @@ import io.jpgmq.watermark.WatermarkTracker
 import io.opentelemetry.api.OpenTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import javax.sql.DataSource
@@ -72,11 +73,7 @@ class JpgmqClient private constructor(
 
     /** Shut down all connections, cancel coroutines, and release resources. */
     override fun close() {
-        try {
-            scope.cancel("JpgmqClient closed")
-        } catch (_: Exception) {
-            // Scope may already be cancelled
-        }
+        scope.cancel("JpgmqClient closed")
         try {
             connectionManager.close()
         } catch (_: Exception) {
@@ -104,18 +101,21 @@ class JpgmqClient private constructor(
 
         /** Optional. Maximum pool size for HikariCP (default: 10). */
         fun maxPoolSize(size: Int): Builder {
+            require(size > 0) { "maxPoolSize must be > 0" }
             this.maxPoolSize = size
             return this
         }
 
         /** Optional. Minimum idle connections for HikariCP (default: 2). */
         fun minIdle(idle: Int): Builder {
+            require(idle >= 0) { "minIdle must be >= 0" }
             this.minIdle = idle
             return this
         }
 
         /** Optional. Connection timeout in milliseconds (default: 30000). */
         fun connectionTimeoutMs(ms: Long): Builder {
+            require(ms > 0) { "connectionTimeoutMs must be > 0" }
             this.connectionTimeoutMs = ms
             return this
         }
@@ -134,6 +134,7 @@ class JpgmqClient private constructor(
 
         /** Optional. Retention job loop interval in milliseconds (default: 60000). */
         fun retentionIntervalMs(ms: Long): Builder {
+            require(ms > 0) { "retentionIntervalMs must be > 0" }
             this.retentionIntervalMs = ms
             return this
         }
@@ -147,6 +148,7 @@ class JpgmqClient private constructor(
         fun build(): JpgmqClient {
             val ds = dataSource
                 ?: throw IllegalStateException("DataSource must be configured via dataSource()")
+            require(minIdle <= maxPoolSize) { "minIdle must be <= maxPoolSize" }
 
             require(ds !is HikariDataSource) {
                 "JpgmqClient requires a raw (unpooled) DataSource. " +
@@ -170,10 +172,11 @@ class JpgmqClient private constructor(
             val instrumentation = Instrumentation(openTelemetry)
             val topicAdmin = TopicAdmin(connectionManager)
             val watermarkTracker = WatermarkTracker(connectionManager)
-            val scope = coroutineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val scope = coroutineScope?.let { parent ->
+                CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+            } ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
             return JpgmqClient(connectionManager, instrumentation, topicAdmin, watermarkTracker, scope, retentionIntervalMs)
         }
     }
 }
-

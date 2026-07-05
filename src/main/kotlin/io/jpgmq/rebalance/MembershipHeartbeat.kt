@@ -2,10 +2,12 @@ package io.jpgmq.rebalance
 
 import io.jpgmq.connection.ConnectionManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.ContinuationInterceptor
 
 /**
  * Background coroutine that maintains membership liveness and detects changes.
@@ -32,7 +34,7 @@ class MembershipHeartbeat(
     /**
      * Start the heartbeat loop. Returns the Job for cancellation.
      */
-    fun start(): Job = scope.launch {
+    fun start(): Job = scope.launch(scope.coroutineContext[ContinuationInterceptor] ?: Dispatchers.IO) {
         while (isActive) {
             try {
                 heartbeatIteration()
