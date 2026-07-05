@@ -40,7 +40,6 @@ src/main/kotlin/io/jpgmq/
 src/main/resources/db/migration/
   V1__create_metadata_tables.sql    pgmq_topics, pgmq_consumer_groups, pgmq_group_members,
                                     pgmq_partition_assignments, pgmq_offsets, pgmq_inflight_offsets
-  V2__add_rebalance_epoch.sql       Adds rebalance_epoch column to pgmq_consumer_groups
 
 src/test/kotlin/io/jpgmq/          Unit tests (no Docker, no DB)
 src/integrationTest/kotlin/io/jpgmq/  Integration tests (Docker Compose Postgres required)

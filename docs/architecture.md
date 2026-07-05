@@ -28,7 +28,7 @@ jpgmq is an embedded Kotlin library — not a service. Multiple application inst
 
 | Owner | Tables | Created by |
 |-------|--------|-----------|
-| Flyway | `pgmq_topics`, `pgmq_consumer_groups`, `pgmq_group_members`, `pgmq_partition_assignments`, `pgmq_offsets`, `pgmq_inflight_offsets` | `V1__create_metadata_tables.sql`, `V2__add_rebalance_epoch.sql` |
+| Flyway | `pgmq_topics`, `pgmq_consumer_groups`, `pgmq_group_members`, `pgmq_partition_assignments`, `pgmq_offsets`, `pgmq_inflight_offsets` | `V1__create_metadata_tables.sql` |
 | TopicAdmin (dynamic) | `topic_{name}_p{n}` (partition tables), sequences, BRIN indexes, key indexes | `TopicAdmin.createTopic()` via `IF NOT EXISTS` DDL |
 
 Flyway runs at `JpgmqClient.build()` time. Topic DDL is never Flyway-managed.

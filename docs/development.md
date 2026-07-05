@@ -22,8 +22,7 @@ src/main/kotlin/io/jpgmq/
 └── internal/                       AdvisoryLocks, Naming, PartitionSelector, HeaderCodec
 
 src/main/resources/db/migration/
-├── V1__create_metadata_tables.sql  pgmq_* metadata tables
-└── V2__add_rebalance_epoch.sql     Adds rebalance_epoch column
+└── V1__create_metadata_tables.sql  pgmq_* metadata tables
 
 src/test/kotlin/io/jpgmq/          Unit tests (no Docker, no DB)
 src/integrationTest/kotlin/io/jpgmq/  Integration tests (requires Postgres)

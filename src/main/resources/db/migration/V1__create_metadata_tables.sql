@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS pgmq_consumer_groups (
     topic_name          TEXT        NOT NULL REFERENCES pgmq_topics(topic_name),
     initial_offset      TEXT        NOT NULL DEFAULT 'latest',
     rebalance_delay_ms  INT         NOT NULL DEFAULT 500,
+    rebalance_epoch     INT         NOT NULL DEFAULT 0,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT pgmq_consumer_groups_initial_offset_check CHECK (initial_offset IN ('earliest', 'latest'))
 );
