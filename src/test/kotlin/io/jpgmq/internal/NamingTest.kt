@@ -50,7 +50,17 @@ class NamingTest {
         assertThrows<IllegalArgumentException> { Naming.validateTopicName("order events") }
     }
 
-    // ─── Name generation functions ──────────────────────────────────────────
+    @Test
+    fun `topic name longer than max length throws`() {
+        val name = "a".repeat(Naming.MAX_TOPIC_NAME_LENGTH + 1)
+        assertThrows<IllegalArgumentException> { Naming.validateTopicName(name) }
+    }
+
+    @Test
+    fun `max length topic name passes`() {
+        val name = "a".repeat(Naming.MAX_TOPIC_NAME_LENGTH)
+        assertDoesNotThrow { Naming.validateTopicName(name) }
+    }
 
     @Test
     fun `topicTable generates correct name`() {

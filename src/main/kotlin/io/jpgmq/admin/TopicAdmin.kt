@@ -20,11 +20,6 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
      * Create a topic with the specified configuration. Idempotent.
      */
     fun createTopic(config: TopicConfig): TopicCreateResult {
-        Naming.validateTopicName(config.topicName)
-        require(config.partitionCount in 1..256) {
-            "partitionCount must be in 1..256, was: ${config.partitionCount}"
-        }
-
         return connectionManager.withPooledConnection { conn ->
             val lockKey = AdvisoryLocks.topicDdlKey(config.topicName)
             conn.advisoryLock(AdvisoryLockClass.TOPIC_DDL, lockKey)
