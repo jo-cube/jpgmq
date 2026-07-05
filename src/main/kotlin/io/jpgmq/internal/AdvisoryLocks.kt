@@ -1,8 +1,8 @@
 package io.jpgmq.internal
 
 import java.sql.Connection
+import java.security.MessageDigest
 
-/** Lock class constants for two-argument advisory lock functions. */
 object AdvisoryLockClass {
     const val TOPIC_DDL = 1
     const val PARTITION_CONSUMER = 2
@@ -10,39 +10,42 @@ object AdvisoryLockClass {
     const val RETENTION = 4
 }
 
-/** Key generation for advisory locks. */
 object AdvisoryLocks {
 
-    /** Key for topic DDL lock: hash of topic name. */
-    fun topicDdlKey(topicName: String): Int = topicName.hashCode()
+    fun topicDdlKey(topicName: String): Long = stableKey("topic-ddl:$topicName")
 
-    /** Key for partition consumer lock: combined group + topic + partition hash. */
-    fun partitionKey(groupId: String, topicName: String, partitionNum: Int): Int =
-        ("$groupId:$topicName:$partitionNum").hashCode()
+    fun partitionKey(groupId: String, topicName: String, partitionNum: Int): Long =
+        stableKey("partition:$groupId:$topicName:$partitionNum")
 
-    /** Key for rebalance lock: hash of group + topic. */
-    fun rebalanceKey(groupId: String, topicName: String): Int =
-        (groupId + topicName).hashCode()
+    fun rebalanceKey(groupId: String, topicName: String): Long =
+        stableKey("rebalance:$groupId:$topicName")
 
-    /** Key for retention lock: hash of topic + partition (global, not group-scoped). */
-    fun retentionKey(topicName: String, partitionNum: Int): Int =
-        ("retention:$topicName:$partitionNum").hashCode()
+    fun retentionKey(topicName: String, partitionNum: Int): Long =
+        stableKey("retention:$topicName:$partitionNum")
+
+    fun lockId(cls: Int, key: Long): Long =
+        ((cls.toLong() and 0x7fL) shl 56) or (key and 0x00ff_ffff_ffff_ffffL)
+
+    private fun stableKey(input: String): Long {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        var value = 0L
+        for (i in 0 until 8) {
+            value = (value shl 8) or (bytes[i].toLong() and 0xffL)
+        }
+        return value and 0x00ff_ffff_ffff_ffffL
+    }
 }
 
-/** Extension: Acquire blocking advisory lock (waits). */
-fun Connection.advisoryLock(cls: Int, key: Int) {
-    prepareStatement("SELECT pg_advisory_lock(?, ?)").use { stmt ->
-        stmt.setInt(1, cls)
-        stmt.setInt(2, key)
+fun Connection.advisoryLock(cls: Int, key: Long) {
+    prepareStatement("SELECT pg_advisory_lock(?)").use { stmt ->
+        stmt.setLong(1, AdvisoryLocks.lockId(cls, key))
         stmt.executeQuery().close()
     }
 }
 
-/** Extension: Try non-blocking advisory lock (returns immediately). */
-fun Connection.tryAdvisoryLock(cls: Int, key: Int): Boolean {
-    prepareStatement("SELECT pg_try_advisory_lock(?, ?)").use { stmt ->
-        stmt.setInt(1, cls)
-        stmt.setInt(2, key)
+fun Connection.tryAdvisoryLock(cls: Int, key: Long): Boolean {
+    prepareStatement("SELECT pg_try_advisory_lock(?)").use { stmt ->
+        stmt.setLong(1, AdvisoryLocks.lockId(cls, key))
         stmt.executeQuery().use { rs ->
             rs.next()
             return rs.getBoolean(1)
@@ -50,11 +53,9 @@ fun Connection.tryAdvisoryLock(cls: Int, key: Int): Boolean {
     }
 }
 
-/** Extension: Release advisory lock. */
-fun Connection.releaseAdvisoryLock(cls: Int, key: Int) {
-    prepareStatement("SELECT pg_advisory_unlock(?, ?)").use { stmt ->
-        stmt.setInt(1, cls)
-        stmt.setInt(2, key)
+fun Connection.releaseAdvisoryLock(cls: Int, key: Long) {
+    prepareStatement("SELECT pg_advisory_unlock(?)").use { stmt ->
+        stmt.setLong(1, AdvisoryLocks.lockId(cls, key))
         stmt.executeQuery().close()
     }
 }

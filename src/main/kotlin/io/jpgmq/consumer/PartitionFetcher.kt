@@ -9,7 +9,7 @@ import java.sql.Connection
 /**
  * Fetches records from a single partition using a pinned connection.
  *
- * The pinned connection holds the partition's advisory lock (class=2).
+ * The pinned connection holds the partition's advisory lock.
  * This ensures exclusive read access — only one consumer per group owns
  * each partition at any time.
  *

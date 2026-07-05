@@ -7,9 +7,11 @@ import io.jpgmq.rebalance.MembershipHeartbeat
 import io.jpgmq.rebalance.RebalanceCoordinator
 import io.jpgmq.rebalance.RebalanceListener
 import io.jpgmq.retention.RetentionJob
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -37,44 +39,42 @@ internal class ConsumerImpl private constructor(
     private var heartbeatJob: Job? = null
     private val retentionJobs = mutableMapOf<Int, Job>()
 
-    override suspend fun poll(): List<ConsumerRecord> {
-        if (coordinator.status != MemberStatus.STABLE) return emptyList()
+    override suspend fun poll(): List<ConsumerRecord> = withContext(Dispatchers.IO) {
+        if (coordinator.status != MemberStatus.STABLE) return@withContext emptyList()
 
         val deadline = System.currentTimeMillis() + config.pollTimeoutMs
 
         while (System.currentTimeMillis() < deadline) {
-            if (coordinator.status != MemberStatus.STABLE) return emptyList()
+            if (coordinator.status != MemberStatus.STABLE) return@withContext emptyList()
 
             val records = mutableListOf<ConsumerRecord>()
-            for ((_, fetcher) in coordinator.fetchers) {
+            for ((partitionNum, fetcher) in coordinator.fetchers) {
                 try {
                     records.addAll(fetcher.fetch(config.maxRecordsPerPartition))
                 } catch (e: java.sql.SQLException) {
-                    // Pinned connection failed — mark for rejoin so the consumer
-                    // re-enters the group and re-acquires partition locks
-                    coordinator.status = MemberStatus.JOINING
-                    return emptyList()
+                    coordinator.recoverPartitionConnection(partitionNum)
+                    return@withContext emptyList()
                 }
             }
 
             if (records.isNotEmpty()) {
-                return records
+                return@withContext records
             }
 
-            delay(100) // Wait before retry
+            delay(100)
         }
 
-        return emptyList()
+        emptyList()
     }
 
-    override suspend fun commit(partitionNum: Int, offset: Long) {
+    override suspend fun commit(partitionNum: Int, offset: Long) = withContext(Dispatchers.IO) {
         require(partitionNum in coordinator.assignedPartitions) {
             "Partition $partitionNum is not currently assigned to this consumer"
         }
         offsetStore.commit(config.groupId, config.topicName, partitionNum, offset)
     }
 
-    override suspend fun commitAll(offsets: Map<Int, Long>) {
+    override suspend fun commitAll(offsets: Map<Int, Long>) = withContext(Dispatchers.IO) {
         val assigned = coordinator.assignedPartitions
         for (partitionNum in offsets.keys) {
             require(partitionNum in assigned) {
@@ -84,10 +84,10 @@ internal class ConsumerImpl private constructor(
         offsetStore.commitAll(config.groupId, config.topicName, offsets)
     }
 
-    override suspend fun lag(): Map<Int, Long> {
-        if (coordinator.status != MemberStatus.STABLE) return emptyMap()
+    override suspend fun lag(): Map<Int, Long> = withContext(Dispatchers.IO) {
+        if (coordinator.status != MemberStatus.STABLE) return@withContext emptyMap()
 
-        return client.connectionManager.withPooledConnection { conn ->
+        client.connectionManager.withPooledConnection { conn ->
             val result = mutableMapOf<Int, Long>()
             for (partitionNum in coordinator.assignedPartitions) {
                 val committed = offsetStore.getCommitted(config.groupId, config.topicName, partitionNum)
@@ -99,8 +99,6 @@ internal class ConsumerImpl private constructor(
     }
 
     override fun assignedPartitions(): Set<Int> = coordinator.assignedPartitions
-
-    // ─── RebalanceListener ───────────────────────────────────────────────────
 
     override fun onPartitionsAssigned(partitions: Set<Int>) {
         for (partitionNum in partitions) {
@@ -122,21 +120,16 @@ internal class ConsumerImpl private constructor(
         }
     }
 
-    // ─── Lifecycle ───────────────────────────────────────────────────────────
-
     override fun close() {
-        // 1. Cancel heartbeat
         try {
             heartbeatJob?.cancel()
         } catch (_: Exception) { /* best effort */ }
 
-        // 2. Cancel all retention jobs
         try {
             retentionJobs.values.forEach { it.cancel() }
             retentionJobs.clear()
         } catch (_: Exception) { /* best effort */ }
 
-        // 3. Leave group (releases advisory locks, closes pinned connections)
         try {
             runBlocking { coordinator.leave() }
         } catch (_: Exception) { /* best effort */ }
@@ -147,8 +140,7 @@ internal class ConsumerImpl private constructor(
          * Factory method: validates group/topic, creates coordinator, joins group,
          * starts heartbeat. Returns a ready-to-poll Consumer.
          */
-        suspend fun create(config: ConsumerConfig, client: JpgmqClient): ConsumerImpl {
-            // 1. Validate group exists and topic matches, join topics table for partition_count
+        suspend fun create(config: ConsumerConfig, client: JpgmqClient): ConsumerImpl = withContext(Dispatchers.IO) {
             val (partitionCount, rebalanceDelayMs, topicConfig) = client.connectionManager.withPooledConnection { conn ->
                 conn.prepareStatement(
                     """SELECT cg.topic_name, t.partition_count, cg.rebalance_delay_ms,
@@ -179,10 +171,7 @@ internal class ConsumerImpl private constructor(
                 }
             }
 
-            // 2. Generate unique member ID
             val memberId = UUID.randomUUID().toString()
-
-            // 3. Create components
             val offsetStore = OffsetStore(client.connectionManager)
             val coordinator = RebalanceCoordinator(
                 memberId = memberId,
@@ -196,12 +185,11 @@ internal class ConsumerImpl private constructor(
                 rebalanceDelayMs = rebalanceDelayMs
             )
 
-            // 4. Join group (insert membership, delay, rebalance)
-            coordinator.join()
-
-            // 5. Start heartbeat
             val impl = ConsumerImpl(config, client, coordinator, offsetStore, topicConfig)
             coordinator.rebalanceListener = impl
+
+            coordinator.join()
+
             impl.heartbeatJob = MembershipHeartbeat(
                 memberId = memberId,
                 groupId = config.groupId,
@@ -212,7 +200,7 @@ internal class ConsumerImpl private constructor(
                 scope = client.scope
             ).start()
 
-            return impl
+            impl
         }
     }
 }

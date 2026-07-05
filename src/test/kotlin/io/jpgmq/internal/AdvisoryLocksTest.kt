@@ -70,7 +70,13 @@ class AdvisoryLocksTest {
         assertNotEquals(retKey, partKey)
     }
 
-    // ─── Class Constants Are Distinct ───────────────────────────────────────
+    @Test
+    fun `lockId namespaces stable keys by lock class`() {
+        val key = AdvisoryLocks.topicDdlKey("orders")
+        val topicLock = AdvisoryLocks.lockId(AdvisoryLockClass.TOPIC_DDL, key)
+        val rebalanceLock = AdvisoryLocks.lockId(AdvisoryLockClass.REBALANCE, key)
+        assertNotEquals(topicLock, rebalanceLock)
+    }
 
     @Test
     fun `all class constants are distinct`() {

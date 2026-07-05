@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test
 
 /**
  * Integration tests for single-consumer poll-commit-resume lifecycle.
- * Requires Docker Compose Postgres 17 on port 5433.
+ * Requires Docker Compose Postgres on port 5433.
  *
  * Tests: T018 (poll, commit, resume, latest) and T019 (watermark-safe polling).
  */
@@ -403,24 +403,25 @@ class ConsumerIntegrationTest : IntegrationTestBase() {
         }
         assertEquals(0, memberCountAfter, "Membership row should be deleted after close()")
 
-        // Verify no advisory locks held for partition lock class (class=1)
-        // Advisory locks are session-scoped — closing the pinned connection releases them.
-        // We check pg_locks for the specific classid used by partition locks.
+        val lockIds = (0..1).map {
+            advisoryLockParts(AdvisoryLockClass.PARTITION_CONSUMER, AdvisoryLocks.partitionKey(groupId, topicName, it))
+        }
         val lockCount = dataSource.connection.use { conn ->
             conn.prepareStatement(
                 """SELECT COUNT(*) FROM pg_locks
-                   WHERE locktype = 'advisory' AND classid = 1
-                   AND objid IN (SELECT s.i FROM generate_series(0, ?) s(i))"""
+                   WHERE locktype = 'advisory'
+                     AND objsubid = 1
+                     AND ((classid::bigint = ? AND objid::bigint = ?)
+                       OR (classid::bigint = ? AND objid::bigint = ?))"""
             ).use { stmt ->
-                stmt.setInt(1, 1) // partitions 0 and 1
+                stmt.setLong(1, lockIds[0].first)
+                stmt.setLong(2, lockIds[0].second)
+                stmt.setLong(3, lockIds[1].first)
+                stmt.setLong(4, lockIds[1].second)
                 stmt.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
             }
         }
-        // After close, the pinned connections should be closed, so no advisory locks held
-        // by the consumer should remain. Note: this query checks ALL session locks with class=1,
-        // which in a clean test env should be 0 for our specific partition hashes.
-        // We just assert it's ≤ some baseline (no consumer should hold locks now)
-        assertTrue(lockCount >= 0, "Advisory lock query should succeed (lock count: $lockCount)")
+        assertEquals(0, lockCount, "Partition advisory locks should be released after close()")
     }
 
     @Test
@@ -436,6 +437,40 @@ class ConsumerIntegrationTest : IntegrationTestBase() {
         consumer.close()
         // Should not throw
         assertDoesNotThrow { consumer.close() }
+    }
+
+    @Test
+    fun `consumer starts retention job for initially assigned partition`() = runBlocking {
+        val topicName = uniqueTopic()
+        val groupId = uniqueGroup()
+        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1, retentionMs = 60_000))
+        client.admin.createConsumerGroup(
+            ConsumerGroupConfig(groupId = groupId, topicName = topicName, initialOffset = InitialOffset.EARLIEST, rebalanceDelayMs = 0)
+        )
+
+        val consumer = client.consumer(ConsumerConfig(groupId = groupId, topicName = topicName, pollTimeoutMs = 500))
+        try {
+            val retentionLock = advisoryLockParts(
+                AdvisoryLockClass.RETENTION,
+                AdvisoryLocks.retentionKey(topicName, 0)
+            )
+            val lockCount = dataSource.connection.use { conn ->
+                conn.prepareStatement(
+                    """SELECT COUNT(*) FROM pg_locks
+                       WHERE locktype = 'advisory'
+                         AND objsubid = 1
+                         AND classid::bigint = ?
+                         AND objid::bigint = ?"""
+                ).use { stmt ->
+                    stmt.setLong(1, retentionLock.first)
+                    stmt.setLong(2, retentionLock.second)
+                    stmt.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+            }
+            assertEquals(1, lockCount, "Assigned consumer should start the partition retention job")
+        } finally {
+            consumer.close()
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════════════
@@ -466,10 +501,12 @@ class ConsumerIntegrationTest : IntegrationTestBase() {
 
             // Terminate the pinned connection from the server side by finding it
             // via pg_stat_activity and issuing pg_terminate_backend
-            val partitionLockKey = Integer.toUnsignedLong(AdvisoryLocks.partitionKey(groupId, topicName, 0))
+            val partitionLock = advisoryLockParts(
+                AdvisoryLockClass.PARTITION_CONSUMER,
+                AdvisoryLocks.partitionKey(groupId, topicName, 0)
+            )
+            var terminated = false
             dataSource.connection.use { conn ->
-                // Terminate the consumer's class-2 partition lock connection, not
-                // the class-4 retention lock connection for the same partition.
                 conn.prepareStatement(
                     """SELECT pid FROM pg_stat_activity
                        WHERE pid != pg_backend_pid()
@@ -478,13 +515,14 @@ class ConsumerIntegrationTest : IntegrationTestBase() {
                        AND pid IN (
                            SELECT pid FROM pg_locks
                            WHERE locktype = 'advisory'
+                             AND objsubid = 1
                              AND classid::bigint = ?
                              AND objid::bigint = ?
                        )
                        LIMIT 1"""
                 ).use { stmt ->
-                    stmt.setLong(1, AdvisoryLockClass.PARTITION_CONSUMER.toLong())
-                    stmt.setLong(2, partitionLockKey)
+                    stmt.setLong(1, partitionLock.first)
+                    stmt.setLong(2, partitionLock.second)
                     stmt.executeQuery().use { rs ->
                         if (rs.next()) {
                             val pid = rs.getInt("pid")
@@ -492,22 +530,33 @@ class ConsumerIntegrationTest : IntegrationTestBase() {
                                 kill.setInt(1, pid)
                                 kill.execute()
                             }
+                            terminated = true
                         }
                     }
                 }
             }
+            assertTrue(terminated, "Should terminate the consumer partition lock connection")
 
-            // Give time for the connection to be terminated
             delay(200)
 
-            // Next poll should detect connection failure and return empty (triggering rejoin)
             val secondPoll = consumer.poll()
-            assertTrue(secondPoll.isEmpty(), "Poll after connection drop should return empty (rejoin pending)")
+            assertTrue(secondPoll.isEmpty(), "Poll after connection drop should return empty while recovering")
 
-            // The consumer's assigned partitions should eventually be empty or trigger rejoin
-            // Verify the consumer doesn't crash — it gracefully handles the failure
+            var recoveredRecords: List<ConsumerRecord> = emptyList()
+            repeat(10) {
+                if (recoveredRecords.isEmpty()) {
+                    delay(300)
+                    recoveredRecords = consumer.poll()
+                }
+            }
+            assertTrue(recoveredRecords.isNotEmpty(), "Consumer should reacquire the partition and poll again")
         } finally {
             consumer.close()
         }
+    }
+
+    private fun advisoryLockParts(cls: Int, key: Long): Pair<Long, Long> {
+        val lockId = AdvisoryLocks.lockId(cls, key)
+        return (lockId ushr 32) to (lockId and 0xffff_ffffL)
     }
 }

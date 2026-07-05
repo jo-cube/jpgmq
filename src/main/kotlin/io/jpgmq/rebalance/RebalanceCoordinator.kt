@@ -10,27 +10,12 @@ import io.jpgmq.internal.releaseAdvisoryLock
 import io.jpgmq.internal.tryAdvisoryLock
 import io.jpgmq.otel.Instrumentation
 import io.jpgmq.watermark.WatermarkTracker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Manages consumer group membership, partition assignment, and rebalance lifecycle.
- *
- * Concurrency:
- *   - @Volatile fields (currentEpoch, assignedPartitions, status) are safe for
- *     concurrent reads. Writes are serialized by the advisory lock or single-writer
- *     heartbeat loop.
- *   - runRebalance() is serialized per (group, topic) by a blocking advisory lock.
- *
- * Advisory lock usage:
- *   - Rebalance lock: pg_advisory_lock(class=3, key) — blocking.
- *   - Partition locks: pg_try_advisory_lock(class=2, key) — non-blocking.
- */
-/**
- * Listener for partition assignment changes during rebalance.
- * ConsumerImpl implements this to start/stop retention jobs.
- */
 interface RebalanceListener {
     fun onPartitionsAssigned(partitions: Set<Int>)
     fun onPartitionsRevoked(partitions: Set<Int>)
@@ -47,7 +32,6 @@ class RebalanceCoordinator(
     private val instrumentation: Instrumentation,
     private val rebalanceDelayMs: Long = 500
 ) {
-    /** Optional listener for partition lifecycle events. */
     var rebalanceListener: RebalanceListener? = null
     @Volatile
     var currentEpoch: Int = 0
@@ -69,46 +53,31 @@ class RebalanceCoordinator(
 
     private val rebalanceLockKey = AdvisoryLocks.rebalanceKey(groupId, topicName)
 
-    /**
-     * Join the consumer group.
-     *
-     * Steps:
-     *   1. INSERT membership row
-     *   2. Read rebalance_delay_ms
-     *   3. delay(rebalance_delay_ms)
-     *   4. runRebalance()
-     */
     suspend fun join() {
-        // 1. Insert membership
-        connectionManager.withPooledConnection { conn ->
-            conn.prepareStatement(
-                """INSERT INTO pgmq_group_members (group_id, member_id, status, heartbeat_at)
-                   VALUES (?, ?, 'joining', now())
-                   ON CONFLICT (group_id, member_id) DO UPDATE SET heartbeat_at = now(), status = 'joining'"""
-            ).use { stmt ->
-                stmt.setString(1, groupId)
-                stmt.setString(2, memberId)
-                stmt.executeUpdate()
+        withContext(Dispatchers.IO) {
+            connectionManager.withPooledConnection { conn ->
+                conn.prepareStatement(
+                    """INSERT INTO pgmq_group_members (group_id, member_id, status, heartbeat_at)
+                       VALUES (?, ?, 'joining', now())
+                       ON CONFLICT (group_id, member_id) DO UPDATE SET heartbeat_at = now(), status = 'joining'"""
+                ).use { stmt ->
+                    stmt.setString(1, groupId)
+                    stmt.setString(2, memberId)
+                    stmt.executeUpdate()
+                }
             }
         }
 
-        // 2+3. Delay to batch concurrent joiners
         delay(rebalanceDelayMs)
-
-        // 4. Run rebalance
         runRebalance()
     }
 
-    /**
-     * Execute a rebalance round. Serialized by blocking advisory lock.
-     */
-    internal suspend fun runRebalance() {
+    internal suspend fun runRebalance() = withContext(Dispatchers.IO) {
         connectionManager.withPooledConnection { conn ->
             val previousAutoCommit = conn.autoCommit
             conn.advisoryLock(AdvisoryLockClass.REBALANCE, rebalanceLockKey)
             try {
                 conn.autoCommit = false
-                // Fetch active members
                 val members = mutableListOf<String>()
                 conn.prepareStatement(
                     "SELECT member_id FROM pgmq_group_members WHERE group_id = ? ORDER BY member_id"
@@ -120,7 +89,6 @@ class RebalanceCoordinator(
                 }
 
                 if (members.isEmpty()) {
-                    // No members — clear all assignments
                     conn.prepareStatement(
                         "DELETE FROM pgmq_partition_assignments WHERE group_id = ?"
                     ).use { stmt ->
@@ -128,7 +96,6 @@ class RebalanceCoordinator(
                         stmt.executeUpdate()
                     }
                 } else {
-                    // Fetch current assignments
                     val currentAssignments = mutableMapOf<Int, String>()
                     conn.prepareStatement(
                         """SELECT partition_num, member_id FROM pgmq_partition_assignments
@@ -142,10 +109,8 @@ class RebalanceCoordinator(
                         }
                     }
 
-                    // Compute new assignment
                     val newAssignment = StickyRoundRobin.assign(members, currentAssignments, partitionCount)
 
-                    // Write atomically: DELETE all + INSERT new
                     conn.prepareStatement(
                         "DELETE FROM pgmq_partition_assignments WHERE group_id = ?"
                     ).use { stmt ->
@@ -153,7 +118,6 @@ class RebalanceCoordinator(
                         stmt.executeUpdate()
                     }
 
-                    // Read current epoch for the assignment rows
                     var nextEpoch = 0
                     conn.prepareStatement(
                         "SELECT rebalance_epoch FROM pgmq_consumer_groups WHERE group_id = ?"
@@ -180,7 +144,6 @@ class RebalanceCoordinator(
                     }
                 }
 
-                // Increment epoch
                 conn.prepareStatement(
                     """UPDATE pgmq_consumer_groups
                        SET rebalance_epoch = rebalance_epoch + 1
@@ -190,7 +153,6 @@ class RebalanceCoordinator(
                     stmt.executeUpdate()
                 }
 
-                // Set all members stable
                 conn.prepareStatement(
                     "UPDATE pgmq_group_members SET status = 'stable' WHERE group_id = ?"
                 ).use { stmt ->
@@ -202,7 +164,6 @@ class RebalanceCoordinator(
                 try {
                     conn.rollback()
                 } catch (_: Exception) {
-                    // Preserve the original failure.
                 }
                 throw e
             } finally {
@@ -216,14 +177,9 @@ class RebalanceCoordinator(
         }
 
         instrumentation.recordRebalance(topicName, groupId)
-
-        // Apply the new assignment locally
         applyNewAssignmentFromDb()
     }
 
-    /**
-     * Re-read own assignments from DB and adjust local fetchers.
-     */
     internal fun applyNewAssignment(newEpoch: Int) {
         currentEpoch = newEpoch
         applyNewAssignmentFromDb()
@@ -244,7 +200,6 @@ class RebalanceCoordinator(
                 }
             }
 
-            // Read current epoch
             conn.prepareStatement(
                 "SELECT rebalance_epoch FROM pgmq_consumer_groups WHERE group_id = ?"
             ).use { stmt ->
@@ -257,7 +212,6 @@ class RebalanceCoordinator(
 
         val currentPartitions = assignedPartitions
 
-        // Release revoked partitions
         val revoked = currentPartitions - newPartitions
         if (revoked.isNotEmpty()) {
             rebalanceListener?.onPartitionsRevoked(revoked)
@@ -267,46 +221,21 @@ class RebalanceCoordinator(
             pinnedConnections.remove(p)?.let(connectionManager::releasePinnedConnection)
         }
 
-        // Acquire new partitions
         val added = newPartitions - currentPartitions
         for (p in added) {
-            val pinnedConn = connectionManager.acquirePinnedConnection()
-            val lockKey = AdvisoryLocks.partitionKey(groupId, topicName, p)
-            val acquired = pinnedConn.tryAdvisoryLock(AdvisoryLockClass.PARTITION_CONSUMER, lockKey)
-            if (acquired) {
-                pinnedConnections[p] = pinnedConn
-                fetcherMap[p] = PartitionFetcher(
-                    pinnedConn = pinnedConn,
-                    topicName = topicName,
-                    partitionNum = p,
-                    watermarkTracker = watermarkTracker,
-                    offsetStore = offsetStore,
-                    instrumentation = instrumentation,
-                    groupId = groupId
-                )
-            } else {
-                // Could not acquire lock — another consumer still holds it
-                connectionManager.releasePinnedConnection(pinnedConn)
-            }
+            tryAcquirePartition(p)
         }
 
         assignedPartitions = newPartitions.intersect(fetcherMap.keys)
-        status = MemberStatus.STABLE
+        status = if (assignedPartitions.size == newPartitions.size) MemberStatus.STABLE else MemberStatus.JOINING
 
-        // Notify listener of newly acquired partitions
         val actuallyAdded = added.intersect(fetcherMap.keys)
         if (actuallyAdded.isNotEmpty()) {
             rebalanceListener?.onPartitionsAssigned(actuallyAdded)
         }
     }
 
-    /**
-     * Retry lock acquisition for partitions that are assigned (per DB) but not yet locked locally.
-     * This handles the race where a rebalance assigns partitions to us, but the previous owner
-     * hadn't released advisory locks at the time we first tried.
-     */
     fun retryPendingLocks() {
-        // Read DB-assigned partitions for this member
         val dbAssigned = mutableSetOf<Int>()
         connectionManager.withPooledConnection { conn ->
             conn.prepareStatement(
@@ -321,41 +250,52 @@ class RebalanceCoordinator(
             }
         }
 
-        // Try to acquire locks for partitions we're assigned but don't yet hold
+        val before = fetcherMap.keys.toSet()
         val missing = dbAssigned - fetcherMap.keys
         for (p in missing) {
-            val pinnedConn = connectionManager.acquirePinnedConnection()
-            val lockKey = AdvisoryLocks.partitionKey(groupId, topicName, p)
-            val acquired = pinnedConn.tryAdvisoryLock(AdvisoryLockClass.PARTITION_CONSUMER, lockKey)
-            if (acquired) {
-                pinnedConnections[p] = pinnedConn
-                fetcherMap[p] = PartitionFetcher(
-                    pinnedConn = pinnedConn,
-                    topicName = topicName,
-                    partitionNum = p,
-                    watermarkTracker = watermarkTracker,
-                    offsetStore = offsetStore,
-                    instrumentation = instrumentation,
-                    groupId = groupId
-                )
-            } else {
-                connectionManager.releasePinnedConnection(pinnedConn)
-            }
+            tryAcquirePartition(p)
         }
 
-        // Update assignedPartitions to reflect current lock state
-        if (missing.isNotEmpty()) {
-            assignedPartitions = dbAssigned.intersect(fetcherMap.keys)
+        assignedPartitions = dbAssigned.intersect(fetcherMap.keys)
+        status = if (assignedPartitions.size == dbAssigned.size) MemberStatus.STABLE else MemberStatus.JOINING
+
+        val acquired = assignedPartitions - before
+        if (acquired.isNotEmpty()) {
+            rebalanceListener?.onPartitionsAssigned(acquired)
         }
     }
 
-    /**
-     * Graceful leave.
-     */
-    suspend fun leave() {
+    fun recoverPartitionConnection(partitionNum: Int) {
+        fetcherMap.remove(partitionNum)
+        pinnedConnections.remove(partitionNum)?.let(connectionManager::releasePinnedConnection)
+        assignedPartitions = assignedPartitions - partitionNum
+        status = MemberStatus.JOINING
+        retryPendingLocks()
+    }
+
+    private fun tryAcquirePartition(partitionNum: Int) {
+        val pinnedConn = connectionManager.acquirePinnedConnection()
+        val lockKey = AdvisoryLocks.partitionKey(groupId, topicName, partitionNum)
+        val acquired = pinnedConn.tryAdvisoryLock(AdvisoryLockClass.PARTITION_CONSUMER, lockKey)
+        if (acquired) {
+            pinnedConnections[partitionNum] = pinnedConn
+            fetcherMap[partitionNum] = PartitionFetcher(
+                pinnedConn = pinnedConn,
+                topicName = topicName,
+                partitionNum = partitionNum,
+                watermarkTracker = watermarkTracker,
+                offsetStore = offsetStore,
+                instrumentation = instrumentation,
+                groupId = groupId
+            )
+        } else {
+            connectionManager.releasePinnedConnection(pinnedConn)
+        }
+    }
+
+    suspend fun leave() = withContext(Dispatchers.IO) {
         status = MemberStatus.LEAVING
 
-        // Release all partition locks and close fetchers
         for (p in fetcherMap.keys.toList()) {
             fetcherMap.remove(p)
             pinnedConnections.remove(p)?.let(connectionManager::releasePinnedConnection)
@@ -364,7 +304,6 @@ class RebalanceCoordinator(
         pinnedConnections.clear()
         assignedPartitions = emptySet()
 
-        // Delete membership
         connectionManager.withPooledConnection { conn ->
             conn.prepareStatement(
                 "DELETE FROM pgmq_group_members WHERE group_id = ? AND member_id = ?"
@@ -375,7 +314,6 @@ class RebalanceCoordinator(
             }
         }
 
-        // Final rebalance (so freed partitions are reassigned)
         runRebalance()
     }
 }
