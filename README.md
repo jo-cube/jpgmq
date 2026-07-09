@@ -25,7 +25,7 @@ A Kotlin library that implements durable, partitioned messaging on PostgreSQL 18
 | **Rebalance** | Automatic redistribution of partitions when members join or leave. Uses sticky round-robin assignment. |
 | **Retention** | Background deletion of expired records. For compacted topics, only tombstones are expired — superseded records are removed inline during production. |
 | **Watermark** | Inflight offset tracking that prevents consumers from reading uncommitted producer writes. |
-| **Compaction** | Key-based deduplication. Latest value per key is retained; older values are deleted within the producer's transaction. |
+| **Compaction** | Key-based deduplication. Latest value per key is retained; older values are deleted within the producer's transaction, even if some consumer groups have not read them yet. |
 
 ## Quick Start
 
@@ -105,6 +105,7 @@ client.close()
 - **Topics and consumer groups must be explicitly created** before use. No auto-creation.
 - **Consumers hold pinned connections** for the lifetime of their advisory locks. These bypass the HikariCP pool.
 - **At-least-once delivery.** Offset commits are explicit. Reprocessing after crash is expected.
+- **Compacted topics keep only retained records.** Like Kafka compacted topics, older versions for a key may be removed before every consumer group has seen them.
 - **Offset gaps are normal.** Sequences are incremented outside transactions; rolled-back writes leave gaps.
 - **Advisory locks coordinate everything** — topic creation, consumer assignment, retention job election.
 - **Retention jobs hold their own pinned connections** for class-4 advisory locks and are tied to partition ownership.

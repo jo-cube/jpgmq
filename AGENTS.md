@@ -114,7 +114,7 @@ Consumer:
 
 8. **Retention jobs are started by the consumer** assigned to a partition, elected via advisory lock (class=4).
 
-9. **Inline compaction:** For compacted topics, DELETE of superseded records happens inside the producer's transaction. The retention job only handles tombstone expiry.
+9. **Inline compaction:** For compacted topics, DELETE of superseded records happens inside the producer's transaction. The retention job only handles tombstone expiry. Older versions may be removed before every consumer group has read them; this is intentional Kafka-like compacted-log behavior.
 
 10. **Advisory lock key space** uses stable 64-bit lock IDs derived from the lock class and logical resource.
 

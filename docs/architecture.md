@@ -83,6 +83,7 @@ Offset commits are explicit: `consumer.commit(partition, offset)` or `consumer.c
 - **Election**: Consumer assigned to a partition starts a `RetentionJob` using class-4 advisory lock (non-blocking try).
 - **Non-compacted topics**: DELETE records older than `retention_ms`.
 - **Compacted topics**: Only tombstones (null value) older than `retention_ms` are deleted. Superseded records are already removed inline by the producer.
+- Compaction is allowed to remove older versions before every consumer group has read them. This matches Kafka compacted-topic semantics: consumers see the retained log, not every historical value.
 - **Inflight GC**: Unconditionally deletes inflight markers older than 30 seconds (covers producer crashes).
 - **Interval**: Configurable via `retentionIntervalMs` (default 60s).
 

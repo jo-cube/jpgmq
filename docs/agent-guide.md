@@ -35,6 +35,7 @@ These are non-negotiable implementation properties. Breaking them causes data lo
 8. **OTel trace context** uses `_otel_` prefix keys in the `headers` JSONB column. User-provided headers with this prefix are rejected at `ProducerRecord` construction.
 
 9. **Inline compaction** (DELETE of superseded records) happens inside the producer's transaction. The retention job handles only tombstone expiry for compacted topics.
+   Compacted topics may remove older versions before every consumer group has read them; this is intentional Kafka-like compacted-log behavior.
 
 10. **Topic creation uses blocking `pg_advisory_lock`**, not `pg_try_advisory_lock`. Concurrent callers wait.
 
