@@ -93,6 +93,19 @@ class TopicAdminIntegrationTest : IntegrationTestBase() {
         val result2 = client.admin.createTopic(config2)
         assertTrue(result2 is TopicCreateResult.AlreadyExists)
         assertEquals(4, (result2 as TopicCreateResult.AlreadyExists).existingConfig.partitionCount)
+
+        dataSource.connection.use { conn ->
+            conn.prepareStatement(
+                """SELECT COUNT(*) FROM information_schema.tables
+                   WHERE table_name LIKE ?"""
+            ).use { stmt ->
+                stmt.setString(1, "topic_${topicName}_p%")
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(4, rs.getInt(1), "AlreadyExists must not create extra partition tables")
+                }
+            }
+        }
     }
 
     @Test

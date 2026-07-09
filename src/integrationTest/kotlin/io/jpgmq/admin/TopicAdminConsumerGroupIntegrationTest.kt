@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 @Tag("integration")
 class TopicAdminConsumerGroupIntegrationTest : IntegrationTestBase() {
@@ -132,5 +134,41 @@ class TopicAdminConsumerGroupIntegrationTest : IntegrationTestBase() {
         val result2 = client.admin.createConsumerGroup(config)
         assertTrue(result2 is ConsumerGroupCreateResult.AlreadyExists)
         assertEquals(groupId, (result2 as ConsumerGroupCreateResult.AlreadyExists).existingConfig.groupId)
+    }
+
+    @Test
+    fun `concurrent createConsumerGroup calls create complete offsets once`() {
+        val topicName = uniqueTopic()
+        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 4))
+
+        val groupId = uniqueGroup()
+        val config = ConsumerGroupConfig(groupId = groupId, topicName = topicName)
+        val executor = Executors.newFixedThreadPool(5)
+        val futures = mutableListOf<Future<ConsumerGroupCreateResult>>()
+
+        repeat(5) {
+            futures.add(executor.submit<ConsumerGroupCreateResult> {
+                client.admin.createConsumerGroup(config)
+            })
+        }
+
+        val results = futures.map { it.get() }
+        executor.shutdown()
+
+        assertEquals(1, results.count { it is ConsumerGroupCreateResult.Created })
+        assertEquals(4, results.count { it is ConsumerGroupCreateResult.AlreadyExists })
+
+        dataSource.connection.use { conn ->
+            conn.prepareStatement(
+                "SELECT COUNT(*) FROM pgmq_offsets WHERE group_id = ? AND topic_name = ?"
+            ).use { stmt ->
+                stmt.setString(1, groupId)
+                stmt.setString(2, topicName)
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(4, rs.getInt(1), "Consumer group must have one offset row per partition")
+                }
+            }
+        }
     }
 }

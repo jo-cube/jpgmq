@@ -26,6 +26,10 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
             try {
                 conn.autoCommit = true
 
+                readTopicConfigOrNull(conn, config.topicName)?.let {
+                    return@withPooledConnection TopicCreateResult.AlreadyExists(it)
+                }
+
                 // Create parent partitioned table
                 val parentTable = Naming.topicTable(config.topicName)
                 conn.createStatement().use { stmt ->
@@ -92,13 +96,8 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
                     stmt.executeUpdate()
                 }
 
-                if (inserted > 0) {
-                    TopicCreateResult.Created(config)
-                } else {
-                    // Topic already existed — read existing config
-                    val existing = readTopicConfig(conn, config.topicName)
-                    TopicCreateResult.AlreadyExists(existing)
-                }
+                check(inserted > 0) { "Topic '${config.topicName}' was not created and no existing metadata row was found" }
+                TopicCreateResult.Created(config)
             } finally {
                 conn.releaseAdvisoryLock(AdvisoryLockClass.TOPIC_DDL, lockKey)
             }
@@ -110,47 +109,49 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
      */
     fun createConsumerGroup(config: ConsumerGroupConfig): ConsumerGroupCreateResult {
         return connectionManager.withPooledConnection { conn ->
-            conn.autoCommit = true
+            val previousAutoCommit = conn.autoCommit
+            conn.autoCommit = false
 
-            // Verify topic exists
-            val topicExists = conn.prepareStatement(
-                "SELECT partition_count FROM pgmq_topics WHERE topic_name = ?"
-            ).use { stmt ->
-                stmt.setString(1, config.topicName)
-                stmt.executeQuery().use { rs -> rs.next() }
-            }
-            check(topicExists) {
-                "Topic '${config.topicName}' does not exist. Create it first with createTopic()."
-            }
-
-            // Read partition count for offset initialization
-            val partitionCount = conn.prepareStatement(
-                "SELECT partition_count FROM pgmq_topics WHERE topic_name = ?"
-            ).use { stmt ->
-                stmt.setString(1, config.topicName)
-                stmt.executeQuery().use { rs ->
-                    rs.next()
-                    rs.getInt("partition_count")
+            try {
+                readConsumerGroupConfigOrNull(conn, config.groupId)?.let {
+                    conn.rollback()
+                    return@withPooledConnection ConsumerGroupCreateResult.AlreadyExists(it)
                 }
-            }
 
-            // Insert group row
-            val inserted = conn.prepareStatement(
-                """
-                INSERT INTO pgmq_consumer_groups (group_id, topic_name, initial_offset, rebalance_delay_ms)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (group_id) DO NOTHING
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setString(1, config.groupId)
-                stmt.setString(2, config.topicName)
-                stmt.setString(3, config.initialOffset.name.lowercase())
-                stmt.setInt(4, config.rebalanceDelayMs)
-                stmt.executeUpdate()
-            }
+                val partitionCount = conn.prepareStatement(
+                    "SELECT partition_count FROM pgmq_topics WHERE topic_name = ?"
+                ).use { stmt ->
+                    stmt.setString(1, config.topicName)
+                    stmt.executeQuery().use { rs ->
+                        check(rs.next()) {
+                            "Topic '${config.topicName}' does not exist. Create it first with createTopic()."
+                        }
+                        rs.getInt("partition_count")
+                    }
+                }
 
-            if (inserted > 0) {
-                // Initialize offset rows
+                // Insert group row
+                val inserted = conn.prepareStatement(
+                    """
+                    INSERT INTO pgmq_consumer_groups (group_id, topic_name, initial_offset, rebalance_delay_ms)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (group_id) DO NOTHING
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setString(1, config.groupId)
+                    stmt.setString(2, config.topicName)
+                    stmt.setString(3, config.initialOffset.name.lowercase())
+                    stmt.setInt(4, config.rebalanceDelayMs)
+                    stmt.executeUpdate()
+                }
+
+                if (inserted == 0) {
+                    val existing = readConsumerGroupConfig(conn, config.groupId)
+                    conn.commit()
+                    return@withPooledConnection ConsumerGroupCreateResult.AlreadyExists(existing)
+                }
+
+                // Initialize offset rows in the same transaction as the group row.
                 for (n in 0 until partitionCount) {
                     val committedOffset = when (config.initialOffset) {
                         InitialOffset.EARLIEST -> -1L
@@ -171,11 +172,13 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
                         stmt.executeUpdate()
                     }
                 }
+                conn.commit()
                 ConsumerGroupCreateResult.Created(config)
-            } else {
-                // Group already existed — read existing config
-                val existing = readConsumerGroupConfig(conn, config.groupId)
-                ConsumerGroupCreateResult.AlreadyExists(existing)
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            } finally {
+                conn.autoCommit = previousAutoCommit
             }
         }
     }
@@ -198,12 +201,17 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
     }
 
     private fun readTopicConfig(conn: java.sql.Connection, topicName: String): TopicConfig {
+        return readTopicConfigOrNull(conn, topicName)
+            ?: error("Topic '$topicName' does not exist")
+    }
+
+    private fun readTopicConfigOrNull(conn: java.sql.Connection, topicName: String): TopicConfig? {
         return conn.prepareStatement(
             "SELECT topic_name, partition_count, compacted, retention_ms FROM pgmq_topics WHERE topic_name = ?"
         ).use { stmt ->
             stmt.setString(1, topicName)
             stmt.executeQuery().use { rs ->
-                rs.next()
+                if (!rs.next()) return@use null
                 TopicConfig(
                     topicName = rs.getString("topic_name"),
                     partitionCount = rs.getInt("partition_count"),
@@ -215,12 +223,17 @@ class TopicAdmin(private val connectionManager: ConnectionManager) {
     }
 
     private fun readConsumerGroupConfig(conn: java.sql.Connection, groupId: String): ConsumerGroupConfig {
+        return readConsumerGroupConfigOrNull(conn, groupId)
+            ?: error("Consumer group '$groupId' does not exist")
+    }
+
+    private fun readConsumerGroupConfigOrNull(conn: java.sql.Connection, groupId: String): ConsumerGroupConfig? {
         return conn.prepareStatement(
             "SELECT group_id, topic_name, initial_offset, rebalance_delay_ms FROM pgmq_consumer_groups WHERE group_id = ?"
         ).use { stmt ->
             stmt.setString(1, groupId)
             stmt.executeQuery().use { rs ->
-                rs.next()
+                if (!rs.next()) return@use null
                 ConsumerGroupConfig(
                     groupId = rs.getString("group_id"),
                     topicName = rs.getString("topic_name"),
