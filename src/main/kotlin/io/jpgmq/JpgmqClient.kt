@@ -30,8 +30,7 @@ import javax.sql.DataSource
  * Thread safety: JpgmqClient instances are safe to share across threads.
  */
 class JpgmqClient private constructor(
-    /** Exposed for components that need direct connection access (e.g., WatermarkTracker). */
-    val connectionManager: ConnectionManager,
+    internal val connectionManager: ConnectionManager,
     internal val instrumentation: Instrumentation,
     /** Access to topic and consumer group administration. */
     val admin: TopicAdmin,

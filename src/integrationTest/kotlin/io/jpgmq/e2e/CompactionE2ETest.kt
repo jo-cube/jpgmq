@@ -5,6 +5,7 @@ import io.jpgmq.admin.ConsumerGroupConfig
 import io.jpgmq.admin.InitialOffset
 import io.jpgmq.admin.TopicConfig
 import io.jpgmq.consumer.ConsumerConfig
+import io.jpgmq.connection.ConnectionManager
 import io.jpgmq.internal.Naming
 import io.jpgmq.producer.ProducerRecord
 import io.jpgmq.retention.RetentionJob
@@ -89,13 +90,14 @@ class CompactionE2ETest : IntegrationTestBase() {
 
         // Run retention
         val scope = CoroutineScope(Dispatchers.Default)
+        val retentionConnectionManager = ConnectionManager(dataSource)
         try {
             val topicConfig = TopicConfig(topicName = topicName, partitionCount = 1, compacted = true, retentionMs = retentionMs)
             val job = RetentionJob(
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -118,6 +120,7 @@ class CompactionE2ETest : IntegrationTestBase() {
             assertEquals(1, remainingCount, "Non-tombstone record X should survive retention")
         } finally {
             scope.cancel()
+            retentionConnectionManager.close()
         }
     }
 }

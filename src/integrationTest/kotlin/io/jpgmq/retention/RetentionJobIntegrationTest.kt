@@ -2,6 +2,7 @@ package io.jpgmq.retention
 
 import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.TopicConfig
+import io.jpgmq.connection.ConnectionManager
 import io.jpgmq.internal.Naming
 import io.jpgmq.producer.Producer
 import io.jpgmq.producer.ProducerRecord
@@ -27,15 +28,18 @@ import org.junit.jupiter.api.Test
 class RetentionJobIntegrationTest : IntegrationTestBase() {
 
     private lateinit var producer: Producer
+    private lateinit var retentionConnectionManager: ConnectionManager
 
     @BeforeEach
     fun setUpProducer() {
         producer = client.producer()
+        retentionConnectionManager = ConnectionManager(dataSource)
     }
 
     @AfterEach
     fun tearDownProducer() {
         producer.close()
+        retentionConnectionManager.close()
     }
 
     // ═══════════════════════════════════════════════════════════════════════════════
@@ -73,7 +77,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 100, // very short interval for testing
                 scope = scope
             )
@@ -143,7 +147,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -218,7 +222,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 100,
                 scope = scope
             )
@@ -267,7 +271,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 60_000, // long interval — won't fire during test
                 scope = scope
             )
@@ -276,7 +280,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 60_000,
                 scope = scope
             )
@@ -318,7 +322,7 @@ class RetentionJobIntegrationTest : IntegrationTestBase() {
                 topicName = topicName,
                 partitionNum = 0,
                 topicConfig = topicConfig,
-                connectionManager = client.connectionManager,
+                connectionManager = retentionConnectionManager,
                 intervalMs = 100, // fast cycles for testing
                 scope = scope
             )

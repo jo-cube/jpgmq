@@ -2,6 +2,7 @@ package io.jpgmq.watermark
 
 import io.jpgmq.IntegrationTestBase
 import io.jpgmq.admin.TopicConfig
+import io.jpgmq.connection.ConnectionManager
 import io.jpgmq.internal.Naming
 import io.jpgmq.producer.Producer
 import io.jpgmq.producer.ProducerRecord
@@ -17,16 +18,19 @@ class WatermarkTrackerIntegrationTest : IntegrationTestBase() {
 
     private lateinit var producer: Producer
     private lateinit var watermarkTracker: WatermarkTracker
+    private lateinit var watermarkConnectionManager: ConnectionManager
 
     @BeforeEach
     fun setUpProducerAndWatermark() {
         producer = client.producer()
-        watermarkTracker = WatermarkTracker(client.connectionManager)
+        watermarkConnectionManager = ConnectionManager(dataSource)
+        watermarkTracker = WatermarkTracker(watermarkConnectionManager)
     }
 
     @AfterEach
     fun tearDownProducer() {
         producer.close()
+        watermarkConnectionManager.close()
     }
 
     // ─── T023: Cross-session visibility — inflight blocks watermark ──────────────
