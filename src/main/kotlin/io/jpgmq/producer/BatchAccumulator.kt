@@ -82,6 +82,8 @@ class BatchAccumulator(
                 buffer.clear()
                 try {
                     producer.produceBatch(topicName, batch)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     onError(e, batch)
                 }
@@ -98,6 +100,8 @@ class BatchAccumulator(
                     buffer.clear()
                     try {
                         producer.produceBatch(topicName, batch)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Throwable) {
                         onError(e, batch)
                     }

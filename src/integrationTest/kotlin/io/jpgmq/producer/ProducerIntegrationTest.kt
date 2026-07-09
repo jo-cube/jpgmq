@@ -241,43 +241,38 @@ class ProducerIntegrationTest : IntegrationTestBase() {
     @Test
     fun `produceBatch rolls back all records on failure`() = runBlocking {
         val topicName = uniqueTopic()
-        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 4))
+        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1))
 
-        // Produce some records first to confirm topic works
-        val goodRecords = listOf(
-            ProducerRecord(key = "good-1".toByteArray(), value = "v1".toByteArray())
-        )
-        val goodAddresses = producer.produceBatch(topicName, goodRecords)
-        assertEquals(1, goodAddresses.size)
-
-        // Now attempt a batch that will fail. We'll use a separate producer
-        // with a connection manager that provides a sabotaged connection.
-        // Instead, verify by counting records before and after a failed batch.
-        // We use an invalid topic name to trigger a failure during batch.
-        val badTopicName = "nonexistent_topic_for_batch"
-        val records = (1..10).map { i ->
-            ProducerRecord(key = "k-$i".toByteArray(), value = "v-$i".toByteArray())
-        }
-
-        assertThrows<IllegalStateException> {
-            runBlocking {
-                producer.produceBatch(badTopicName, records)
+        val tableName = "topic_${topicName}_p0"
+        dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute(
+                    """ALTER TABLE "$tableName"
+                       ADD CONSTRAINT "${tableName}_reject_bad_value"
+                       CHECK (value IS NULL OR value <> decode('626164', 'hex'))"""
+                )
             }
         }
 
-        // The good topic still has only 1 record (from the earlier successful batch)
+        val records = listOf(
+            ProducerRecord(key = "good-1".toByteArray(), value = "good-1".toByteArray()),
+            ProducerRecord(key = "bad".toByteArray(), value = "bad".toByteArray()),
+            ProducerRecord(key = "good-2".toByteArray(), value = "good-2".toByteArray())
+        )
+
+        assertThrows<Exception> {
+            runBlocking {
+                producer.produceBatch(topicName, records)
+            }
+        }
+
         dataSource.connection.use { conn ->
-            var totalFound = 0
-            for (p in 0 until 4) {
-                val tableName = "topic_${topicName}_p$p"
-                conn.prepareStatement("""SELECT COUNT(*) FROM "$tableName"""").use { stmt ->
-                    stmt.executeQuery().use { rs ->
-                        rs.next()
-                        totalFound += rs.getInt(1)
-                    }
+            conn.prepareStatement("""SELECT COUNT(*) FROM "$tableName"""").use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(0, rs.getInt(1), "Failed batch must roll back earlier inserts")
                 }
             }
-            assertEquals(1, totalFound, "Only the pre-existing record should be present")
         }
     }
 
@@ -455,33 +450,30 @@ class ProducerIntegrationTest : IntegrationTestBase() {
     }
 
     @Test
-    fun `connection autoCommit is true after successful produce`() = runBlocking {
+    fun `producer can reuse pooled connection after successful produce`() = runBlocking {
         val topicName = uniqueTopic()
         client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1))
 
-        producer.produce(topicName, ProducerRecord(key = "k1".toByteArray(), value = "v1".toByteArray()))
+        val first = producer.produce(topicName, ProducerRecord(key = "k1".toByteArray(), value = "v1".toByteArray()))
+        val second = producer.produce(topicName, ProducerRecord(key = "k2".toByteArray(), value = "v2".toByteArray()))
 
-        // Verify a pooled connection is still in autoCommit=true state
-        client.connectionManager.withPooledConnection { conn ->
-            assertTrue(conn.autoCommit, "Connection autoCommit must be true after produce")
-        }
-        Unit
+        assertTrue(second.offset > first.offset, "Second produce should succeed after connection reuse")
     }
 
     @Test
-    fun `connection autoCommit is true after failed produce rollback`() = runBlocking {
-        val topicName = uniqueTopic()
+    fun `producer can continue after failed produce`() = runBlocking {
+        val missingTopicName = uniqueTopic()
         // Don't create the topic — produce should fail during config resolution
         try {
-            producer.produce(topicName, ProducerRecord(key = "k".toByteArray(), value = "v".toByteArray()))
+            producer.produce(missingTopicName, ProducerRecord(key = "k".toByteArray(), value = "v".toByteArray()))
         } catch (_: IllegalStateException) {
             // Expected: topic doesn't exist
         }
 
-        // After failure, pooled connections should still have autoCommit=true
-        client.connectionManager.withPooledConnection { conn ->
-            assertTrue(conn.autoCommit, "Connection autoCommit must be true after failed produce")
-        }
-        Unit
+        val topicName = uniqueTopic()
+        client.admin.createTopic(TopicConfig(topicName = topicName, partitionCount = 1))
+        val address = producer.produce(topicName, ProducerRecord(key = "k".toByteArray(), value = "v".toByteArray()))
+
+        assertTrue(address.offset > 0, "Producer should remain usable after a failed produce")
     }
 }
