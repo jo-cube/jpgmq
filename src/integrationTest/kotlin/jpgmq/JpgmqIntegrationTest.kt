@@ -34,13 +34,13 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("flyway_schema_history", "partition_offsets", "topics"), database.query(
+        assertEquals(listOf("flyway_schema_history", "partition_offsets", "storage_windows", "topics"), database.query(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
         ))
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         assertEquals(listOf(database.name), database.query(
@@ -69,7 +69,7 @@ class JpgmqIntegrationTest {
     @RepeatedTest(3)
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         val history = history()
@@ -102,7 +102,7 @@ class JpgmqIntegrationTest {
                 }
             }
         }
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -115,7 +115,7 @@ class JpgmqIntegrationTest {
             "SELECT has_database_privilege(current_user, current_database(), 'CREATE')::text",
         ))
         Jpgmq.initialize(database.dataSource())
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -130,9 +130,28 @@ class JpgmqIntegrationTest {
         Jpgmq.initialize(database.dataSource())
 
         assertEquals(before, history().filter { it.contains("V1__initialize_schema.sql") })
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
+    }
+
+    @Test
+    fun `V3 provisions storage for an existing V2 topic without resetting offsets`() {
+        val source = database.dataSource()
+        Flyway.configure().dataSource(source).defaultSchema("jpgmq").schemas("jpgmq")
+            .locations("classpath:jpgmq/db/migration").target("2").load().migrate()
+        val topic = source.connection.use { connection ->
+            connection.autoCommit = false
+            Jpgmq.createTopic(connection, TopicConfig("legacy", 2, compacted = true)).also {
+                Jpgmq.reserveOffsets(connection, mapOf(TopicPartition(it.id, 0) to 2))
+                connection.commit()
+            }
+        }
+        val oldHistory = history()
+        Jpgmq.initialize(source)
+        assertEquals(oldHistory, history().take(oldHistory.size))
+        assertEquals(2L, Publisher(source, topic).publish(PublishRecord(null, byteArrayOf(), partition = 0)).offset)
+        assertEquals(listOf("2"), database.query("SELECT record_offset FROM jpgmq.topic_${topic.id}"))
     }
 
     @Test
@@ -209,7 +228,7 @@ class JpgmqIntegrationTest {
         database.executeAsAdmin("DROP EVENT TRIGGER reject_comment")
         database.executeAsAdmin("DROP FUNCTION public.reject_comment()")
         Jpgmq.initialize(source)
-        assertEquals(listOf("1", "2"), database.query(
+        assertEquals(listOf("1", "2", "3"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }

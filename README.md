@@ -1,179 +1,184 @@
 # jpgmq
 
-An embedded Kotlin/JVM library for PostgreSQL 18+, requiring Java 25 or newer.
+An embedded Kotlin/JVM messaging library for PostgreSQL 18+, requiring JDK 25.
 Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordination.
 
-Milestones 1–2 provide database initialization, immutable topic definitions, and
-transactional offset reservation. Records, producers, consumers, retention
-maintenance, and compaction are not implemented yet.
+Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
+record storage, and synchronous single/batch publishing. Consumers, consumer groups,
+window rotation, retention maintenance, compaction, and asynchronous buffering are
+not implemented.
 
-## Initialize
-
-```kotlin
-import jpgmq.Jpgmq
-
-Jpgmq.initialize(dataSource)
-```
-
-Call this blocking operation at application startup, outside application transactions.
-The source must return connections to the same database and user. Allow Flyway
-to borrow two connections per concurrent initialization; a pool with only one
-connection cannot run its PostgreSQL migrations. jpgmq closes its borrowed
-connections and never closes the source. Use a user with `CONNECT` and
-`CREATE` on the database, or ownership of a pre-created empty `jpgmq` schema.
-No superuser privileges are required for initialization.
-
-Initialization rejects servers older than PostgreSQL 18 before making schema changes.
-It creates the dedicated `jpgmq` schema and `jpgmq.flyway_schema_history`. The first
-SQL migration records the schema's purpose with a schema comment. V2 adds
-`jpgmq.topics` and `jpgmq.partition_offsets`; there is no physical record storage.
-Migrations are packaged under `jpgmq/db/migration` to keep them separate from an
-application's migrations.
-
-Repeated calls validate history and apply pending migrations. Independent application
-instances can initialize concurrently: Flyway coordinates migration execution using
-PostgreSQL advisory locks and retries races during initial schema creation. This is
-not one atomic transaction around the whole startup operation: the schema and history
-table can remain after a failed migration, while the failed transactional SQL migration
-is rolled back. Correct the cause and retry. Database errors and Flyway validation or
-migration errors propagate; unsupported database/version checks throw
-`IllegalStateException`. Initialization never baselines or repairs existing history.
-Reserve `jpgmq` for this library; a nonempty schema without history is refused.
-
-## Topics and offsets
+## Initialize and publish
 
 ```kotlin
-import jpgmq.Jpgmq
-import jpgmq.TopicConfig
-import jpgmq.TopicPartition
+import jpgmq.*
 import java.time.Duration
 
-dataSource.connection.use { connection ->
+Jpgmq.initialize(dataSource)
+val topic = dataSource.connection.use { connection ->
     connection.autoCommit = false
     try {
-        val topic = Jpgmq.createTopic(
-            connection,
-            TopicConfig("events", partitionCount = 4, retention = Duration.ofDays(7)),
-        )
-        val ranges = Jpgmq.reserveOffsets(
-            connection,
-            mapOf(TopicPartition(topic.id, 0) to 100, TopicPartition(topic.id, 1) to 20),
-        )
-        // Each value in ranges is an inclusive LongRange, provisional until commit.
-        connection.commit()
+        Jpgmq.createTopic(connection, TopicConfig(
+            "events", partitionCount = 4, retention = Duration.ofDays(7),
+        )).also { connection.commit() }
     } catch (failure: Throwable) {
         connection.rollback()
         throw failure
     }
 }
+val publisher = Publisher(dataSource, topic)
+val result = publisher.publish(PublishRecord(
+    value = "created".toByteArray(),
+    key = "account-42".toByteArray(),
+    headers = listOf(Header("kind", "event".toByteArray())),
+))
+val results = publisher.publish(listOf(
+    PublishRecord("updated".toByteArray(), key = "account-42".toByteArray()),
+    PublishRecord(null, key = "account-42".toByteArray()), // tombstone
+))
 ```
 
+`Publisher` is synchronous and can be shared between threads with a thread-safe
+`DataSource`. Each call borrows one connection, owns one transaction, and closes
+that connection. The source must provide clean, independent connections. It never
+closes the caller's source. Input lists and byte arrays must not be mutated during
+the call; they are not retained after it returns. Buffers can be reused afterwards.
+`Header` and `PublishRecord` compare binary contents, including header order. Their
+buffers/lists are borrowed and mutable, and data-class `copy()` is shallow; these
+objects are not deeply immutable. Keep contents stable when using them as hash keys.
+Results preserve input order and identify the topic ID, logical partition, and
+offset. Empty batches borrow no connection.
+
 Names are case-sensitive: 1–249 ASCII letters, digits, `.`, `_`, or `-`, excluding
-`.` and `..`. Partition counts are fixed and positive. `compacted` defaults to
-`false`; retention is a positive whole-millisecond `java.time.Duration` fitting
-in a `Long`, or `null` (the default) for unlimited. These are metadata settings;
-no retention or compaction work runs. A matching creation returns the same topic
-identity and configuration; a conflicting definition throws `IllegalArgumentException`.
-Concurrent creators wait for the winning transaction to commit or roll back.
-Topic identities are database-assigned and may have gaps; offset counters use no sequences.
+`.` and `..`. Partition counts are fixed and positive. Matching topic creation
+returns the same identity/configuration, including under concurrency; conflicts
+throw `IllegalArgumentException`. `compacted` defaults to `false`. Retention is a
+positive whole-millisecond `java.time.Duration` fitting a `Long`, or `null` for
+unlimited. Compaction and retention are currently metadata only. Compacted topics
+require non-null keys; empty keys and keyed tombstones remain valid.
 
-Both operations require `autoCommit=false`. They do not commit, roll back, close,
-retain, or change the transaction mode of the supplied connection. Roll back on
-SQL failure; retry the entire transaction for serialization/deadlock errors.
-PostgreSQL's default `READ COMMITTED` works directly; stronger isolation may require
-retries. Reserve all partitions in one call, or maintain global `(topicId, partition)`
-order across multiple calls in one transaction to avoid introducing lock-order cycles.
+Keys use **MurmurHash3_x86_32, seed 0**, with little-endian blocks. The partition is
+`Integer.remainderUnsigned(hash, partitionCount)`; no sign-bit masking or absolute
+value is used. Fixed vectors from the original SMHasher implementation test both
+tails and high bytes. Null keys use a per-publisher round robin with a random
+initial partition. An explicit `PublishRecord.partition` overrides either choice.
 
-Reservations start at zero. Each count is a positive `Int`; an empty map is a no-op.
-One ordered `FOR NO KEY UPDATE` query locks and validates all requested rows before
-one JDBC batch updates the counters. Unknown partitions, invalid counts, and `Long`
-overflow fail before counter changes. Locks remain until the caller ends the
-transaction, so later reservations on the same partition cannot commit before an
-earlier successful reservation. Rollback (including savepoint rollback) makes its
-uncommitted offsets reusable. Different partitions can progress independently.
-The largest allocatable offset is `Long.MAX_VALUE - 1`, leaving a representable
-next-offset counter. Requests use two query parameters per partition and remain
-subject to JDBC parameter limits.
+## Transactions and visibility
 
-The partition primary key supports lookups; the counter has no index. A composite
-foreign key carries the fixed partition count into each partition row to enforce
-its upper bound without triggers. This requires one additional static unique key
-on `(topic_id, partition_count)` in topic metadata.
+Publishing validates and encodes inputs before borrowing a connection. It locks
+the active-window pointer with `FOR SHARE`, then all touched counter rows with
+`FOR NO KEY UPDATE` in `(topic_id, partition_id)` order. It reserves ranges and
+inserts records in the **same transaction**, committing the entire batch together.
+Inserts group rows by logical partition and use multi-row statements of at most
+1,024 records, including across logical partitions. Larger batches remain atomic.
 
-Committed reservations currently advance counters without storing records. They
-alone provide no end-to-end message visibility guarantee; transactional record
-insertion must complete that guarantee in a later milestone. Reserve offsets and
-insert their eventual records in the same transaction when that feature exists.
+Counter locks remain held through commit. A later producer on the same partition
+cannot reserve or commit a higher offset while an earlier reservation is pending.
+Readers see committed records only. Rollback removes inserted rows and counter
+changes; independent logical partitions can progress concurrently. Database append
+timestamps use `statement_timestamp()`, not client time or commit time.
+
+There are no automatic retries. Input errors throw `IllegalArgumentException`
+(or `ArithmeticException` for exhausted offsets). SQL failures throw
+`PublicationException`, preserving the cause and reporting `outcome`:
+
+- `NOT_COMMITTED`: commit was not attempted or PostgreSQL definitively rejected it.
+- `UNKNOWN`: commit may have succeeded; SQLSTATE is `08007`. Blind retry can duplicate records.
+- `COMMITTED`: commit succeeded but connection cleanup failed; `records` contains the committed results.
+
+PostgreSQL's default `READ COMMITTED` works directly. Stronger isolation can produce
+serialization failures; the application decides whether to retry a known rollback.
+There is no producer idempotency or duplicate-suppression protocol yet.
+
+Offset reservation and its partition-address type are internal implementation
+machinery; application appends go through `Publisher`. Committed allocations and
+records therefore belong to the same transaction. Offsets start at zero; the last
+allocatable offset is `Long.MAX_VALUE - 1`. Failed or rolled-back publications do
+not introduce gaps.
+
+Existing gaps from committed bare reservations made through the old Milestone 2 API
+are preserved during upgrade; records are not fabricated to fill them. Future
+retention/compaction will deliberately remove records without reusing their offsets.
+Direct SQL or reflective access can bypass the library protocol and is unsupported;
+internal visibility is an API boundary, not a database security boundary.
+
+## Physical storage and initialization
+
+Every topic has a logged parent table `jpgmq.topic_<id>`, partitioned by **storage
+window ID**, and initially one child `jpgmq.topic_<id>_w0` for window `[0, 1)`.
+Logical partition IDs are row values; they are not PostgreSQL physical partitions.
+An insert trigger provisions the log and initial window in the topic transaction.
+V3 also provisions existing V2 topics without resetting their counters.
+
+`jpgmq.storage_windows` registers windows; `topics.active_window` references a valid
+window through a deferred foreign key. Writers hold a shared lock on that pointer
+until commit, so a future window change must wait for in-flight appends. No rotation
+or background worker runs in this milestone.
+
+The primary key `(partition_id, record_offset, window_id)` supports ordered offset
+reads without a second log index. PostgreSQL requires partitioned unique keys to
+include the physical partition key: cross-window offset uniqueness therefore relies
+on the transactional allocation protocol. Write through the library and reserve the
+managed schema for it. No speculative key/compaction indexes are created.
+
+Keys/values are `bytea`; null values are tombstones. Headers are an ordered, versioned
+`bytea` frame: one version byte (`1`), a big-endian int32 count, then for each header
+an int32 UTF-8 name length/name followed by an int32 value length/value. Names may
+repeat and include NUL; values are non-null arbitrary bytes, including empty arrays.
+Lengths count bytes. The schema checks the frame version/minimum length; the library
+constructs the frame before starting a transaction.
+
+Run blocking `Jpgmq.initialize(dataSource)` at startup, outside application
+transactions. It checks PostgreSQL 18+ before schema changes. Flyway coordinates
+concurrent startup, validates history, and never automatically baselines or repairs.
+Schema/history bootstrap can remain after migration failure; transactional SQL
+migration effects roll back. Fix the cause and retry. Migrations live under
+`jpgmq/db/migration`, separately from application migrations.
+
+Initialization needs capacity for two borrowed connections and `CREATE` on the
+database, or an owned pre-created empty `jpgmq` schema. Topic creation also needs
+permission to create tables in `jpgmq`. The test/application schema owner needs no
+superuser privileges. Applications supply their connection pools and logging setup.
 
 ## Build and validate
 
-Development requires an installed JDK 25 and Docker with Compose. No system Gradle
-installation is needed; the wrapper pins Gradle 9.7.1 and verifies its distribution
-checksum.
+Install JDK 25 and Docker with Compose. The checksum-verified wrapper pins Gradle
+9.7.1; Kotlin 2.4.21 targets JVM 25 for library and test code. Runtime dependencies
+are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, and Kotlin's standard
+library. Tests use JUnit Jupiter 6.1.3. JDBC directly serves the publishing hot path;
+there is no JDBI, coroutine runtime, pool, or logging binding dependency.
 
 ```sh
-./gradlew assemble                 # compile and package, no database required
-./gradlew test                     # metadata validation unit tests
+./gradlew assemble                 # no database required
+./gradlew test                     # metadata, hash, binary format tests
 docker compose up -d --wait --wait-timeout 90
-./gradlew clean build              # includes all PostgreSQL integration tests
-docker compose down --volumes
+./gradlew clean build --warning-mode fail
+# or: ./gradlew integrationTest
+docker compose down --volumes     # also run after validation failure
 ```
 
-Run `down --volumes` even if validation fails. The Compose project `jpgmq-test` is
-reserved for these disposable tests. Data lives in tmpfs and is discarded when
-containers stop. Images are pinned to PostgreSQL 18.6 and 17.11 on Alpine 3.24;
-17 exists only to test the minimum-version rejection. Ports are bound to loopback.
-Test credentials are local and disposable: `postgres` / `jpgmq-test`.
+The reserved Compose project `jpgmq-test` uses PostgreSQL 18.6 and 17.11 on Alpine
+3.24; 17 tests minimum-version rejection. Test data is disposable tmpfs. Connections
+use loopback ports 55432/55433 and `postgres` / `jpgmq-test`. Export
+`JPGMQ_TEST_PORT` / `JPGMQ_TEST_OLD_PORT` before both Compose and Gradle to change ports.
+Tests create/drop isolated databases and nonsuperuser owners, fail rather than skip
+when PostgreSQL is unavailable, and always rerun when requested. Deterministic
+barriers, PostgreSQL lock observation, and injected failures test concurrency and
+visibility without timing sleeps. Reports: `build/reports/tests/integrationTest/`.
+`.editorconfig` defines formatting; compiler warnings fail the build. Check whitespace
+with `git diff --check`. Never change an applied migration's contents.
 
-Tests create a uniquely named database and a nonsuperuser owner per test and drop
-both in cleanup. The test harness needs the Compose superuser to create these
-fixtures and inject a migration failure; the library itself uses the restricted
-owner. The suite verifies fresh, repeated, and concurrent initialization, existing
-schemas, actual PostgreSQL 17 rejection, authentication failure, checksum validation,
-transactional migration rollback, upgrade, and connection/source ownership. Topic and
-offset tests cover matching/conflicting creation, independent partitions, batches,
-rollback/savepoints, controlled commit and lock ordering, constraints, counter
-exhaustion, and transaction failure/retry.
-Concurrency uses barriers and bounded waits, with no timing sleeps. A forced
-schema-creation race waits until PostgreSQL reports all eight initializers blocked
-on the uncommitted schema, then releases them together. Integration
-tests always execute when requested; Gradle does not cache external database state.
+## Publishing baseline
 
-```sh
-./gradlew integrationTest          # only database tests; Compose must be healthy
-```
+See [benchmark instructions and results](benchmarks/README.md). The separate Gradle
+`publishBenchmark` task uses real PostgreSQL, synchronous commits, fixed producer
+connections, several batch sizes, and contended/independent partition workloads.
+The benchmark Compose override uses a disk-backed volume rather than tmpfs.
 
-If ports are occupied, export `JPGMQ_TEST_PORT` and/or `JPGMQ_TEST_OLD_PORT` before
-both Compose and Gradle (defaults: 55432 and 55433). Tests fail if either database
-is unavailable; they are never silently skipped. Reports are in
-`build/reports/tests/integrationTest/index.html`. `.editorconfig` defines formatting;
-there is no additional formatter or static-analysis plugin. The Kotlin compiler
-treats warnings as errors. Use `git diff --check` for whitespace validation.
-
-## Development notes
-
-The build uses Kotlin 2.4.21, Flyway 13.12.1 (core and PostgreSQL module), pgJDBC
-42.7.14, and JUnit Jupiter 6.1.3. Runtime dependencies contain only what is needed
-for initialization and JDBC metadata operations; there is no connection pool,
-coroutine runtime, or logging binding. The application supplies its pool and logging configuration if desired.
-
-Gradle 9.7.1 uses the 9.7 release family listed in Kotlin 2.4.21's compatibility
-table. The JDK 25 toolchain is used for compilation and test execution. Kotlin and
-Java target JVM 25 bytecode, so applications require Java 25 or newer. No toolchain
-download plugin is required; install JDK 25 locally if it is not already available.
-
-Relevant upstream contracts:
-
-- [Kotlin/Gradle compatibility](https://kotlinlang.org/docs/gradle-configure-project.html)
-- [Gradle/JDK compatibility](https://docs.gradle.org/current/userguide/compatibility.html)
-- [PostgreSQL machine-readable server versions](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-VERSION)
-- [Flyway concurrent migration](https://documentation.red-gate.com/flyway/reference/usage/frequently-asked-questions)
-- [Flyway PostgreSQL locking](https://github.com/flyway/flyway/blob/flyway-13.12.1/flyway-database/flyway-database-postgresql/src/main/java/org/flywaydb/database/postgresql/PostgreSQLAdvisoryLockTemplate.java)
-- [Flyway schema creation and retries](https://github.com/flyway/flyway/blob/flyway-13.12.1/flyway-core/src/main/java/org/flywaydb/core/internal/command/DbSchemas.java)
-- [PostgreSQL row locks and deadlock avoidance](https://www.postgresql.org/docs/18/explicit-locking.html)
-- [PostgreSQL transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html)
-- [Official PostgreSQL container layout](https://hub.docker.com/_/postgres)
-
-Milestone 3 should add physical record storage and atomic batched insertion using
-these reservations, with correctness tests for commit, rollback, and visibility
-before introducing consumers.
+Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
+[row locks](https://www.postgresql.org/docs/18/explicit-locking.html),
+[transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html),
+[database timestamps](https://www.postgresql.org/docs/18/functions-datetime.html),
+[original MurmurHash3](https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp),
+[Kotlin toolchains](https://kotlinlang.org/docs/gradle-configure-project.html),
+[Flyway startup coordination](https://documentation.red-gate.com/flyway/reference/usage/frequently-asked-questions).

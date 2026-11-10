@@ -89,8 +89,9 @@ public object Jpgmq {
         return existing
     }
 
-    /** Reserves positive counts and returns inclusive ranges. The caller owns commit, rollback, and connection closure. */
-    public fun reserveOffsets(
+    // Reserved ranges must be inserted as records in this same transaction before commit.
+    @JvmSynthetic
+    internal fun reserveOffsets(
         connection: Connection,
         counts: Map<TopicPartition, Int>,
     ): Map<TopicPartition, LongRange> {

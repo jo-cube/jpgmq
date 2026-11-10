@@ -56,6 +56,29 @@ testing {
     }
 }
 
+kotlin.target.compilations.named("integrationTest") {
+    associateWith(kotlin.target.compilations.getByName("main"))
+}
+
 tasks.check {
     dependsOn(testing.suites.named("integrationTest"))
+}
+
+val benchmark = sourceSets.create("benchmark") {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+configurations[benchmark.implementationConfigurationName].extendsFrom(configurations.implementation.get())
+configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
+dependencies {
+    add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
+}
+
+tasks.register<JavaExec>("publishBenchmark") {
+    group = "verification"
+    description = "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.PublishingBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
 }

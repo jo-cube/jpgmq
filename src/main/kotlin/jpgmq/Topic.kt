@@ -28,7 +28,7 @@ public data class Topic internal constructor(
     public val config: TopicConfig,
 )
 
-public data class TopicPartition(public val topicId: Long, public val partition: Int) {
+internal data class TopicPartition(val topicId: Long, val partition: Int) {
     init {
         require(topicId > 0) { "Topic identity must be positive." }
         require(partition >= 0) { "Partition must be nonnegative." }
