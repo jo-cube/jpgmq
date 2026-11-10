@@ -57,7 +57,7 @@ class ConsumerGroupsIntegrationTest {
             { connection: Connection -> ConsumerGroups.create(connection, otherTopic, GroupConfig("workers")) },
         ).forEach { conflicting -> assertThrows(IllegalArgumentException::class.java) { transaction(block = conflicting) } }
         assertEquals(group, transaction { ConsumerGroups.create(it, topic, GroupConfig("workers")) })
-        assertFalse(database.query("SELECT tablename FROM pg_tables WHERE schemaname='jpgmq'").any { it.contains("committed") })
+        assertEquals(listOf("0"), database.query("SELECT count(*) FROM jpgmq.group_assignments WHERE next_offset IS NOT NULL"))
     }
 
     @Test

@@ -5,7 +5,7 @@ Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordin
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
-and consumer-group coordination. Public consumers, durable group offsets, window
+consumer-group coordination, and durable group progress. Public consumers, window
 rotation, retention maintenance, compaction, and asynchronous buffering are not implemented.
 
 ## Initialize and publish
@@ -153,8 +153,8 @@ must be bounded by the supplied pool/driver. Closing never closes the DataSource
 follow topic naming rules and are globally unique: a name identifies one fixed
 topic, initial-offset policy (`LATEST` by default, or `EARLIEST`), and lease duration
 (default 30 seconds; 1 ms–1 day in whole milliseconds). Repeated matching creation
-returns the same identity; conflicting topic/configuration is rejected. The policy
-is persisted only; committed offsets and their initialization are not implemented.
+returns the same identity; conflicting topic/configuration is rejected. Progress
+initialization uses this stored policy independently for each group-partition.
 
 Every join registers a fresh database-generated UUID member and rebalances in the
 same transaction. Heartbeats renew the database-time lease and return its deadline,
@@ -175,9 +175,9 @@ updated, in one bulk statement. Each owner change (including becoming unowned)
 increments that partition's generation; unchanged owners keep their generation.
 No active members means no owned partitions. Generation overflow aborts the transfer.
 
-`assignments` is a snapshot for inspection, never an authority check. Future progress
-transactions must call `lockOwnership(connection, member, partitionGenerations)`
-and act only on `true`, using that **same transaction**. It takes a shared group
+`assignments` is a snapshot for inspection, never an authority check. Progress writes
+call `lockOwnership(connection, member, partitionGenerations)` and act only on `true`,
+using that **same transaction**. It takes a shared group
 lock, then validates every requested member/partition/generation and a live lease.
 Reassignment waits until the transaction ends; already validated work may commit
 after lease expiry, before replacement becomes authoritative. Concurrent validations
@@ -204,6 +204,56 @@ or rollback. Group operations support ordinary local JDBC transactions, not prep
 (two-phase) transactions, which PostgreSQL exempts from this timeout. Bound
 acquisition/wait times appropriately and start fresh transactions.
 Coordination cost measurements are in [coordination-baseline.md](benchmarks/coordination-baseline.md).
+
+## Internal durable progress
+
+`GroupProgress.initialize(connection, member, partitionGenerations)` returns the
+exclusive next offsets to resume from, initializing missing positions exactly once.
+`read(connection, group, partitions)` inspects initialized positions; absent entries
+mean uninitialized, and inspection grants no authority. Progress lives in the durable
+assignment row's nullable `next_offset`, using existing identities/constraints and
+indexes. Assignment changes preserve it; no extra timestamps or generation copies
+are written. Repeated initialization returns existing progress without updating it.
+
+`EARLIEST` is zero for current append-only logs, including sparse histories.
+`LATEST` samples the transactional partition counter's **committed** end at the
+initialization UPDATE statement's snapshot, after acquiring progress locks. This is
+first successful initialization, not group creation, assignment time, or transaction
+commit time. All newly initialized partitions in a request share that snapshot.
+An initialization rolled back is not successful and may be sampled again. Pending
+publications are excluded without blocking producers; publications committed after
+that snapshot remain readable from the saved cursor. No record count, physical
+window boundary, or separate record scan determines the position. Future replay
+watermarks and compacted-topic bootstrap must be defined before those features run;
+this milestone does not infer a replay floor from the minimum surviving record.
+
+`commit(connection, member, offsets)` accepts `Map<Int, OffsetCommit>`, carrying a
+generation and exclusive next offset per partition. It validates ownership through
+the existing shared group lock, then locks requested
+assignment/progress rows in partition order. A fresh statement after those lock waits
+samples committed ends. Every partition must be initialized and every requested
+cursor must be between its durable position and that committed end, inclusive.
+Positions may lie in gaps. All validation precedes one bulk update, so an invalid
+batch changes no progress. Only changed positions are updated; independent partitions
+and groups can progress concurrently. Successful validation pins authority through
+the transaction, including lease expiry, as described above.
+
+The return value is the number of advanced partitions; zero means an authorized,
+unchanged request. Both initialization and commit results are **staged**, becoming
+durable only when the caller commits the same short `READ COMMITTED` transaction.
+`StaleOwnershipException` rejects revoked/expired membership or wrong generations;
+invalid cursor requests throw `IllegalArgumentException`, and uninitialized progress
+throws `IllegalStateException`. SQL failures propagate as `SQLException`. Roll back
+after failures; rollback/savepoint rollback also undoes staged initialization/progress.
+These methods do not call commit, rollback, or close on the caller's connection
+and do not retain it.
+A transport failure during the caller's JDBC commit may leave its outcome unknown;
+there is no automatic retry or claim that such a failure proves rollback. Durable
+positions can be inspected afterwards. These checks do not prove application work
+was performed, provide exactly-once processing, or protect external side effects.
+
+See [progress cost measurements](benchmarks/progress-baseline.md) for batch SQL
+counts and a PostgreSQL execution plan.
 
 ## Physical storage and initialization
 
