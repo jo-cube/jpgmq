@@ -4,9 +4,9 @@ An embedded Kotlin/JVM messaging library for PostgreSQL 18+, requiring JDK 25.
 Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordination.
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
-record storage, synchronous single/batch publishing, and internal bounded reads/polling.
-Public consumers, consumer groups, window rotation, retention maintenance,
-compaction, and asynchronous buffering are not implemented.
+record storage, synchronous single/batch publishing, internal bounded reads/polling,
+and consumer-group coordination. Public consumers, durable group offsets, window
+rotation, retention maintenance, compaction, and asynchronous buffering are not implemented.
 
 ## Initialize and publish
 
@@ -146,6 +146,65 @@ polling. Reads have a five-second query timeout as a backstop (including the sma
 race between registering a statement and starting execution); connection acquisition
 must be bounded by the supplied pool/driver. Closing never closes the DataSource.
 
+## Internal consumer-group coordination
+
+`ConsumerGroups` provides `create`, `join`, `heartbeat`, `reconcile`, `leave`,
+`assignments`, and `lockOwnership`, using caller-owned JDBC connections. Group names
+follow topic naming rules and are globally unique: a name identifies one fixed
+topic, initial-offset policy (`LATEST` by default, or `EARLIEST`), and lease duration
+(default 30 seconds; 1 ms–1 day in whole milliseconds). Repeated matching creation
+returns the same identity; conflicting topic/configuration is rejected. The policy
+is persisted only; committed offsets and their initialization are not implemented.
+
+Every join registers a fresh database-generated UUID member and rebalances in the
+same transaction. Heartbeats renew the database-time lease and return its deadline,
+or `null` for expired/departed/unknown members. Expiry is exclusive: `lease_until >
+clock_timestamp()` is required. A heartbeat locks the member **before** checking
+time, so waiting cannot revive an expired lease. Closing a connection does not
+leave the group. `leave` removes membership and promptly rebalances; `reconcile`
+removes expired members and restores balance. Recovery is caller-driven: join and
+leave reconcile automatically; future consumers must also reconcile periodically.
+There is no heartbeat thread, scheduler, or permanent coordinator connection.
+
+Rebalances lock one group row with `FOR NO KEY UPDATE`, then its members in UUID
+order, before sampling server time. The deterministic assignment keeps as many
+existing owners as possible, gives each active member `floor(P/M)` or `ceil(P/M)`
+partitions, and retains lower partition IDs on overloaded members. Remainder slots
+favor existing owners; remaining ties use UUID order. Only necessary transfers are
+updated, in one bulk statement. Each owner change (including becoming unowned)
+increments that partition's generation; unchanged owners keep their generation.
+No active members means no owned partitions. Generation overflow aborts the transfer.
+
+`assignments` is a snapshot for inspection, never an authority check. Future progress
+transactions must call `lockOwnership(connection, member, partitionGenerations)`
+and act only on `true`, using that **same transaction**. It takes a shared group
+lock, then validates every requested member/partition/generation and a live lease.
+Reassignment waits until the transaction ends; already validated work may commit
+after lease expiry, before replacement becomes authoritative. Concurrent validations
+can share the lock, and unrelated groups remain independent. Fencing cannot stop
+application code already running; it protects database authority and future commits.
+
+Creation, membership changes, and ownership validation enforce `READ COMMITTED`;
+heartbeat and inspection are single statements and also permit stronger isolation
+(which can fail with serialization errors). Use one group per short transaction;
+keep heartbeat, membership-change, and validated-progress transactions separate.
+Commit or roll back promptly, and never hold these locks during application processing.
+The library closes only its statements/results/arrays, never the caller's connection
+or DataSource, and performs no automatic retries.
+
+To prevent a paused session pinning locks indefinitely, operations taking authority
+or member locks enable a transaction-local PostgreSQL `transaction_timeout` equal
+to the group lease when it is disabled. That timer starts when enabled; it does not
+retroactively cap the age of an already open transaction. Repeated operations do
+not renew that timer.
+An existing nonzero caller timeout is honored unchanged, including a longer one;
+it can therefore delay handoff beyond lease expiry. Timeout terminates the session
+and rolls back its transaction, releasing locks. Local settings disappear at commit
+or rollback. Group operations support ordinary local JDBC transactions, not prepared
+(two-phase) transactions, which PostgreSQL exempts from this timeout. Bound
+acquisition/wait times appropriately and start fresh transactions.
+Coordination cost measurements are in [coordination-baseline.md](benchmarks/coordination-baseline.md).
+
 ## Physical storage and initialization
 
 Every topic has a logged parent table `jpgmq.topic_<id>`, partitioned by **storage
@@ -227,6 +286,7 @@ Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.or
 [ordered index scans](https://www.postgresql.org/docs/18/indexes-ordering.html),
 [JDBC result buffering](https://jdbc.postgresql.org/documentation/query/),
 [database timestamps](https://www.postgresql.org/docs/18/functions-datetime.html),
+[transaction timeouts](https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT),
 [original MurmurHash3](https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp),
 [Kotlin toolchains](https://kotlinlang.org/docs/gradle-configure-project.html),
 [Flyway startup coordination](https://documentation.red-gate.com/flyway/reference/usage/frequently-asked-questions).

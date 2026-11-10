@@ -34,13 +34,13 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("flyway_schema_history", "partition_offsets", "storage_windows", "topics"), database.query(
+        assertEquals(listOf("consumer_groups", "flyway_schema_history", "group_assignments", "group_members", "partition_offsets", "storage_windows", "topics"), database.query(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
         ))
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         assertEquals(listOf(database.name), database.query(
@@ -69,7 +69,7 @@ class JpgmqIntegrationTest {
     @RepeatedTest(3)
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         val history = history()
@@ -102,7 +102,7 @@ class JpgmqIntegrationTest {
                 }
             }
         }
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -115,7 +115,7 @@ class JpgmqIntegrationTest {
             "SELECT has_database_privilege(current_user, current_database(), 'CREATE')::text",
         ))
         Jpgmq.initialize(database.dataSource())
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -130,7 +130,7 @@ class JpgmqIntegrationTest {
         Jpgmq.initialize(database.dataSource())
 
         assertEquals(before, history().filter { it.contains("V1__initialize_schema.sql") })
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -228,7 +228,7 @@ class JpgmqIntegrationTest {
         database.executeAsAdmin("DROP EVENT TRIGGER reject_comment")
         database.executeAsAdmin("DROP FUNCTION public.reject_comment()")
         Jpgmq.initialize(source)
-        assertEquals(listOf("1", "2", "3"), database.query(
+        assertEquals(listOf("1", "2", "3", "4"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
