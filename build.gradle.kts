@@ -1,0 +1,58 @@
+plugins {
+    kotlin("jvm") version "2.4.21"
+    `java-library`
+    `jvm-test-suite`
+}
+
+group = "jpgmq"
+version = "0.1.0-SNAPSHOT"
+
+repositories {
+    mavenCentral()
+}
+
+kotlin {
+    jvmToolchain(21)
+    explicitApi()
+    compilerOptions {
+        allWarningsAsErrors = true
+    }
+}
+
+val flywayVersion = "13.12.1"
+
+dependencies {
+    implementation("org.flywaydb:flyway-core:$flywayVersion")
+    runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
+    runtimeOnly("org.postgresql:postgresql:42.7.14")
+}
+
+testing {
+    suites {
+        named<JvmTestSuite>("test") {
+            useJUnitJupiter("6.1.3")
+        }
+        register<JvmTestSuite>("integrationTest") {
+            useJUnitJupiter("6.1.3")
+            dependencies {
+                implementation(project())
+                implementation("org.postgresql:postgresql:42.7.14")
+                implementation("org.flywaydb:flyway-core:$flywayVersion")
+            }
+            targets.all {
+                testTask.configure {
+                    shouldRunAfter(tasks.test)
+                    // Database state is external to Gradle's inputs.
+                    outputs.upToDateWhen { false }
+                    testLogging {
+                        events("passed", "skipped", "failed")
+                    }
+                }
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(testing.suites.named("integrationTest"))
+}

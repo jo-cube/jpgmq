@@ -30,3 +30,10 @@ replay_pid*
 .codex/
 .claude/
 .codegraph/
+
+# Gradle build outputs
+.gradle/
+build/
+
+# Keep the Gradle wrapper bootstrap JAR
+!gradle/wrapper/gradle-wrapper.jar
