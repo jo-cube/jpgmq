@@ -4,9 +4,9 @@ An embedded Kotlin/JVM messaging library for PostgreSQL 18+, requiring JDK 25.
 Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordination.
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
-record storage, and synchronous single/batch publishing. Consumers, consumer groups,
-window rotation, retention maintenance, compaction, and asynchronous buffering are
-not implemented.
+record storage, synchronous single/batch publishing, and internal bounded reads/polling.
+Public consumers, consumer groups, window rotation, retention maintenance,
+compaction, and asynchronous buffering are not implemented.
 
 ## Initialize and publish
 
@@ -102,6 +102,50 @@ retention/compaction will deliberately remove records without reusing their offs
 Direct SQL or reflective access can bypass the library protocol and is unsupported;
 internal visibility is an API boundary, not a database security boundary.
 
+## Internal reading foundation
+
+`PartitionReader` and `PartitionPoller` are internal until consumer ownership and
+commit contracts exist. Reads select one logical partition from an **inclusive**
+start offset, in increasing offset order. The exclusive next cursor is the last
+returned offset plus one; an empty result preserves the input cursor. Gaps are
+crossed by reading the next stored offset, never by adding the record count or
+consulting a separately queried high-water counter. `Long.MAX_VALUE` is a valid
+end cursor, but not an allocatable record offset.
+
+Limits default to 256 records and 1 MiB. Counts must be 1–10,000 and byte budgets
+1–64 MiB. Bytes count raw key + nullable value + encoded header frame, excluding
+fixed metadata, JDBC/wire framing, and JVM object overhead. A read always returns
+the first available record even if it alone exceeds the byte budget, then stops.
+It never skips an oversized record to return a later smaller one. Returned buffers
+are owned by that result and can be mutated without affecting stored data or later
+reads; they are not deeply immutable.
+
+One SQL statement sizes a count-bounded candidate prefix, then fetches only the
+payloads in the byte-bounded prefix. Both phases share the statement snapshot.
+The existing primary-key indexes provide ordered scans across physical windows;
+no extra indexes or schema changes are needed. Under PostgreSQL statement snapshots
+and the publisher's commit-order locks, advancing past returned records cannot
+skip a pending lower publication. The source must supply clean auto-commit
+connections; no reader transaction spans calls or waits.
+
+A poller owns an in-memory cursor per selected partition and applies global record
+and byte limits. It rotates its first partition each call to prevent starvation;
+order across partitions is unspecified, and each partition read has its own
+statement snapshot. A poll is not an atomic cross-partition snapshot. An oversized
+record is returned alone when the poll is otherwise empty, or deferred in SQL
+without fetching its payload or advancing its cursor. Cursor
+updates become effective only after the complete poll succeeds. Failed polls can
+therefore be retried from the same positions.
+
+Empty polls optionally retry at intervals up to 100 ms, with a bounded idle-wait
+budget. Query/connection time is additional to that budget. There is no retained
+connection during waits, long-lived transaction, background task, or notification
+infrastructure. Polling is single-threaded; another thread may close the poller to
+wake a wait and cancel an active JDBC statement. Thread interruption also stops
+polling. Reads have a five-second query timeout as a backstop (including the small
+race between registering a statement and starting execution); connection acquisition
+must be bounded by the supplied pool/driver. Closing never closes the DataSource.
+
 ## Physical storage and initialization
 
 Every topic has a logged parent table `jpgmq.topic_<id>`, partitioned by **storage
@@ -168,16 +212,20 @@ visibility without timing sleeps. Reports: `build/reports/tests/integrationTest/
 `.editorconfig` defines formatting; compiler warnings fail the build. Check whitespace
 with `git diff --check`. Never change an applied migration's contents.
 
-## Publishing baseline
+## PostgreSQL baselines
 
 See [benchmark instructions and results](benchmarks/README.md). The separate Gradle
 `publishBenchmark` task uses real PostgreSQL, synchronous commits, fixed producer
 connections, several batch sizes, and contended/independent partition workloads.
-The benchmark Compose override uses a disk-backed volume rather than tmpfs.
+The `readBenchmark` task measures internal sequential polling, including a concurrent
+publisher case. The benchmark Compose override uses a disk-backed volume rather
+than tmpfs.
 
 Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),
 [transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html),
+[ordered index scans](https://www.postgresql.org/docs/18/indexes-ordering.html),
+[JDBC result buffering](https://jdbc.postgresql.org/documentation/query/),
 [database timestamps](https://www.postgresql.org/docs/18/functions-datetime.html),
 [original MurmurHash3](https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp),
 [Kotlin toolchains](https://kotlinlang.org/docs/gradle-configure-project.html),

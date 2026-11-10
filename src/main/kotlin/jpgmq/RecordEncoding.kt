@@ -1,6 +1,8 @@
 package jpgmq
 
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 
 private val emptyHeaders = byteArrayOf(1, 0, 0, 0, 0)
@@ -25,6 +27,32 @@ internal fun encodeHeaders(headers: List<Header>): ByteArray {
             put(header.value)
         }
     }.array()
+}
+
+internal fun decodeHeaders(bytes: ByteArray): List<Header> {
+    val buffer = ByteBuffer.wrap(bytes)
+    require(buffer.remaining() >= 5 && buffer.get().toInt() == 1) { "Invalid header frame version or length." }
+    val count = buffer.int
+    require(count >= 0 && count <= buffer.remaining() / 8) { "Invalid header count." }
+    fun field(): ByteArray {
+        require(buffer.remaining() >= 4) { "Missing header field length." }
+        val size = buffer.int
+        require(size >= 0 && size <= buffer.remaining()) { "Invalid header field length." }
+        return ByteArray(size).also(buffer::get)
+    }
+    val headers = List(count) {
+        val name = try {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(field())).toString()
+        } catch (failure: CharacterCodingException) {
+            throw IllegalArgumentException("Invalid UTF-8 header name.", failure)
+        }
+        Header(name, field())
+    }
+    require(!buffer.hasRemaining()) { "Trailing header frame bytes." }
+    return headers
 }
 
 // MurmurHash3_x86_32 (Austin Appleby, public domain), seed 0; little-endian blocks.

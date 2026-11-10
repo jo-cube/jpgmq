@@ -74,11 +74,24 @@ dependencies {
     add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
 }
 
+kotlin.target.compilations.named("benchmark") {
+    associateWith(kotlin.target.compilations.getByName("main"))
+}
+
 tasks.register<JavaExec>("publishBenchmark") {
     group = "verification"
     description = "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."
     classpath = benchmark.runtimeClasspath
     mainClass = "jpgmq.PublishingBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}
+
+tasks.register<JavaExec>("readBenchmark") {
+    group = "verification"
+    description = "Runs the PostgreSQL-backed sequential reading baseline (seconds/trial, trials)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.ReadingBenchmark"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }

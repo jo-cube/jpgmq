@@ -88,3 +88,83 @@ Keep this as an initial baseline. Compare future changes on the same machine and
 settings, using longer trials when diagnosing WAL/checkpoint or tail-latency
 behavior. No automatic retry, asynchronous buffering, or durability shortcuts were
 used.
+
+## Sequential reading baseline
+
+Run on the same disk-backed Compose setup as publishing:
+
+```sh
+docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait --wait-timeout 90
+./gradlew readBenchmark --args='2 3' --warning-mode fail
+docker compose -f compose.yaml -f compose.benchmark.yaml down --volumes
+```
+
+`ReadingBenchmark` creates/drops an isolated database, seeds 16,384 records per
+logical partition through `Publisher`, analyzes each topic, then runs three
+two-second trials per workload. Values are deterministic incompressible binary
+payloads of 32, 256, or 4,096 bytes, plus 16-byte keys and 25-byte encoded headers.
+A reader uses the internal poller with an 8 MiB budget and batches of 1–1,024.
+The finite corpus is scanned repeatedly by explicitly starting a new cursor
+sequence at zero at EOF. This measures repeated sequential scans, not unique
+messages consumed or durable group commits. Eight warmup polls precede each
+trial; trials and scenarios also progressively warm the JVM/cache.
+
+One dedicated physical connection per reader/writer is leased repeatedly, as in
+the publishing harness; connection establishment/pool validation are excluded.
+With one reader and four partitions, polls rotate across all four; with four
+readers, each reads one independent partition. The mixed case adds one publisher
+writing partition 0 in committed batches of 256, so its reader scans a growing log
+while others wrap their fixed corpora. It measures overlapping database activity,
+not end-to-end delivery latency. All workers start at a barrier. Throughput uses
+actual reader completion time; p50/p95 latency covers nonempty polls. Empty EOF
+queries and cursor reset costs remain in throughput and query counts.
+
+Outputs: `build/benchmarks/reading.csv` and `bounded-read-plan.txt`. JDBC query
+executions are counted directly; each partition read is one SQL statement/round
+trip, without separate metadata queries. Query counts include empty EOF reads.
+The observer samples reader lock/I/O/LWLock waits every 50 ms. GC time is a coarse
+process-wide MXBean delta during the timed work. Row counts are checked against
+summed counters after each trial. The benchmark uses the real header decoder and
+allocates returned binary payloads and records.
+
+### Recorded read run
+
+2026-11-10, on the same host, Docker, PostgreSQL 18.6, JDK 25.0.4, 512 MiB heap,
+and durable database settings described above. Three two-second trials per case;
+13,904,208 timed records returned across all 30 trials. Medians below; full results
+are in [read-baseline.csv](read-baseline.csv). Reader and writer counts equal their
+physical connection counts; an additional observer connection samples waits.
+
+| Batch | Value bytes | Partitions | Readers | Writers | Records/s | p95 poll ms | Queries/nonempty poll | Published/s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 256 | 1 | 1 | 0 | 3,137 | 0.379 | 1.000 | — |
+| 32 | 256 | 1 | 1 | 0 | 83,115 | 0.449 | 1.002 | — |
+| 256 | 256 | 1 | 1 | 0 | 278,394 | 1.823 | 1.015 | — |
+| 1,024 | 256 | 1 | 1 | 0 | 416,762 | 3.859 | 1.062 | — |
+| 256 | 32 | 1 | 1 | 0 | 355,813 | 1.054 | 1.015 | — |
+| 256 | 4,096 | 1 | 1 | 0 | 48,108 | 7.126 | 1.013 | — |
+| 256 | 256 | 4 | 1 | 0 | 240,716 | 1.964 | 1.015 | — |
+| 256 | 256 | 4 | 4 | 0 | 432,614 | 4.016 | 1.015 | — |
+| 256 | 4,096 | 4 | 4 | 0 | 52,380 | 23.638 | 1.010 | — |
+| 256 | 256 | 4 | 4 | 1 | 400,692 | 4.423 | 1.012 | 34,141 |
+
+Readers had no sampled heavyweight lock waits. One mixed-workload trial sampled
+0.6% LWLock waits; other trials sampled none. The four-reader 4 KiB
+case sampled I/O waits at 0.7–3.4% of reader backend observations and barely
+increased aggregate throughput over one reader. Large payload transfer, TOAST
+access, cache size, and Docker overhead can all contribute; this run does not
+isolate their individual costs. The concurrent writer reduced median 256-byte
+read throughput by about 7%. This is observed interference, not a production
+capacity estimate. GC collection time was 0–5 ms per trial; no CPU/allocation
+profile was collected.
+
+The [bounded read plan](bounded-read-plan.txt) fetched 256 rows with an ordered
+candidate index scan and 256 indexed payload lookups: 784 shared-buffer hits,
+0.357 ms execution time, no full-table scan. The extra lookups keep payload
+transfer bounded by bytes rather than fetching the entire count-limited result.
+The [two-window integration plan](window-read-plan.txt) uses `Merge Append` over
+both primary-key indexes, followed by indexed lookups with runtime window pruning:
+100 rows, 310 buffer hits, 0.278 ms execution. These warm-cache plan diagnostics
+exclude client transfer/decoding and are distinct from end-to-end poll latency.
+No new indexes, planner settings, durability shortcuts, or producer changes were
+introduced. The original publishing baseline is unchanged and was not rerun.

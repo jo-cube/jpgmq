@@ -1,0 +1,45 @@
+Nested Loop  (cost=26.10..441.29 rows=1 width=330) (actual time=0.034..0.204 rows=100.00 loops=1)
+  Buffers: shared hit=310
+  CTE candidates
+    ->  Limit  (cost=0.58..25.76 rows=100 width=24) (actual time=0.019..0.043 rows=100.00 loops=1)
+          Buffers: shared hit=10
+          ->  Merge Append  (cost=0.58..1272.21 rows=5050 width=24) (actual time=0.018..0.038 rows=100.00 loops=1)
+                Sort Key: topic_1_3.record_offset, topic_1_3.window_id
+                Buffers: shared hit=10
+                ->  Index Scan using topic_1_w0_pkey on topic_1_w0 topic_1_4  (cost=0.29..93.41 rows=50 width=24) (actual time=0.010..0.016 rows=50.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= '4950'::bigint))
+                      Index Searches: 1
+                      Buffers: shared hit=5
+                ->  Index Scan using topic_1_w1_pkey on topic_1_w1 topic_1_5  (cost=0.29..1128.29 rows=5000 width=24) (actual time=0.008..0.016 rows=50.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= '4950'::bigint))
+                      Index Searches: 1
+                      Buffers: shared hit=5
+  ->  Subquery Scan on s  (cost=0.04..5.50 rows=34 width=24) (actual time=0.027..0.086 rows=100.00 loops=1)
+        Filter: ((s.total <= '1048576'::numeric) OR (s.ordinal = 1))
+        Buffers: shared hit=10
+        ->  WindowAgg  (cost=0.04..4.00 rows=100 width=64) (actual time=0.026..0.079 rows=100.00 loops=1)
+              Window: w1 AS (ORDER BY candidates.record_offset, candidates.window_id ROWS UNBOUNDED PRECEDING)
+              Storage: Memory  Maximum Storage: 17kB
+              Buffers: shared hit=10
+              ->  CTE Scan on candidates  (cost=0.00..2.00 rows=100 width=24) (actual time=0.020..0.053 rows=100.00 loops=1)
+                    Storage: Memory  Maximum Storage: 21kB
+                    Buffers: shared hit=10
+  ->  Memoize  (cost=0.30..14.52 rows=2 width=322) (actual time=0.001..0.001 rows=1.00 loops=100)
+        Cache Key: s.record_offset, s.window_id
+        Cache Mode: logical
+        Hits: 0  Misses: 100  Evictions: 0  Overflows: 0  Memory Usage: 40kB
+        Buffers: shared hit=300
+        ->  Append  (cost=0.29..14.51 rows=2 width=322) (actual time=0.001..0.001 rows=1.00 loops=100)
+              Buffers: shared hit=300
+              ->  Index Scan using topic_1_w0_pkey on topic_1_w0 topic_1_1  (cost=0.29..7.25 rows=1 width=322) (actual time=0.001..0.001 rows=1.00 loops=50)
+                    Index Cond: ((partition_id = 0) AND (record_offset = s.record_offset) AND (window_id = s.window_id))
+                    Index Searches: 50
+                    Buffers: shared hit=150
+              ->  Index Scan using topic_1_w1_pkey on topic_1_w1 topic_1_2  (cost=0.29..7.25 rows=1 width=322) (actual time=0.000..0.000 rows=1.00 loops=50)
+                    Index Cond: ((partition_id = 0) AND (record_offset = s.record_offset) AND (window_id = s.window_id))
+                    Index Searches: 50
+                    Buffers: shared hit=150
+Planning:
+  Buffers: shared hit=296
+Planning Time: 0.694 ms
+Execution Time: 0.278 ms

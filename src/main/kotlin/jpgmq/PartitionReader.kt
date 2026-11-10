@@ -1,0 +1,133 @@
+package jpgmq
+
+import java.sql.PreparedStatement
+import java.sql.SQLException
+import java.time.Instant
+import java.util.concurrent.CancellationException
+import javax.sql.DataSource
+
+internal data class ReadLimits(val maxRecords: Int = 256, val maxBytes: Long = 1024 * 1024) {
+    init {
+        require(maxRecords in 1..10_000) { "maxRecords must be between 1 and 10,000." }
+        require(maxBytes in 1..64L * 1024 * 1024) { "maxBytes must be between 1 and 64 MiB." }
+    }
+}
+
+internal class StoredRecord(
+    val topicId: Long,
+    val partition: Int,
+    val offset: Long,
+    val key: ByteArray?,
+    val value: ByteArray?,
+    val headers: List<Header>,
+    val appendedAt: Instant,
+)
+
+internal data class ReadBatch(val records: List<StoredRecord>, val nextOffset: Long, val bytes: Long)
+
+// One read at a time; close may be called from another thread to cancel an active query.
+internal class PartitionReader(private val dataSource: DataSource, private val topic: Topic) : AutoCloseable {
+    private val sql = readSql(topic.id)
+    private val lifecycle = Any()
+    private var closed = false
+    private var active: PreparedStatement? = null
+
+    @JvmSynthetic
+    fun read(partition: Int, offset: Long, limits: ReadLimits = ReadLimits(), allowOversized: Boolean = true): ReadBatch {
+        require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
+        require(offset >= 0) { "Offset must not be negative." }
+        checkCancelled()
+        return dataSource.connection.use { connection ->
+            // Each call owns a fresh statement snapshot, never a caller's transaction.
+            require(connection.autoCommit) { "Reads require clean auto-commit connections." }
+            connection.prepareStatement(sql).use { statement ->
+                statement.queryTimeout = 5
+                statement.setInt(1, partition)
+                statement.setLong(2, offset)
+                statement.setInt(3, limits.maxRecords)
+                statement.setInt(4, partition)
+                statement.setLong(5, limits.maxBytes)
+                statement.setBoolean(6, allowOversized)
+                synchronized(lifecycle) {
+                    checkCancelled()
+                    check(active == null) { "Concurrent reads on the same reader are not supported." }
+                    active = statement
+                }
+                try {
+                    statement.executeQuery().use { rows ->
+                        val records = ArrayList<StoredRecord>()
+                        var nextOffset = offset
+                        var bytes = 0L
+                        while (rows.next()) {
+                            checkCancelled()
+                            val current = rows.getLong(1)
+                            check(current >= nextOffset && current < Long.MAX_VALUE) { "Invalid stored offset order." }
+                            val headers = try {
+                                decodeHeaders(rows.getBytes(4))
+                            } catch (failure: IllegalArgumentException) {
+                                throw SQLException("Invalid headers at topic ${topic.id}, partition $partition, offset $current.", "22000", failure)
+                            }
+                            records.add(StoredRecord(
+                                topic.id, partition, current, rows.getBytes(2), rows.getBytes(3), headers,
+                                rows.getTimestamp(5).toInstant(),
+                            ))
+                            bytes = Math.addExact(bytes, rows.getLong(6))
+                            nextOffset = current + 1
+                        }
+                        checkCancelled()
+                        ReadBatch(records, nextOffset, bytes)
+                    }
+                } catch (failure: SQLException) {
+                    checkCancelled()
+                    throw failure
+                } finally {
+                    synchronized(lifecycle) { active = null }
+                }
+            }
+        }
+    }
+
+    private fun checkCancelled() {
+        synchronized(lifecycle) {
+            if (closed) throw CancellationException("Reader is closed.")
+        }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Read interrupted.")
+    }
+
+    override fun close() {
+        val statement = synchronized(lifecycle) {
+            closed = true
+            active
+        }
+        statement?.cancel()
+    }
+}
+
+// Size only the bounded candidate prefix before fetching payloads. Both phases share one snapshot.
+// An otherwise empty poll may return one oversized record; nonempty polls defer its payload fetch.
+internal fun readSql(topicId: Long): String {
+    require(topicId > 0)
+    return """
+        WITH candidates AS MATERIALIZED (
+            SELECT window_id, record_offset,
+                   coalesce(octet_length(key), 0)::bigint + coalesce(octet_length(value), 0) + octet_length(headers) AS bytes
+            FROM jpgmq.topic_$topicId
+            WHERE partition_id = ? AND record_offset >= ?
+            ORDER BY record_offset, window_id
+            LIMIT ?
+        ), sized AS (
+            SELECT *, sum(bytes) OVER (ORDER BY record_offset, window_id ROWS UNBOUNDED PRECEDING) AS total,
+                      row_number() OVER (ORDER BY record_offset, window_id) AS ordinal
+            FROM candidates
+        )
+        SELECT r.record_offset, r.key, r.value, r.headers, r.appended_at, s.bytes
+        FROM sized s
+        CROSS JOIN LATERAL (
+            SELECT record_offset, key, value, headers, appended_at
+            FROM jpgmq.topic_$topicId
+            WHERE partition_id = ? AND record_offset = s.record_offset AND window_id = s.window_id
+        ) r
+        WHERE s.total <= ? OR (s.ordinal = 1 AND ?)
+        ORDER BY r.record_offset, s.window_id
+    """.trimIndent()
+}
