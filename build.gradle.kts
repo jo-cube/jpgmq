@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("jvm") version "2.4.21"
     `java-library`
@@ -12,9 +14,10 @@ repositories {
 }
 
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(25)
     explicitApi()
     compilerOptions {
+        jvmTarget = JvmTarget.JVM_25
         allWarningsAsErrors = true
     }
 }

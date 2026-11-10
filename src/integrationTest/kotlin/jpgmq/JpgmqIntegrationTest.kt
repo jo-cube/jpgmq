@@ -1,5 +1,6 @@
 package jpgmq
 
+import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.FlywayException
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -33,14 +34,14 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("flyway_schema_history"), database.query(
+        assertEquals(listOf("flyway_schema_history", "partition_offsets", "topics"), database.query(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
         ))
-        assertEquals(listOf("1"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success",
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         assertEquals(listOf(database.name), database.query(
             "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'jpgmq'",
@@ -68,8 +69,8 @@ class JpgmqIntegrationTest {
     @RepeatedTest(3)
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
-        assertEquals(listOf("1"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success",
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         val history = history()
         initializeConcurrently()
@@ -101,8 +102,8 @@ class JpgmqIntegrationTest {
                 }
             }
         }
-        assertEquals(listOf("1"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success",
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
 
@@ -114,8 +115,23 @@ class JpgmqIntegrationTest {
             "SELECT has_database_privilege(current_user, current_database(), 'CREATE')::text",
         ))
         Jpgmq.initialize(database.dataSource())
-        assertEquals(listOf("1"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success",
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
+        ))
+    }
+
+    @Test
+    fun `upgrading an initialized V1 database preserves its history`() {
+        Flyway.configure().dataSource(database.dataSource()).defaultSchema("jpgmq").schemas("jpgmq")
+            .locations("classpath:jpgmq/db/migration").target("1").load().migrate()
+        val before = history().filter { it.contains("V1__initialize_schema.sql") }
+        assertEquals(1, before.size)
+
+        Jpgmq.initialize(database.dataSource())
+
+        assertEquals(before, history().filter { it.contains("V1__initialize_schema.sql") })
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
 
@@ -193,8 +209,8 @@ class JpgmqIntegrationTest {
         database.executeAsAdmin("DROP EVENT TRIGGER reject_comment")
         database.executeAsAdmin("DROP FUNCTION public.reject_comment()")
         Jpgmq.initialize(source)
-        assertEquals(listOf("1"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success",
+        assertEquals(listOf("1", "2"), database.query(
+            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
 
