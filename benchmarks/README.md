@@ -168,3 +168,11 @@ both primary-key indexes, followed by indexed lookups with runtime window prunin
 exclude client transfer/decoding and are distinct from end-to-end poll latency.
 No new indexes, planner settings, durability shortcuts, or producer changes were
 introduced. The original publishing baseline is unchanged and was not rerun.
+
+## Compaction and combined replay
+
+`./gradlew compactionBenchmark --args='10000 3' --warning-mode fail` uses the same
+disk-backed Compose setup. It measures complete bounded preparation/publication,
+TOAST/base/WAL growth, ordered replay, and simultaneous newer-window appends.
+See [methodology and results](compaction-baseline.md); raw design-experiment and
+previous production baselines remain separate and unchanged.

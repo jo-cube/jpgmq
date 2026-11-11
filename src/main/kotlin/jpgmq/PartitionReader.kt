@@ -19,7 +19,7 @@ internal data class ReadBatch(val records: List<StoredRecord>, val nextOffset: L
 
 // One read at a time; close may be called from another thread to cancel an active query.
 internal class PartitionReader(private val dataSource: DataSource, private val topic: Topic) : AutoCloseable {
-    private val sql = readSql(topic.id)
+    private val sql = readSql(topic.id, topic.config.compacted)
     private val lifecycle = Any()
     private var closed = false
     private var active: PreparedStatement? = null
@@ -132,8 +132,9 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
 
 // Size only the bounded candidate prefix before fetching payloads. Both phases share one snapshot.
 // An otherwise empty poll may return one oversized record; nonempty polls defer its payload fetch.
-internal fun readSql(topicId: Long): String {
+internal fun readSql(topicId: Long, compacted: Boolean = false): String {
     require(topicId > 0)
+    if (compacted) return compactedReadSql(topicId)
     return """
         WITH candidates AS MATERIALIZED (
             SELECT window_id, record_offset,
@@ -158,3 +159,46 @@ internal fun readSql(topicId: Long): String {
         ORDER BY r.record_offset, s.window_id
     """.trimIndent()
 }
+
+// F and both sources belong to this statement snapshot. Never cache F between queries.
+private fun compactedReadSql(topic: Long): String = """
+    WITH args AS MATERIALIZED (
+        SELECT ?::integer AS partition_id, ?::bigint AS cursor, ?::integer AS max_records,
+               ?::integer AS payload_partition, ?::bigint AS max_bytes, ?::boolean AS oversized
+    ), frontier AS MATERIALIZED (
+        SELECT f.next_offset FROM jpgmq.compaction_frontiers f,args a
+        WHERE f.topic_id=$topic AND f.partition_id=a.partition_id
+    ), base_prefix AS MATERIALIZED (
+        SELECT r.* FROM args a,frontier f CROSS JOIN LATERAL (
+            SELECT NULL::bigint AS window_id,record_offset,
+                   octet_length(key)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
+            FROM jpgmq.compacted_$topic
+            WHERE partition_id=a.partition_id AND record_offset>=a.cursor AND record_offset<f.next_offset
+            ORDER BY record_offset LIMIT a.max_records
+        ) r
+    ), recent_prefix AS MATERIALIZED (
+        SELECT r.* FROM args a,frontier f CROSS JOIN LATERAL (
+            SELECT window_id,record_offset,
+                   octet_length(key)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
+            FROM jpgmq.topic_$topic
+            WHERE partition_id=a.partition_id AND record_offset>=greatest(a.cursor,f.next_offset)
+            ORDER BY record_offset,window_id LIMIT a.max_records
+        ) r
+    ), candidates AS MATERIALIZED (
+        SELECT * FROM (SELECT * FROM base_prefix UNION ALL SELECT * FROM recent_prefix) merged
+        ORDER BY record_offset LIMIT (SELECT max_records FROM args)
+    ), sized AS (
+        SELECT *,sum(bytes) OVER (ORDER BY record_offset ROWS UNBOUNDED PRECEDING) AS total,
+                 row_number() OVER (ORDER BY record_offset) AS ordinal FROM candidates
+    )
+    SELECT r.record_offset,r.key,r.value,r.headers,r.appended_at,s.bytes
+    FROM sized s,args a CROSS JOIN LATERAL (
+        SELECT record_offset,key,value,headers,appended_at FROM jpgmq.compacted_$topic
+        WHERE s.window_id IS NULL AND partition_id=a.payload_partition AND record_offset=s.record_offset
+        UNION ALL
+        SELECT record_offset,key,value,headers,appended_at FROM jpgmq.topic_$topic
+        WHERE s.window_id IS NOT NULL AND partition_id=a.payload_partition AND record_offset=s.record_offset AND window_id=s.window_id
+    ) r
+    WHERE s.total<=a.max_bytes OR (s.ordinal=1 AND a.oversized)
+    ORDER BY r.record_offset
+""".trimIndent()

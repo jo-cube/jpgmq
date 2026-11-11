@@ -7,11 +7,14 @@ Implemented: Flyway initialization, topic metadata, transactional offsets, windo
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
 consumer-group coordination, durable group progress, a synchronous public consumer
 with automatic membership maintenance, internal storage-window rotation, and
-window-based retention/replay floors for non-compacted topics, and explicit group
-offset reset. Compaction and asynchronous producer buffering are not implemented.
+window-based retention/replay floors for non-compacted topics, explicit group
+offset reset, and internal bounded compaction with ordered base/log replay.
+Asynchronous producer buffering is not implemented.
 
-The proposed [compacted storage and replay design](docs/compacted-storage.md) includes
-SQL experiments and an implementation sequence; production compaction remains unimplemented.
+[Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
+and keyed-state replay. Latest tombstones and all compacted-topic raw windows remain
+stored; there is no tombstone expiry, compacted-window reclamation, or scheduler.
+The [design and experiments](docs/compacted-storage.md) describe the remaining work.
 
 ## Initialize and publish
 
@@ -234,8 +237,8 @@ allocatable offset is `Long.MAX_VALUE - 1`. Failed or rolled-back publications d
 not introduce gaps.
 
 Existing gaps from committed bare reservations made through the old Milestone 2 API
-are preserved during upgrade; records are not fabricated to fill them. Future
-retention/compaction will deliberately remove records without reusing their offsets.
+are preserved during upgrade; records are not fabricated to fill them. Retention and
+compaction deliberately remove replay records without reusing their offsets.
 Direct SQL or reflective access can bypass the library protocol and is unsupported;
 internal visibility is an API boundary, not a database security boundary.
 
@@ -506,7 +509,7 @@ The primary key `(partition_id, record_offset, window_id)` supports ordered offs
 reads without a second log index. PostgreSQL requires partitioned unique keys to
 include the physical partition key: cross-window offset uniqueness therefore relies
 on the transactional allocation protocol. Write through the library and reserve the
-managed schema for it. No speculative key/compaction indexes are created.
+managed schema for it. The log needs no key index; compacted topics have a separate keyed base and offset/hash indexes.
 
 Keys/values are `bytea`; null values are tombstones. Headers are an ordered, versioned
 `bytea` frame: one version byte (`1`), a big-endian int32 count, then for each header
@@ -568,7 +571,9 @@ than tmpfs.
 multiple windows. See [window rotation measurements](benchmarks/window-baseline.md)
 for its setup, lock observations, and limitations. `retentionBenchmark` measures
 floor validation, publication, cleanup, and I/O before/after reclamation; see
-[retention measurements](benchmarks/retention-baseline.md).
+[retention measurements](benchmarks/retention-baseline.md). `compactionBenchmark` measures
+complete bounded preparation/publication, base/TOAST growth, ordered replay, and
+concurrent appends; see [compaction measurements](benchmarks/compaction-baseline.md).
 
 Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),

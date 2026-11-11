@@ -1,0 +1,1149 @@
+
+preparation value=256 replacement=256 changes=100
+Result  (cost=18.34..18.36 rows=1 width=80) (actual time=0.075..0.076 rows=1.00 loops=1)
+  Buffers: shared hit=10
+  CTE prefix
+    ->  Limit  (cost=7.71..7.77 rows=25 width=16) (actual time=0.016..0.018 rows=25.00 loops=1)
+          Buffers: shared hit=5
+          ->  Sort  (cost=7.71..7.77 rows=25 width=16) (actual time=0.016..0.017 rows=25.00 loops=1)
+                Sort Key: topic_1_w1.record_offset
+                Sort Method: quicksort  Memory: 25kB
+                Buffers: shared hit=5
+                ->  Seq Scan on topic_1_w1  (cost=0.00..7.12 rows=25 width=16) (actual time=0.004..0.010 rows=25.00 loops=1)
+                      Filter: ((record_offset >= '2500'::bigint) AND (record_offset < '2525'::bigint) AND (partition_id = 0))
+                      Rows Removed by Filter: 75
+                      Buffers: shared hit=5
+  CTE included
+    ->  Subquery Scan on sized  (cost=0.15..1.31 rows=9 width=56) (actual time=0.022..0.031 rows=25.00 loops=1)
+          Filter: ((sized.total <= '8388608'::numeric) OR (sized.ordinal = 1))
+          Buffers: shared hit=5
+          ->  WindowAgg  (cost=0.15..0.94 rows=25 width=56) (actual time=0.021..0.029 rows=25.00 loops=1)
+                Window: w1 AS (ORDER BY prefix.record_offset)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=5
+                ->  CTE Scan on prefix  (cost=0.00..0.50 rows=25 width=16) (actual time=0.017..0.020 rows=25.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                      Buffers: shared hit=5
+  InitPlan 3
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (actual time=0.036..0.036 rows=1.00 loops=1)
+          Buffers: shared hit=5
+          ->  CTE Scan on included  (cost=0.00..0.18 rows=9 width=0) (actual time=0.023..0.034 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+                Buffers: shared hit=5
+  InitPlan 4
+    ->  Aggregate  (cost=0.56..0.57 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_1  (cost=0.00..0.50 rows=25 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+  InitPlan 5
+    ->  Aggregate  (cost=0.56..0.57 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_2  (cost=0.00..0.50 rows=25 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+  InitPlan 6
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (never executed)
+          ->  CTE Scan on included included_1  (cost=0.00..0.18 rows=9 width=8) (never executed)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 7
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on included included_2  (cost=0.00..0.18 rows=9 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 8
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=32) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on included included_3  (cost=0.00..0.18 rows=9 width=8) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 9
+    ->  Sort  (cost=7.24..7.26 rows=9 width=8) (actual time=0.029..0.030 rows=25.00 loops=1)
+          Sort Key: winners.record_offset
+          Sort Method: quicksort  Memory: 25kB
+          Buffers: shared hit=5
+          ->  Subquery Scan on winners  (cost=6.96..7.10 rows=9 width=8) (actual time=0.020..0.025 rows=25.00 loops=1)
+                Buffers: shared hit=5
+                ->  Unique  (cost=6.96..7.01 rows=9 width=17) (actual time=0.020..0.023 rows=25.00 loops=1)
+                      Buffers: shared hit=5
+                      ->  Sort  (cost=6.96..6.99 rows=9 width=17) (actual time=0.020..0.021 rows=25.00 loops=1)
+                            Sort Key: r.key, r.record_offset DESC
+                            Sort Method: quicksort  Memory: 25kB
+                            Buffers: shared hit=5
+                            ->  Hash Join  (cost=0.29..6.82 rows=9 width=17) (actual time=0.009..0.014 rows=25.00 loops=1)
+                                  Hash Cond: (r.record_offset = i.record_offset)
+                                  Buffers: shared hit=5
+                                  ->  Seq Scan on topic_1_w1 r  (cost=0.00..6.25 rows=25 width=17) (actual time=0.001..0.004 rows=25.00 loops=1)
+                                        Filter: (partition_id = 0)
+                                        Rows Removed by Filter: 75
+                                        Buffers: shared hit=5
+                                  ->  Hash  (cost=0.18..0.18 rows=9 width=8) (actual time=0.004..0.005 rows=25.00 loops=1)
+                                        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                        ->  CTE Scan on included i  (cost=0.00..0.18 rows=9 width=8) (actual time=0.000..0.001 rows=25.00 loops=1)
+                                              Storage: Memory  Maximum Storage: 18kB
+Planning:
+  Buffers: shared hit=74
+Planning Time: 0.270 ms
+Execution Time: 0.131 ms
+
+actual publication DELETE (rolled back) value=256 changes=100
+Delete on compacted_1 b  (cost=6.35..19.45 rows=0 width=0) (actual time=0.153..0.154 rows=0.00 loops=1)
+  Buffers: shared hit=158
+  WAL: records=50 bytes=2750
+  ->  Nested Loop  (cost=6.35..19.45 rows=1 width=18) (actual time=0.036..0.141 rows=25.00 loops=1)
+        Buffers: shared hit=133
+        WAL: records=25 bytes=1400
+        ->  Hash Join  (cost=6.06..12.85 rows=1 width=29) (actual time=0.022..0.027 rows=25.00 loops=1)
+              Hash Cond: ((r.partition_id = c.partition_id) AND (r.record_offset = c.record_offset) AND (r.window_id = c.window_id))
+              Buffers: shared hit=8
+              ->  Seq Scan on topic_1_w1 r  (cost=0.00..6.00 rows=100 width=35) (actual time=0.002..0.007 rows=100.00 loops=1)
+                    Buffers: shared hit=5
+              ->  Hash  (cost=6.04..6.04 rows=1 width=26) (actual time=0.010..0.011 rows=25.00 loops=1)
+                    Buckets: 1024  Batches: 1  Memory Usage: 10kB
+                    Buffers: shared hit=3
+                    ->  Index Scan using compaction_candidates_pkey on compaction_candidates c  (cost=0.27..6.04 rows=1 width=26) (actual time=0.005..0.007 rows=25.00 loops=1)
+                          Index Cond: ((topic_id = '1'::bigint) AND (job_id = '16'::bigint))
+                          Index Searches: 1
+                          Buffers: shared hit=3
+        ->  Index Scan using compacted_1_partition_id_key_hash_idx on compacted_1 b  (cost=0.29..6.59 rows=1 width=52) (actual time=0.003..0.004 rows=1.00 loops=25)
+              Index Cond: ((partition_id = r.partition_id) AND (key_hash = sha256(r.key)))
+              Filter: (r.key = key)
+              Index Searches: 25
+              Buffers: shared hit=125
+              WAL: records=25 bytes=1400
+Planning:
+  Buffers: shared hit=80
+Planning Time: 0.247 ms
+Execution Time: 0.179 ms
+
+value=256 replacement=256 changes=100
+Sort  (cost=259.61..259.64 rows=12 width=255) (actual time=0.105..0.108 rows=32.00 loops=1)
+  Sort Key: compacted_1.record_offset
+  Sort Method: quicksort  Memory: 35kB
+  Buffers: shared hit=107
+  CTE args
+    ->  Result  (cost=0.00..0.01 rows=1 width=29) (actual time=0.000..0.000 rows=1.00 loops=1)
+  CTE frontier
+    ->  Nested Loop  (cost=0.15..9.97 rows=1 width=8) (actual time=0.005..0.005 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on args a_1  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Index Scan using compaction_frontiers_pkey on compaction_frontiers f  (cost=0.15..8.17 rows=1 width=12) (actual time=0.004..0.004 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 1) AND (partition_id = a_1.partition_id))
+                Index Searches: 1
+                Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.29..2.71 rows=1 width=24) (actual time=0.016..0.025 rows=32.00 loops=1)
+          Buffers: shared hit=6
+          ->  CTE Scan on frontier f_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Nested Loop  (cost=0.29..2.68 rows=1 width=24) (actual time=0.011..0.018 rows=32.00 loops=1)
+                Buffers: shared hit=4
+                ->  CTE Scan on args a_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.29..2.65 rows=1 width=24) (actual time=0.011..0.016 rows=32.00 loops=1)
+                      Buffers: shared hit=4
+                      ->  Index Scan using compacted_1_pkey on compacted_1 compacted_1_1  (cost=0.29..28.62 rows=12 width=24) (actual time=0.010..0.014 rows=32.00 loops=1)
+                            Index Cond: ((partition_id = a_2.partition_id) AND (record_offset >= a_2.cursor) AND (record_offset < f_1.next_offset))
+                            Index Searches: 1
+                            Buffers: shared hit=4
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.58..170.96 rows=84 width=24) (actual time=0.012..0.013 rows=0.00 loops=1)
+          Buffers: shared hit=5
+          ->  CTE Scan on frontier f_2  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Nested Loop  (cost=0.58..170.10 rows=84 width=24) (actual time=0.012..0.012 rows=0.00 loops=1)
+                Buffers: shared hit=5
+                ->  CTE Scan on args a_3  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.58..169.24 rows=84 width=24) (actual time=0.012..0.012 rows=0.00 loops=1)
+                      Buffers: shared hit=5
+                      ->  Merge Append  (cost=0.58..1691.18 rows=842 width=24) (actual time=0.011..0.012 rows=0.00 loops=1)
+                            Sort Key: topic_1_4.record_offset, topic_1_4.window_id
+                            Buffers: shared hit=5
+                            ->  Index Scan using topic_1_w0_pkey on topic_1_w0 topic_1_5  (cost=0.29..1656.69 rows=833 width=24) (actual time=0.005..0.006 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_1_w1_pkey on topic_1_w1 topic_1_6  (cost=0.14..15.43 rows=8 width=24) (actual time=0.003..0.003 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=1
+                            ->  Index Scan using topic_1_w2_pkey on topic_1_w2 topic_1_7  (cost=0.13..8.16 rows=1 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+  CTE candidates
+    ->  Limit  (cost=4.87..4.89 rows=8 width=24) (actual time=0.049..0.051 rows=32.00 loops=1)
+          Buffers: shared hit=11
+          InitPlan 5
+            ->  CTE Scan on args  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          ->  Sort  (cost=4.85..5.06 rows=85 width=24) (actual time=0.048..0.049 rows=32.00 loops=1)
+                Sort Key: base_prefix.record_offset
+                Sort Method: quicksort  Memory: 26kB
+                Buffers: shared hit=11
+                ->  Append  (cost=0.00..2.12 rows=85 width=24) (actual time=0.017..0.042 rows=32.00 loops=1)
+                      Buffers: shared hit=11
+                      ->  CTE Scan on base_prefix  (cost=0.00..0.02 rows=1 width=24) (actual time=0.017..0.028 rows=32.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                            Buffers: shared hit=6
+                      ->  CTE Scan on recent_prefix  (cost=0.00..1.68 rows=84 width=24) (actual time=0.012..0.012 rows=0.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                            Buffers: shared hit=5
+  ->  Nested Loop  (cost=0.32..70.85 rows=12 width=255) (actual time=0.058..0.099 rows=32.00 loops=1)
+        Buffers: shared hit=107
+        ->  Nested Loop  (cost=0.04..0.54 rows=3 width=28) (actual time=0.054..0.067 rows=32.00 loops=1)
+              Join Filter: (((sum(candidates.bytes) OVER w1) <= (a.max_bytes)::numeric) OR (((row_number() OVER w1) = 1) AND a.oversized))
+              Buffers: shared hit=11
+              ->  CTE Scan on args a  (cost=0.00..0.02 rows=1 width=13) (actual time=0.001..0.001 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  WindowAgg  (cost=0.04..0.30 rows=8 width=64) (actual time=0.052..0.062 rows=32.00 loops=1)
+                    Window: w1 AS (ORDER BY candidates.record_offset ROWS UNBOUNDED PRECEDING)
+                    Storage: Memory  Maximum Storage: 17kB
+                    Buffers: shared hit=11
+                    ->  CTE Scan on candidates  (cost=0.00..0.16 rows=8 width=24) (actual time=0.049..0.053 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 18kB
+                          Buffers: shared hit=11
+        ->  Append  (cost=0.29..23.40 rows=4 width=247) (actual time=0.001..0.001 rows=1.00 loops=32)
+              Buffers: shared hit=96
+              ->  Result  (cost=0.29..8.30 rows=1 width=291) (actual time=0.001..0.001 rows=1.00 loops=32)
+                    One-Time Filter: (candidates.window_id IS NULL)
+                    Buffers: shared hit=96
+                    ->  Index Scan using compacted_1_pkey on compacted_1  (cost=0.29..8.30 rows=1 width=291) (actual time=0.000..0.001 rows=1.00 loops=32)
+                          Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset))
+                          Index Searches: 32
+                          Buffers: shared hit=96
+              ->  Append  (cost=0.29..15.07 rows=3 width=232) (actual time=0.000..0.000 rows=0.00 loops=32)
+                    ->  Result  (cost=0.29..8.31 rows=1 width=291) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_1_w0_pkey on topic_1_w0 topic_1_1  (cost=0.29..8.31 rows=1 width=291) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.00..6.75 rows=1 width=291) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_1_w1 topic_1_2  (cost=0.00..6.75 rows=1 width=291) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                    ->  Result  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_1_w2 topic_1_3  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+Planning:
+  Buffers: shared hit=112 read=1
+Planning Time: 0.473 ms
+Execution Time: 0.181 ms
+
+preparation value=256 replacement=256 changes=5000
+Result  (cost=716.33..716.35 rows=1 width=80) (actual time=2.259..2.260 rows=1.00 loops=1)
+  Buffers: shared hit=3072
+  CTE prefix
+    ->  Limit  (cost=333.14..335.64 rows=1000 width=16) (actual time=0.227..0.286 rows=1000.00 loops=1)
+          Buffers: shared hit=72
+          ->  Sort  (cost=333.14..336.27 rows=1250 width=16) (actual time=0.227..0.249 rows=1000.00 loops=1)
+                Sort Key: topic_4_w1.record_offset
+                Sort Method: quicksort  Memory: 97kB
+                Buffers: shared hit=72
+                ->  Bitmap Heap Scan on topic_4_w1  (cost=60.22..268.85 rows=1250 width=16) (actual time=0.035..0.156 rows=1250.00 loops=1)
+                      Recheck Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                      Heap Blocks: exact=60
+                      Buffers: shared hit=72
+                      ->  Bitmap Index Scan on topic_4_w1_pkey  (cost=0.00..59.91 rows=1250 width=0) (actual time=0.029..0.029 rows=1250.00 loops=1)
+                            Index Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                            Index Searches: 1
+                            Buffers: shared hit=12
+  CTE included
+    ->  Subquery Scan on sized  (cost=0.15..52.50 rows=337 width=56) (actual time=0.232..0.611 rows=1000.00 loops=1)
+          Filter: ((sized.total <= '8388608'::numeric) OR (sized.ordinal = 1))
+          Buffers: shared hit=72
+          ->  WindowAgg  (cost=0.15..37.50 rows=1000 width=56) (actual time=0.232..0.554 rows=1000.00 loops=1)
+                Window: w1 AS (ORDER BY prefix.record_offset)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=72
+                ->  CTE Scan on prefix  (cost=0.00..20.00 rows=1000 width=16) (actual time=0.228..0.346 rows=1000.00 loops=1)
+                      Storage: Memory  Maximum Storage: 56kB
+                      Buffers: shared hit=72
+  InitPlan 3
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.740..0.740 rows=1.00 loops=1)
+          Buffers: shared hit=72
+          ->  CTE Scan on included  (cost=0.00..6.74 rows=337 width=0) (actual time=0.232..0.709 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+                Buffers: shared hit=72
+  InitPlan 4
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.061..0.061 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_1  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.032 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 5
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.065..0.065 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_2  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.034 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 6
+    ->  Aggregate  (cost=7.58..7.60 rows=1 width=8) (actual time=0.061..0.061 rows=1.00 loops=1)
+          ->  CTE Scan on included included_1  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 7
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.062..0.062 rows=1.00 loops=1)
+          ->  CTE Scan on included included_2  (cost=0.00..6.74 rows=337 width=0) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 8
+    ->  Aggregate  (cost=7.59..7.60 rows=1 width=32) (actual time=0.063..0.063 rows=1.00 loops=1)
+          ->  CTE Scan on included included_3  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 9
+    ->  Sort  (cost=252.73..252.80 rows=27 width=8) (actual time=1.154..1.177 rows=1000.00 loops=1)
+          Sort Key: winners.record_offset
+          Sort Method: quicksort  Memory: 25kB
+          Buffers: shared hit=3000
+          ->  Subquery Scan on winners  (cost=251.68..252.09 rows=27 width=8) (actual time=0.961..1.094 rows=1000.00 loops=1)
+                Buffers: shared hit=3000
+                ->  Unique  (cost=251.68..251.82 rows=27 width=17) (actual time=0.961..1.050 rows=1000.00 loops=1)
+                      Buffers: shared hit=3000
+                      ->  Sort  (cost=251.68..251.75 rows=27 width=17) (actual time=0.961..0.984 rows=1000.00 loops=1)
+                            Sort Key: r.key, r.record_offset DESC
+                            Sort Method: quicksort  Memory: 64kB
+                            Buffers: shared hit=3000
+                            ->  Nested Loop  (cost=0.29..251.04 rows=27 width=17) (actual time=0.005..0.839 rows=1000.00 loops=1)
+                                  Buffers: shared hit=3000
+                                  ->  CTE Scan on included i  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.038 rows=1000.00 loops=1)
+                                        Storage: Memory  Maximum Storage: 71kB
+                                  ->  Memoize  (cost=0.29..2.79 rows=1 width=17) (actual time=0.001..0.001 rows=1.00 loops=1000)
+                                        Cache Key: i.record_offset
+                                        Cache Mode: logical
+                                        Hits: 0  Misses: 1000  Evictions: 0  Overflows: 0  Memory Usage: 119kB
+                                        Buffers: shared hit=3000
+                                        ->  Index Scan using topic_4_w1_pkey on topic_4_w1 r  (cost=0.28..2.78 rows=1 width=17) (actual time=0.000..0.000 rows=1.00 loops=1000)
+                                              Index Cond: ((partition_id = 0) AND (record_offset = i.record_offset))
+                                              Index Searches: 1000
+                                              Buffers: shared hit=3000
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.172 ms
+Execution Time: 2.327 ms
+
+actual publication DELETE (rolled back) value=256 changes=5000
+Delete on compacted_4 b  (cost=0.97..17.64 rows=0 width=0) (actual time=0.626..0.627 rows=0.00 loops=1)
+  Buffers: shared hit=1758
+  WAL: records=250 bytes=13500
+  ->  Nested Loop  (cost=0.97..17.64 rows=1 width=18) (actual time=0.027..0.578 rows=250.00 loops=1)
+        Buffers: shared hit=1508
+        ->  Nested Loop  (cost=0.68..16.73 rows=1 width=29) (actual time=0.014..0.208 rows=250.00 loops=1)
+              Buffers: shared hit=758
+              ->  Index Scan using compaction_candidates_pkey on compaction_candidates c  (cost=0.40..8.42 rows=1 width=26) (actual time=0.009..0.031 rows=250.00 loops=1)
+                    Index Cond: ((topic_id = '4'::bigint) AND (job_id = '20'::bigint))
+                    Index Searches: 1
+                    Buffers: shared hit=8
+              ->  Index Scan using topic_4_w1_pkey on topic_4_w1 r  (cost=0.28..8.30 rows=1 width=35) (actual time=0.001..0.001 rows=1.00 loops=250)
+                    Index Cond: ((partition_id = c.partition_id) AND (record_offset = c.record_offset) AND (window_id = c.window_id))
+                    Index Searches: 250
+                    Buffers: shared hit=750
+        ->  Index Scan using compacted_4_partition_id_key_hash_idx on compacted_4 b  (cost=0.29..0.91 rows=1 width=52) (actual time=0.001..0.001 rows=1.00 loops=250)
+              Index Cond: ((partition_id = r.partition_id) AND (key_hash = sha256(r.key)))
+              Filter: (r.key = key)
+              Index Searches: 250
+              Buffers: shared hit=750
+Planning:
+  Buffers: shared hit=77
+Planning Time: 0.245 ms
+Execution Time: 0.651 ms
+
+value=256 replacement=256 changes=5000
+Sort  (cost=385.53..385.58 rows=20 width=255) (actual time=0.099..0.102 rows=32.00 loops=1)
+  Sort Key: compacted_4.record_offset
+  Sort Method: quicksort  Memory: 35kB
+  Buffers: shared hit=109
+  CTE args
+    ->  Result  (cost=0.00..0.01 rows=1 width=29) (actual time=0.000..0.000 rows=1.00 loops=1)
+  CTE frontier
+    ->  Nested Loop  (cost=0.15..9.97 rows=1 width=8) (actual time=0.004..0.005 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on args a_1  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Index Scan using compaction_frontiers_pkey on compaction_frontiers f  (cost=0.15..8.17 rows=1 width=12) (actual time=0.004..0.004 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 4) AND (partition_id = a_1.partition_id))
+                Index Searches: 1
+                Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.29..3.55 rows=1 width=24) (actual time=0.015..0.025 rows=32.00 loops=1)
+          Buffers: shared hit=7
+          ->  CTE Scan on frontier f_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Nested Loop  (cost=0.29..3.52 rows=1 width=24) (actual time=0.010..0.018 rows=32.00 loops=1)
+                Buffers: shared hit=5
+                ->  CTE Scan on args a_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.29..3.49 rows=1 width=24) (actual time=0.010..0.016 rows=32.00 loops=1)
+                      Buffers: shared hit=5
+                      ->  Index Scan using compacted_4_pkey on compacted_4 compacted_4_1  (cost=0.29..45.16 rows=14 width=24) (actual time=0.010..0.015 rows=32.00 loops=1)
+                            Index Cond: ((partition_id = a_2.partition_id) AND (record_offset >= a_2.cursor) AND (record_offset < f_1.next_offset))
+                            Index Searches: 1
+                            Buffers: shared hit=5
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.72..238.14 rows=125 width=24) (actual time=0.010..0.010 rows=0.00 loops=1)
+          Buffers: shared hit=6
+          ->  CTE Scan on frontier f_2  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Nested Loop  (cost=0.72..236.87 rows=125 width=24) (actual time=0.010..0.010 rows=0.00 loops=1)
+                Buffers: shared hit=6
+                ->  CTE Scan on args a_3  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.72..235.60 rows=125 width=24) (actual time=0.009..0.009 rows=0.00 loops=1)
+                      Buffers: shared hit=6
+                      ->  Merge Append  (cost=0.72..2351.38 rows=1251 width=24) (actual time=0.009..0.009 rows=0.00 loops=1)
+                            Sort Key: topic_4_4.record_offset, topic_4_4.window_id
+                            Buffers: shared hit=6
+                            ->  Index Scan using topic_4_w0_pkey on topic_4_w0 topic_4_5  (cost=0.29..1656.69 rows=833 width=24) (actual time=0.004..0.004 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_4_w1_pkey on topic_4_w1 topic_4_6  (cost=0.29..670.34 rows=417 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_4_w2_pkey on topic_4_w2 topic_4_7  (cost=0.13..8.16 rows=1 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+  CTE candidates
+    ->  Limit  (cost=7.57..7.60 rows=13 width=24) (actual time=0.043..0.045 rows=32.00 loops=1)
+          Buffers: shared hit=13
+          InitPlan 5
+            ->  CTE Scan on args  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          ->  Sort  (cost=7.55..7.86 rows=126 width=24) (actual time=0.042..0.043 rows=32.00 loops=1)
+                Sort Key: base_prefix.record_offset
+                Sort Method: quicksort  Memory: 26kB
+                Buffers: shared hit=13
+                ->  Append  (cost=0.00..3.15 rows=126 width=24) (actual time=0.016..0.039 rows=32.00 loops=1)
+                      Buffers: shared hit=13
+                      ->  CTE Scan on base_prefix  (cost=0.00..0.02 rows=1 width=24) (actual time=0.016..0.028 rows=32.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                            Buffers: shared hit=7
+                      ->  CTE Scan on recent_prefix  (cost=0.00..2.50 rows=125 width=24) (actual time=0.010..0.010 rows=0.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                            Buffers: shared hit=6
+  ->  Nested Loop  (cost=0.32..125.83 rows=20 width=255) (actual time=0.052..0.094 rows=32.00 loops=1)
+        Buffers: shared hit=109
+        ->  Nested Loop  (cost=0.04..0.86 rows=5 width=28) (actual time=0.048..0.062 rows=32.00 loops=1)
+              Join Filter: (((sum(candidates.bytes) OVER w1) <= (a.max_bytes)::numeric) OR (((row_number() OVER w1) = 1) AND a.oversized))
+              Buffers: shared hit=13
+              ->  CTE Scan on args a  (cost=0.00..0.02 rows=1 width=13) (actual time=0.001..0.001 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  WindowAgg  (cost=0.04..0.49 rows=13 width=64) (actual time=0.046..0.057 rows=32.00 loops=1)
+                    Window: w1 AS (ORDER BY candidates.record_offset ROWS UNBOUNDED PRECEDING)
+                    Storage: Memory  Maximum Storage: 17kB
+                    Buffers: shared hit=13
+                    ->  CTE Scan on candidates  (cost=0.00..0.26 rows=13 width=24) (actual time=0.043..0.048 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 18kB
+                          Buffers: shared hit=13
+        ->  Append  (cost=0.29..24.95 rows=4 width=247) (actual time=0.001..0.001 rows=1.00 loops=32)
+              Buffers: shared hit=96
+              ->  Result  (cost=0.29..8.30 rows=1 width=291) (actual time=0.001..0.001 rows=1.00 loops=32)
+                    One-Time Filter: (candidates.window_id IS NULL)
+                    Buffers: shared hit=96
+                    ->  Index Scan using compacted_4_pkey on compacted_4  (cost=0.29..8.30 rows=1 width=291) (actual time=0.000..0.000 rows=1.00 loops=32)
+                          Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset))
+                          Index Searches: 32
+                          Buffers: shared hit=96
+              ->  Append  (cost=0.29..16.63 rows=3 width=232) (actual time=0.000..0.000 rows=0.00 loops=32)
+                    ->  Result  (cost=0.29..8.31 rows=1 width=291) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_4_w0_pkey on topic_4_w0 topic_4_1  (cost=0.29..8.31 rows=1 width=291) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.28..8.30 rows=1 width=291) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_4_w1_pkey on topic_4_w1 topic_4_2  (cost=0.28..8.30 rows=1 width=291) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_4_w2 topic_4_3  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+Planning:
+  Buffers: shared hit=103 read=1
+Planning Time: 0.457 ms
+Execution Time: 0.176 ms
+
+preparation value=8192 replacement=8192 changes=100
+Result  (cost=12.34..12.36 rows=1 width=80) (actual time=0.065..0.067 rows=1.00 loops=1)
+  Buffers: shared hit=4
+  CTE prefix
+    ->  Limit  (cost=4.71..4.77 rows=25 width=16) (actual time=0.011..0.013 rows=25.00 loops=1)
+          Buffers: shared hit=2
+          ->  Sort  (cost=4.71..4.77 rows=25 width=16) (actual time=0.011..0.012 rows=25.00 loops=1)
+                Sort Key: topic_7_w1.record_offset
+                Sort Method: quicksort  Memory: 25kB
+                Buffers: shared hit=2
+                ->  Seq Scan on topic_7_w1  (cost=0.00..4.12 rows=25 width=16) (actual time=0.003..0.007 rows=25.00 loops=1)
+                      Filter: ((record_offset >= '2500'::bigint) AND (record_offset < '2525'::bigint) AND (partition_id = 0))
+                      Rows Removed by Filter: 75
+                      Buffers: shared hit=2
+  CTE included
+    ->  Subquery Scan on sized  (cost=0.15..1.31 rows=9 width=56) (actual time=0.015..0.025 rows=25.00 loops=1)
+          Filter: ((sized.total <= '8388608'::numeric) OR (sized.ordinal = 1))
+          Buffers: shared hit=2
+          ->  WindowAgg  (cost=0.15..0.94 rows=25 width=56) (actual time=0.014..0.023 rows=25.00 loops=1)
+                Window: w1 AS (ORDER BY prefix.record_offset)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+                ->  CTE Scan on prefix  (cost=0.00..0.50 rows=25 width=16) (actual time=0.011..0.015 rows=25.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                      Buffers: shared hit=2
+  InitPlan 3
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (actual time=0.029..0.029 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on included  (cost=0.00..0.18 rows=9 width=0) (actual time=0.015..0.027 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+                Buffers: shared hit=2
+  InitPlan 4
+    ->  Aggregate  (cost=0.56..0.57 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_1  (cost=0.00..0.50 rows=25 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+  InitPlan 5
+    ->  Aggregate  (cost=0.56..0.57 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_2  (cost=0.00..0.50 rows=25 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+  InitPlan 6
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (never executed)
+          ->  CTE Scan on included included_1  (cost=0.00..0.18 rows=9 width=8) (never executed)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 7
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=8) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on included included_2  (cost=0.00..0.18 rows=9 width=0) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 8
+    ->  Aggregate  (cost=0.20..0.21 rows=1 width=32) (actual time=0.002..0.002 rows=1.00 loops=1)
+          ->  CTE Scan on included included_3  (cost=0.00..0.18 rows=9 width=8) (actual time=0.000..0.001 rows=25.00 loops=1)
+                Storage: Memory  Maximum Storage: 18kB
+  InitPlan 9
+    ->  Sort  (cost=4.24..4.26 rows=9 width=8) (actual time=0.025..0.026 rows=25.00 loops=1)
+          Sort Key: winners.record_offset
+          Sort Method: quicksort  Memory: 25kB
+          Buffers: shared hit=2
+          ->  Subquery Scan on winners  (cost=3.96..4.10 rows=9 width=8) (actual time=0.017..0.022 rows=25.00 loops=1)
+                Buffers: shared hit=2
+                ->  Unique  (cost=3.96..4.01 rows=9 width=17) (actual time=0.017..0.020 rows=25.00 loops=1)
+                      Buffers: shared hit=2
+                      ->  Sort  (cost=3.96..3.99 rows=9 width=17) (actual time=0.017..0.018 rows=25.00 loops=1)
+                            Sort Key: r.key, r.record_offset DESC
+                            Sort Method: quicksort  Memory: 25kB
+                            Buffers: shared hit=2
+                            ->  Hash Join  (cost=0.29..3.82 rows=9 width=17) (actual time=0.008..0.013 rows=25.00 loops=1)
+                                  Hash Cond: (r.record_offset = i.record_offset)
+                                  Buffers: shared hit=2
+                                  ->  Seq Scan on topic_7_w1 r  (cost=0.00..3.25 rows=25 width=17) (actual time=0.001..0.004 rows=25.00 loops=1)
+                                        Filter: (partition_id = 0)
+                                        Rows Removed by Filter: 75
+                                        Buffers: shared hit=2
+                                  ->  Hash  (cost=0.18..0.18 rows=9 width=8) (actual time=0.004..0.004 rows=25.00 loops=1)
+                                        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                        ->  CTE Scan on included i  (cost=0.00..0.18 rows=9 width=8) (actual time=0.000..0.001 rows=25.00 loops=1)
+                                              Storage: Memory  Maximum Storage: 18kB
+Planning:
+  Buffers: shared hit=39
+Planning Time: 0.146 ms
+Execution Time: 0.109 ms
+
+actual publication DELETE (rolled back) value=8192 changes=100
+Delete on compacted_7 b  (cost=73.96..83.46 rows=0 width=0) (actual time=0.294..0.295 rows=0.00 loops=1)
+  Buffers: shared hit=382 read=1 written=1
+  WAL: records=168 bytes=9122
+  ->  Nested Loop  (cost=73.96..83.46 rows=1 width=18) (actual time=0.036..0.150 rows=25.00 loops=1)
+        Buffers: shared hit=132
+        WAL: records=18 bytes=1022
+        ->  Hash Join  (cost=73.68..77.46 rows=1 width=29) (actual time=0.023..0.038 rows=25.00 loops=1)
+              Hash Cond: ((r.partition_id = c.partition_id) AND (r.record_offset = c.record_offset) AND (r.window_id = c.window_id))
+              Buffers: shared hit=7
+              ->  Seq Scan on topic_7_w1 r  (cost=0.00..3.00 rows=100 width=35) (actual time=0.002..0.017 rows=100.00 loops=1)
+                    Buffers: shared hit=2
+              ->  Hash  (cost=73.34..73.34 rows=19 width=26) (actual time=0.013..0.013 rows=25.00 loops=1)
+                    Buckets: 1024  Batches: 1  Memory Usage: 10kB
+                    Buffers: shared hit=5
+                    ->  Index Scan using compaction_candidates_pkey on compaction_candidates c  (cost=0.40..73.34 rows=19 width=26) (actual time=0.007..0.010 rows=25.00 loops=1)
+                          Index Cond: ((topic_id = '7'::bigint) AND (job_id = '16'::bigint))
+                          Index Searches: 1
+                          Buffers: shared hit=5
+        ->  Index Scan using compacted_7_partition_id_key_hash_idx on compacted_7 b  (cost=0.29..5.99 rows=1 width=52) (actual time=0.003..0.003 rows=1.00 loops=25)
+              Index Cond: ((partition_id = r.partition_id) AND (key_hash = sha256(r.key)))
+              Filter: (r.key = key)
+              Index Searches: 25
+              Buffers: shared hit=125
+              WAL: records=18 bytes=1022
+Planning:
+  Buffers: shared hit=64
+Planning Time: 0.219 ms
+Execution Time: 0.326 ms
+
+value=8192 replacement=8192 changes=100
+Sort  (cost=138.00..138.03 rows=12 width=74) (actual time=0.108..0.111 rows=32.00 loops=1)
+  Sort Key: compacted_7.record_offset
+  Sort Method: quicksort  Memory: 27kB
+  Buffers: shared hit=104 read=2 written=2
+  CTE args
+    ->  Result  (cost=0.00..0.01 rows=1 width=29) (actual time=0.000..0.000 rows=1.00 loops=1)
+  CTE frontier
+    ->  Nested Loop  (cost=0.15..9.97 rows=1 width=8) (actual time=0.006..0.006 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on args a_1  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Index Scan using compaction_frontiers_pkey on compaction_frontiers f  (cost=0.15..8.17 rows=1 width=12) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 7) AND (partition_id = a_1.partition_id))
+                Index Searches: 1
+                Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.29..2.71 rows=1 width=24) (actual time=0.024..0.030 rows=32.00 loops=1)
+          Buffers: shared hit=4 read=1 written=1
+          ->  CTE Scan on frontier f_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.006..0.006 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Nested Loop  (cost=0.29..2.68 rows=1 width=24) (actual time=0.018..0.023 rows=32.00 loops=1)
+                Buffers: shared hit=2 read=1 written=1
+                ->  CTE Scan on args a_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.29..2.65 rows=1 width=24) (actual time=0.017..0.020 rows=32.00 loops=1)
+                      Buffers: shared hit=2 read=1 written=1
+                      ->  Index Scan using compacted_7_pkey on compacted_7 compacted_7_1  (cost=0.29..28.62 rows=12 width=24) (actual time=0.017..0.019 rows=32.00 loops=1)
+                            Index Cond: ((partition_id = a_2.partition_id) AND (record_offset >= a_2.cursor) AND (record_offset < f_1.next_offset))
+                            Index Searches: 1
+                            Buffers: shared hit=2 read=1 written=1
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.58..58.35 rows=84 width=24) (actual time=0.017..0.017 rows=0.00 loops=1)
+          Buffers: shared hit=4 read=1 written=1
+          ->  CTE Scan on frontier f_2  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Nested Loop  (cost=0.58..57.49 rows=84 width=24) (actual time=0.016..0.017 rows=0.00 loops=1)
+                Buffers: shared hit=4 read=1 written=1
+                ->  CTE Scan on args a_3  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.58..56.63 rows=84 width=24) (actual time=0.016..0.016 rows=0.00 loops=1)
+                      Buffers: shared hit=4 read=1 written=1
+                      ->  Merge Append  (cost=0.58..562.36 rows=842 width=24) (actual time=0.016..0.016 rows=0.00 loops=1)
+                            Sort Key: topic_7_4.record_offset, topic_7_4.window_id
+                            Buffers: shared hit=4 read=1 written=1
+                            ->  Index Scan using topic_7_w0_pkey on topic_7_w0 topic_7_5  (cost=0.29..533.11 rows=833 width=24) (actual time=0.010..0.010 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=1 read=1 written=1
+                            ->  Index Scan using topic_7_w1_pkey on topic_7_w1 topic_7_6  (cost=0.14..10.18 rows=8 width=24) (actual time=0.003..0.003 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=1
+                            ->  Index Scan using topic_7_w2_pkey on topic_7_w2 topic_7_7  (cost=0.13..8.16 rows=1 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+  CTE candidates
+    ->  Limit  (cost=4.87..4.89 rows=8 width=24) (actual time=0.056..0.058 rows=32.00 loops=1)
+          Buffers: shared hit=8 read=2 written=2
+          InitPlan 5
+            ->  CTE Scan on args  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          ->  Sort  (cost=4.85..5.06 rows=85 width=24) (actual time=0.055..0.056 rows=32.00 loops=1)
+                Sort Key: base_prefix.record_offset
+                Sort Method: quicksort  Memory: 26kB
+                Buffers: shared hit=8 read=2 written=2
+                ->  Append  (cost=0.00..2.12 rows=85 width=24) (actual time=0.025..0.052 rows=32.00 loops=1)
+                      Buffers: shared hit=8 read=2 written=2
+                      ->  CTE Scan on base_prefix  (cost=0.00..0.02 rows=1 width=24) (actual time=0.024..0.033 rows=32.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                            Buffers: shared hit=4 read=1 written=1
+                      ->  CTE Scan on recent_prefix  (cost=0.00..1.68 rows=84 width=24) (actual time=0.017..0.017 rows=0.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                            Buffers: shared hit=4 read=1 written=1
+  ->  Nested Loop  (cost=0.32..61.85 rows=12 width=74) (actual time=0.064..0.104 rows=32.00 loops=1)
+        Buffers: shared hit=104 read=2 written=2
+        ->  Nested Loop  (cost=0.04..0.54 rows=3 width=28) (actual time=0.060..0.073 rows=32.00 loops=1)
+              Join Filter: (((sum(candidates.bytes) OVER w1) <= (a.max_bytes)::numeric) OR (((row_number() OVER w1) = 1) AND a.oversized))
+              Buffers: shared hit=8 read=2 written=2
+              ->  CTE Scan on args a  (cost=0.00..0.02 rows=1 width=13) (actual time=0.001..0.001 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  WindowAgg  (cost=0.04..0.30 rows=8 width=64) (actual time=0.058..0.068 rows=32.00 loops=1)
+                    Window: w1 AS (ORDER BY candidates.record_offset ROWS UNBOUNDED PRECEDING)
+                    Storage: Memory  Maximum Storage: 17kB
+                    Buffers: shared hit=8 read=2 written=2
+                    ->  CTE Scan on candidates  (cost=0.00..0.16 rows=8 width=24) (actual time=0.056..0.061 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 18kB
+                          Buffers: shared hit=8 read=2 written=2
+        ->  Append  (cost=0.29..20.40 rows=4 width=66) (actual time=0.001..0.001 rows=1.00 loops=32)
+              Buffers: shared hit=96
+              ->  Result  (cost=0.29..8.30 rows=1 width=49) (actual time=0.001..0.001 rows=1.00 loops=32)
+                    One-Time Filter: (candidates.window_id IS NULL)
+                    Buffers: shared hit=96
+                    ->  Index Scan using compacted_7_pkey on compacted_7  (cost=0.29..8.30 rows=1 width=49) (actual time=0.000..0.000 rows=1.00 loops=32)
+                          Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset))
+                          Index Searches: 32
+                          Buffers: shared hit=96
+              ->  Append  (cost=0.29..12.07 rows=3 width=71) (actual time=0.000..0.000 rows=0.00 loops=32)
+                    ->  Result  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_7_w0_pkey on topic_7_w0 topic_7_1  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.00..3.75 rows=1 width=49) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_7_w1 topic_7_2  (cost=0.00..3.75 rows=1 width=49) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                    ->  Result  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_7_w2 topic_7_3  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+Planning:
+  Buffers: shared hit=104 read=2 written=2
+Planning Time: 0.426 ms
+Execution Time: 0.185 ms
+
+preparation value=8192 replacement=8192 changes=5000
+Result  (cost=495.68..495.70 rows=1 width=80) (actual time=2.253..2.255 rows=1.00 loops=1)
+  Buffers: shared hit=3046
+  CTE prefix
+    ->  Limit  (cost=223.14..225.64 rows=1000 width=16) (actual time=0.213..0.272 rows=1000.00 loops=1)
+          Buffers: shared hit=46
+          ->  Sort  (cost=223.14..226.27 rows=1250 width=16) (actual time=0.212..0.234 rows=1000.00 loops=1)
+                Sort Key: topic_10_w1.record_offset
+                Sort Method: quicksort  Memory: 97kB
+                Buffers: shared hit=46
+                ->  Bitmap Heap Scan on topic_10_w1  (cost=60.22..158.84 rows=1250 width=16) (actual time=0.036..0.145 rows=1250.00 loops=1)
+                      Recheck Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                      Heap Blocks: exact=34
+                      Buffers: shared hit=46
+                      ->  Bitmap Index Scan on topic_10_w1_pkey  (cost=0.00..59.91 rows=1250 width=0) (actual time=0.030..0.030 rows=1250.00 loops=1)
+                            Index Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                            Index Searches: 1
+                            Buffers: shared hit=12
+  CTE included
+    ->  Subquery Scan on sized  (cost=0.15..52.50 rows=337 width=56) (actual time=0.217..0.590 rows=1000.00 loops=1)
+          Filter: ((sized.total <= '8388608'::numeric) OR (sized.ordinal = 1))
+          Buffers: shared hit=46
+          ->  WindowAgg  (cost=0.15..37.50 rows=1000 width=56) (actual time=0.217..0.541 rows=1000.00 loops=1)
+                Window: w1 AS (ORDER BY prefix.record_offset)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=46
+                ->  CTE Scan on prefix  (cost=0.00..20.00 rows=1000 width=16) (actual time=0.213..0.340 rows=1000.00 loops=1)
+                      Storage: Memory  Maximum Storage: 56kB
+                      Buffers: shared hit=46
+  InitPlan 3
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.716..0.716 rows=1.00 loops=1)
+          Buffers: shared hit=46
+          ->  CTE Scan on included  (cost=0.00..6.74 rows=337 width=0) (actual time=0.218..0.690 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+                Buffers: shared hit=46
+  InitPlan 4
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.065..0.065 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_1  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.031 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 5
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.056..0.056 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_2  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 6
+    ->  Aggregate  (cost=7.58..7.60 rows=1 width=8) (actual time=0.062..0.062 rows=1.00 loops=1)
+          ->  CTE Scan on included included_1  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.034 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 7
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.061..0.061 rows=1.00 loops=1)
+          ->  CTE Scan on included included_2  (cost=0.00..6.74 rows=337 width=0) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 8
+    ->  Aggregate  (cost=7.59..7.60 rows=1 width=32) (actual time=0.062..0.062 rows=1.00 loops=1)
+          ->  CTE Scan on included included_3  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.032 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 9
+    ->  Sort  (cost=142.07..142.14 rows=27 width=8) (actual time=1.168..1.195 rows=1000.00 loops=1)
+          Sort Key: winners.record_offset
+          Sort Method: quicksort  Memory: 25kB
+          Buffers: shared hit=3000
+          ->  Subquery Scan on winners  (cost=141.03..141.43 rows=27 width=8) (actual time=0.971..1.106 rows=1000.00 loops=1)
+                Buffers: shared hit=3000
+                ->  Unique  (cost=141.03..141.16 rows=27 width=17) (actual time=0.971..1.062 rows=1000.00 loops=1)
+                      Buffers: shared hit=3000
+                      ->  Sort  (cost=141.03..141.09 rows=27 width=17) (actual time=0.970..0.994 rows=1000.00 loops=1)
+                            Sort Key: r.key, r.record_offset DESC
+                            Sort Method: quicksort  Memory: 64kB
+                            Buffers: shared hit=3000
+                            ->  Nested Loop  (cost=0.29..140.39 rows=27 width=17) (actual time=0.004..0.847 rows=1000.00 loops=1)
+                                  Buffers: shared hit=3000
+                                  ->  CTE Scan on included i  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.040 rows=1000.00 loops=1)
+                                        Storage: Memory  Maximum Storage: 71kB
+                                  ->  Memoize  (cost=0.29..1.49 rows=1 width=17) (actual time=0.001..0.001 rows=1.00 loops=1000)
+                                        Cache Key: i.record_offset
+                                        Cache Mode: logical
+                                        Hits: 0  Misses: 1000  Evictions: 0  Overflows: 0  Memory Usage: 119kB
+                                        Buffers: shared hit=3000
+                                        ->  Index Scan using topic_10_w1_pkey on topic_10_w1 r  (cost=0.28..1.48 rows=1 width=17) (actual time=0.000..0.000 rows=1.00 loops=1000)
+                                              Index Cond: ((partition_id = 0) AND (record_offset = i.record_offset))
+                                              Index Searches: 1000
+                                              Buffers: shared hit=3000
+Planning:
+  Buffers: shared hit=39
+Planning Time: 0.164 ms
+Execution Time: 2.322 ms
+
+actual publication DELETE (rolled back) value=8192 changes=5000
+Delete on compacted_10 b  (cost=195.90..675.43 rows=0 width=0) (actual time=10.674..10.675 rows=0.00 loops=1)
+  Buffers: shared hit=18033 read=1
+  WAL: records=1500 bytes=81000
+  ->  Nested Loop  (cost=195.90..675.43 rows=1 width=18) (actual time=8.836..9.226 rows=250.00 loops=1)
+        Buffers: shared hit=15533
+        ->  Hash Join  (cost=195.50..673.63 rows=1 width=36) (actual time=2.675..6.529 rows=5000.00 loops=1)
+              Hash Cond: ((b.partition_id = r.partition_id) AND (b.key_hash = sha256(r.key)) AND (b.key = r.key))
+              Buffers: shared hit=283
+              ->  Seq Scan on compacted_10 b  (cost=0.00..337.50 rows=11250 width=52) (actual time=0.002..0.672 rows=11250.00 loops=1)
+                    Buffers: shared hit=225
+              ->  Hash  (cost=108.00..108.00 rows=5000 width=35) (actual time=2.659..2.659 rows=5000.00 loops=1)
+                    Buckets: 8192  Batches: 1  Memory Usage: 421kB
+                    Buffers: shared hit=58
+                    ->  Seq Scan on topic_10_w1 r  (cost=0.00..108.00 rows=5000 width=35) (actual time=0.002..0.279 rows=5000.00 loops=1)
+                          Buffers: shared hit=58
+        ->  Index Scan using compaction_candidates_pkey on compaction_candidates c  (cost=0.40..1.79 rows=1 width=26) (actual time=0.000..0.000 rows=0.05 loops=5000)
+              Index Cond: ((topic_id = '10'::bigint) AND (job_id = '20'::bigint) AND (partition_id = r.partition_id) AND (record_offset = r.record_offset))
+              Filter: (r.window_id = window_id)
+              Index Searches: 5000
+              Buffers: shared hit=15250
+Planning:
+  Buffers: shared hit=68 read=3 written=1
+Planning Time: 0.282 ms
+Execution Time: 10.729 ms
+
+value=8192 replacement=8192 changes=5000
+Sort  (cost=231.55..231.60 rows=20 width=74) (actual time=0.115..0.119 rows=32.00 loops=1)
+  Sort Key: compacted_10.record_offset
+  Sort Method: quicksort  Memory: 27kB
+  Buffers: shared hit=105 read=2
+  CTE args
+    ->  Result  (cost=0.00..0.01 rows=1 width=29) (actual time=0.000..0.000 rows=1.00 loops=1)
+  CTE frontier
+    ->  Nested Loop  (cost=0.15..9.97 rows=1 width=8) (actual time=0.006..0.006 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on args a_1  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Index Scan using compaction_frontiers_pkey on compaction_frontiers f  (cost=0.15..8.17 rows=1 width=12) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 10) AND (partition_id = a_1.partition_id))
+                Index Searches: 1
+                Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.29..3.65 rows=1 width=24) (actual time=0.023..0.030 rows=32.00 loops=1)
+          Buffers: shared hit=4 read=1
+          ->  CTE Scan on frontier f_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.006..0.006 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Nested Loop  (cost=0.29..3.62 rows=1 width=24) (actual time=0.017..0.022 rows=32.00 loops=1)
+                Buffers: shared hit=2 read=1
+                ->  CTE Scan on args a_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.29..3.59 rows=1 width=24) (actual time=0.016..0.020 rows=32.00 loops=1)
+                      Buffers: shared hit=2 read=1
+                      ->  Index Scan using compacted_10_pkey on compacted_10 compacted_10_1  (cost=0.29..46.60 rows=14 width=24) (actual time=0.016..0.019 rows=32.00 loops=1)
+                            Index Cond: ((partition_id = a_2.partition_id) AND (record_offset >= a_2.cursor) AND (record_offset < f_1.next_offset))
+                            Index Searches: 1
+                            Buffers: shared hit=2 read=1
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.72..84.05 rows=125 width=24) (actual time=0.016..0.016 rows=0.00 loops=1)
+          Buffers: shared hit=5 read=1
+          ->  CTE Scan on frontier f_2  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Nested Loop  (cost=0.72..82.78 rows=125 width=24) (actual time=0.015..0.016 rows=0.00 loops=1)
+                Buffers: shared hit=5 read=1
+                ->  CTE Scan on args a_3  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.72..81.51 rows=125 width=24) (actual time=0.015..0.015 rows=0.00 loops=1)
+                      Buffers: shared hit=5 read=1
+                      ->  Merge Append  (cost=0.72..809.24 rows=1251 width=24) (actual time=0.015..0.015 rows=0.00 loops=1)
+                            Sort Key: topic_10_4.record_offset, topic_10_4.window_id
+                            Buffers: shared hit=5 read=1
+                            ->  Index Scan using topic_10_w0_pkey on topic_10_w0 topic_10_5  (cost=0.29..533.11 rows=833 width=24) (actual time=0.009..0.009 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=1 read=1
+                            ->  Index Scan using topic_10_w1_pkey on topic_10_w1 topic_10_6  (cost=0.29..251.77 rows=417 width=24) (actual time=0.003..0.003 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_10_w2_pkey on topic_10_w2 topic_10_7  (cost=0.13..8.16 rows=1 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+  CTE candidates
+    ->  Limit  (cost=7.57..7.60 rows=13 width=24) (actual time=0.055..0.058 rows=32.00 loops=1)
+          Buffers: shared hit=9 read=2
+          InitPlan 5
+            ->  CTE Scan on args  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          ->  Sort  (cost=7.55..7.86 rows=126 width=24) (actual time=0.054..0.055 rows=32.00 loops=1)
+                Sort Key: base_prefix.record_offset
+                Sort Method: quicksort  Memory: 26kB
+                Buffers: shared hit=9 read=2
+                ->  Append  (cost=0.00..3.15 rows=126 width=24) (actual time=0.024..0.051 rows=32.00 loops=1)
+                      Buffers: shared hit=9 read=2
+                      ->  CTE Scan on base_prefix  (cost=0.00..0.02 rows=1 width=24) (actual time=0.023..0.034 rows=32.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                            Buffers: shared hit=4 read=1
+                      ->  CTE Scan on recent_prefix  (cost=0.00..2.50 rows=125 width=24) (actual time=0.016..0.016 rows=0.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                            Buffers: shared hit=5 read=1
+  ->  Nested Loop  (cost=0.32..125.83 rows=20 width=74) (actual time=0.065..0.111 rows=32.00 loops=1)
+        Buffers: shared hit=105 read=2
+        ->  Nested Loop  (cost=0.04..0.86 rows=5 width=28) (actual time=0.061..0.075 rows=32.00 loops=1)
+              Join Filter: (((sum(candidates.bytes) OVER w1) <= (a.max_bytes)::numeric) OR (((row_number() OVER w1) = 1) AND a.oversized))
+              Buffers: shared hit=9 read=2
+              ->  CTE Scan on args a  (cost=0.00..0.02 rows=1 width=13) (actual time=0.001..0.001 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  WindowAgg  (cost=0.04..0.49 rows=13 width=64) (actual time=0.058..0.070 rows=32.00 loops=1)
+                    Window: w1 AS (ORDER BY candidates.record_offset ROWS UNBOUNDED PRECEDING)
+                    Storage: Memory  Maximum Storage: 17kB
+                    Buffers: shared hit=9 read=2
+                    ->  CTE Scan on candidates  (cost=0.00..0.26 rows=13 width=24) (actual time=0.056..0.060 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 18kB
+                          Buffers: shared hit=9 read=2
+        ->  Append  (cost=0.29..24.95 rows=4 width=66) (actual time=0.001..0.001 rows=1.00 loops=32)
+              Buffers: shared hit=96
+              ->  Result  (cost=0.29..8.30 rows=1 width=49) (actual time=0.001..0.001 rows=1.00 loops=32)
+                    One-Time Filter: (candidates.window_id IS NULL)
+                    Buffers: shared hit=96
+                    ->  Index Scan using compacted_10_pkey on compacted_10  (cost=0.29..8.30 rows=1 width=49) (actual time=0.001..0.001 rows=1.00 loops=32)
+                          Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset))
+                          Index Searches: 32
+                          Buffers: shared hit=96
+              ->  Append  (cost=0.29..16.63 rows=3 width=71) (actual time=0.000..0.000 rows=0.00 loops=32)
+                    ->  Result  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_10_w0_pkey on topic_10_w0 topic_10_1  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.28..8.30 rows=1 width=49) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_10_w1_pkey on topic_10_w1 topic_10_2  (cost=0.28..8.30 rows=1 width=49) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_10_w2 topic_10_3  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+Planning:
+  Buffers: shared hit=97 read=2 dirtied=2
+Planning Time: 0.448 ms
+Execution Time: 0.190 ms
+
+preparation value=8192 replacement=256 changes=5000
+Result  (cost=716.33..716.35 rows=1 width=80) (actual time=2.243..2.245 rows=1.00 loops=1)
+  Buffers: shared hit=3072
+  CTE prefix
+    ->  Limit  (cost=333.14..335.64 rows=1000 width=16) (actual time=0.214..0.276 rows=1000.00 loops=1)
+          Buffers: shared hit=72
+          ->  Sort  (cost=333.14..336.27 rows=1250 width=16) (actual time=0.214..0.237 rows=1000.00 loops=1)
+                Sort Key: topic_13_w1.record_offset
+                Sort Method: quicksort  Memory: 97kB
+                Buffers: shared hit=72
+                ->  Bitmap Heap Scan on topic_13_w1  (cost=60.22..268.85 rows=1250 width=16) (actual time=0.036..0.144 rows=1250.00 loops=1)
+                      Recheck Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                      Heap Blocks: exact=60
+                      Buffers: shared hit=72
+                      ->  Bitmap Index Scan on topic_13_w1_pkey  (cost=0.00..59.91 rows=1250 width=0) (actual time=0.030..0.030 rows=1250.00 loops=1)
+                            Index Cond: ((partition_id = 0) AND (record_offset >= '2500'::bigint) AND (record_offset < '3750'::bigint))
+                            Index Searches: 1
+                            Buffers: shared hit=12
+  CTE included
+    ->  Subquery Scan on sized  (cost=0.15..52.50 rows=337 width=56) (actual time=0.219..0.600 rows=1000.00 loops=1)
+          Filter: ((sized.total <= '8388608'::numeric) OR (sized.ordinal = 1))
+          Buffers: shared hit=72
+          ->  WindowAgg  (cost=0.15..37.50 rows=1000 width=56) (actual time=0.219..0.551 rows=1000.00 loops=1)
+                Window: w1 AS (ORDER BY prefix.record_offset)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=72
+                ->  CTE Scan on prefix  (cost=0.00..20.00 rows=1000 width=16) (actual time=0.215..0.348 rows=1000.00 loops=1)
+                      Storage: Memory  Maximum Storage: 56kB
+                      Buffers: shared hit=72
+  InitPlan 3
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.731..0.731 rows=1.00 loops=1)
+          Buffers: shared hit=72
+          ->  CTE Scan on included  (cost=0.00..6.74 rows=337 width=0) (actual time=0.220..0.703 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+                Buffers: shared hit=72
+  InitPlan 4
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.057..0.058 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_1  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.032 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 5
+    ->  Aggregate  (cost=22.50..22.51 rows=1 width=8) (actual time=0.059..0.059 rows=1.00 loops=1)
+          ->  CTE Scan on prefix prefix_2  (cost=0.00..20.00 rows=1000 width=0) (actual time=0.000..0.032 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 56kB
+  InitPlan 6
+    ->  Aggregate  (cost=7.58..7.60 rows=1 width=8) (actual time=0.063..0.063 rows=1.00 loops=1)
+          ->  CTE Scan on included included_1  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 7
+    ->  Aggregate  (cost=7.58..7.59 rows=1 width=8) (actual time=0.058..0.058 rows=1.00 loops=1)
+          ->  CTE Scan on included included_2  (cost=0.00..6.74 rows=337 width=0) (actual time=0.000..0.032 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 8
+    ->  Aggregate  (cost=7.59..7.60 rows=1 width=32) (actual time=0.064..0.064 rows=1.00 loops=1)
+          ->  CTE Scan on included included_3  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.033 rows=1000.00 loops=1)
+                Storage: Memory  Maximum Storage: 71kB
+  InitPlan 9
+    ->  Sort  (cost=252.73..252.80 rows=27 width=8) (actual time=1.158..1.181 rows=1000.00 loops=1)
+          Sort Key: winners.record_offset
+          Sort Method: quicksort  Memory: 25kB
+          Buffers: shared hit=3000
+          ->  Subquery Scan on winners  (cost=251.68..252.09 rows=27 width=8) (actual time=0.961..1.097 rows=1000.00 loops=1)
+                Buffers: shared hit=3000
+                ->  Unique  (cost=251.68..251.82 rows=27 width=17) (actual time=0.961..1.051 rows=1000.00 loops=1)
+                      Buffers: shared hit=3000
+                      ->  Sort  (cost=251.68..251.75 rows=27 width=17) (actual time=0.961..0.984 rows=1000.00 loops=1)
+                            Sort Key: r.key, r.record_offset DESC
+                            Sort Method: quicksort  Memory: 64kB
+                            Buffers: shared hit=3000
+                            ->  Nested Loop  (cost=0.29..251.04 rows=27 width=17) (actual time=0.005..0.838 rows=1000.00 loops=1)
+                                  Buffers: shared hit=3000
+                                  ->  CTE Scan on included i  (cost=0.00..6.74 rows=337 width=8) (actual time=0.000..0.037 rows=1000.00 loops=1)
+                                        Storage: Memory  Maximum Storage: 71kB
+                                  ->  Memoize  (cost=0.29..2.79 rows=1 width=17) (actual time=0.001..0.001 rows=1.00 loops=1000)
+                                        Cache Key: i.record_offset
+                                        Cache Mode: logical
+                                        Hits: 0  Misses: 1000  Evictions: 0  Overflows: 0  Memory Usage: 119kB
+                                        Buffers: shared hit=3000
+                                        ->  Index Scan using topic_13_w1_pkey on topic_13_w1 r  (cost=0.28..2.78 rows=1 width=17) (actual time=0.000..0.000 rows=1.00 loops=1000)
+                                              Index Cond: ((partition_id = 0) AND (record_offset = i.record_offset))
+                                              Index Searches: 1000
+                                              Buffers: shared hit=3000
+Planning:
+  Buffers: shared hit=32
+Planning Time: 0.165 ms
+Execution Time: 2.312 ms
+
+actual publication DELETE (rolled back) value=8192 changes=5000
+Delete on compacted_13 b  (cost=305.90..897.02 rows=0 width=0) (actual time=10.085..10.085 rows=0.00 loops=1)
+  Buffers: shared hit=16004
+  WAL: records=250 bytes=13500
+  ->  Nested Loop  (cost=305.90..897.02 rows=1 width=18) (actual time=9.690..10.040 rows=250.00 loops=1)
+        Buffers: shared hit=15754
+        ->  Hash Join  (cost=305.50..894.63 rows=1 width=36) (actual time=3.058..7.239 rows=5000.00 loops=1)
+              Hash Cond: ((b.partition_id = r.partition_id) AND (b.key_hash = sha256(r.key)) AND (b.key = r.key))
+              Buffers: shared hit=504
+              ->  Seq Scan on compacted_13 b  (cost=0.00..448.50 rows=11250 width=52) (actual time=0.002..0.751 rows=11250.00 loops=1)
+                    Buffers: shared hit=336
+              ->  Hash  (cost=218.00..218.00 rows=5000 width=35) (actual time=3.042..3.042 rows=5000.00 loops=1)
+                    Buckets: 8192  Batches: 1  Memory Usage: 421kB
+                    Buffers: shared hit=168
+                    ->  Seq Scan on topic_13_w1 r  (cost=0.00..218.00 rows=5000 width=35) (actual time=0.001..0.334 rows=5000.00 loops=1)
+                          Buffers: shared hit=168
+        ->  Index Scan using compaction_candidates_pkey on compaction_candidates c  (cost=0.41..2.37 rows=1 width=26) (actual time=0.000..0.000 rows=0.05 loops=5000)
+              Index Cond: ((topic_id = '13'::bigint) AND (job_id = '20'::bigint) AND (partition_id = r.partition_id) AND (record_offset = r.record_offset))
+              Filter: (r.window_id = window_id)
+              Index Searches: 5000
+              Buffers: shared hit=15250
+Planning:
+  Buffers: shared hit=73
+Planning Time: 0.259 ms
+Execution Time: 10.139 ms
+
+value=8192 replacement=256 changes=5000
+Sort  (cost=273.37..273.42 rows=20 width=156) (actual time=0.109..0.112 rows=32.00 loops=1)
+  Sort Key: compacted_13.record_offset
+  Sort Method: quicksort  Memory: 27kB
+  Buffers: shared hit=106 read=1
+  CTE args
+    ->  Result  (cost=0.00..0.01 rows=1 width=29) (actual time=0.000..0.001 rows=1.00 loops=1)
+  CTE frontier
+    ->  Nested Loop  (cost=0.15..9.97 rows=1 width=8) (actual time=0.005..0.006 rows=1.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on args a_1  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Index Scan using compaction_frontiers_pkey on compaction_frontiers f  (cost=0.15..8.17 rows=1 width=12) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 13) AND (partition_id = a_1.partition_id))
+                Index Searches: 1
+                Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.29..3.65 rows=1 width=24) (actual time=0.019..0.027 rows=32.00 loops=1)
+          Buffers: shared hit=4 read=1
+          ->  CTE Scan on frontier f_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.005..0.006 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Nested Loop  (cost=0.29..3.62 rows=1 width=24) (actual time=0.013..0.020 rows=32.00 loops=1)
+                Buffers: shared hit=2 read=1
+                ->  CTE Scan on args a_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.29..3.59 rows=1 width=24) (actual time=0.013..0.017 rows=32.00 loops=1)
+                      Buffers: shared hit=2 read=1
+                      ->  Index Scan using compacted_13_pkey on compacted_13 compacted_13_1  (cost=0.29..46.61 rows=14 width=24) (actual time=0.013..0.016 rows=32.00 loops=1)
+                            Index Cond: ((partition_id = a_2.partition_id) AND (record_offset >= a_2.cursor) AND (record_offset < f_1.next_offset))
+                            Index Searches: 1
+                            Buffers: shared hit=2 read=1
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.72..125.87 rows=125 width=24) (actual time=0.011..0.012 rows=0.00 loops=1)
+          Buffers: shared hit=6
+          ->  CTE Scan on frontier f_2  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Nested Loop  (cost=0.72..124.60 rows=125 width=24) (actual time=0.011..0.011 rows=0.00 loops=1)
+                Buffers: shared hit=6
+                ->  CTE Scan on args a_3  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                      Storage: Memory  Maximum Storage: 17kB
+                ->  Limit  (cost=0.72..123.33 rows=125 width=24) (actual time=0.010..0.011 rows=0.00 loops=1)
+                      Buffers: shared hit=6
+                      ->  Merge Append  (cost=0.72..1227.80 rows=1251 width=24) (actual time=0.010..0.010 rows=0.00 loops=1)
+                            Sort Key: topic_13_4.record_offset, topic_13_4.window_id
+                            Buffers: shared hit=6
+                            ->  Index Scan using topic_13_w0_pkey on topic_13_w0 topic_13_5  (cost=0.29..533.11 rows=833 width=24) (actual time=0.005..0.005 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_13_w1_pkey on topic_13_w1 topic_13_6  (cost=0.29..670.34 rows=417 width=24) (actual time=0.003..0.003 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+                            ->  Index Scan using topic_13_w2_pkey on topic_13_w2 topic_13_7  (cost=0.13..8.16 rows=1 width=24) (actual time=0.002..0.002 rows=0.00 loops=1)
+                                  Index Cond: ((partition_id = a_3.partition_id) AND (record_offset >= GREATEST(a_3.cursor, f_2.next_offset)))
+                                  Index Searches: 1
+                                  Buffers: shared hit=2
+  CTE candidates
+    ->  Limit  (cost=7.57..7.60 rows=13 width=24) (actual time=0.048..0.050 rows=32.00 loops=1)
+          Buffers: shared hit=10 read=1
+          InitPlan 5
+            ->  CTE Scan on args  (cost=0.00..0.02 rows=1 width=4) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          ->  Sort  (cost=7.55..7.86 rows=126 width=24) (actual time=0.047..0.048 rows=32.00 loops=1)
+                Sort Key: base_prefix.record_offset
+                Sort Method: quicksort  Memory: 26kB
+                Buffers: shared hit=10 read=1
+                ->  Append  (cost=0.00..3.15 rows=126 width=24) (actual time=0.020..0.043 rows=32.00 loops=1)
+                      Buffers: shared hit=10 read=1
+                      ->  CTE Scan on base_prefix  (cost=0.00..0.02 rows=1 width=24) (actual time=0.020..0.030 rows=32.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                            Buffers: shared hit=4 read=1
+                      ->  CTE Scan on recent_prefix  (cost=0.00..2.50 rows=125 width=24) (actual time=0.011..0.011 rows=0.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                            Buffers: shared hit=6
+  ->  Nested Loop  (cost=0.32..125.83 rows=20 width=156) (actual time=0.056..0.105 rows=32.00 loops=1)
+        Buffers: shared hit=106 read=1
+        ->  Nested Loop  (cost=0.04..0.86 rows=5 width=28) (actual time=0.053..0.068 rows=32.00 loops=1)
+              Join Filter: (((sum(candidates.bytes) OVER w1) <= (a.max_bytes)::numeric) OR (((row_number() OVER w1) = 1) AND a.oversized))
+              Buffers: shared hit=10 read=1
+              ->  CTE Scan on args a  (cost=0.00..0.02 rows=1 width=13) (actual time=0.001..0.001 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  WindowAgg  (cost=0.04..0.49 rows=13 width=64) (actual time=0.050..0.063 rows=32.00 loops=1)
+                    Window: w1 AS (ORDER BY candidates.record_offset ROWS UNBOUNDED PRECEDING)
+                    Storage: Memory  Maximum Storage: 17kB
+                    Buffers: shared hit=10 read=1
+                    ->  CTE Scan on candidates  (cost=0.00..0.26 rows=13 width=24) (actual time=0.048..0.053 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 18kB
+                          Buffers: shared hit=10 read=1
+        ->  Append  (cost=0.29..24.95 rows=4 width=148) (actual time=0.001..0.001 rows=1.00 loops=32)
+              Buffers: shared hit=96
+              ->  Result  (cost=0.29..8.30 rows=1 width=139) (actual time=0.001..0.001 rows=1.00 loops=32)
+                    One-Time Filter: (candidates.window_id IS NULL)
+                    Buffers: shared hit=96
+                    ->  Index Scan using compacted_13_pkey on compacted_13  (cost=0.29..8.30 rows=1 width=139) (actual time=0.001..0.001 rows=1.00 loops=32)
+                          Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset))
+                          Index Searches: 32
+                          Buffers: shared hit=96
+              ->  Append  (cost=0.29..16.63 rows=3 width=151) (actual time=0.000..0.000 rows=0.00 loops=32)
+                    ->  Result  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_13_w0_pkey on topic_13_w0 topic_13_1  (cost=0.29..8.31 rows=1 width=49) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.28..8.30 rows=1 width=291) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Index Scan using topic_13_w1_pkey on topic_13_w1 topic_13_2  (cost=0.28..8.30 rows=1 width=291) (never executed)
+                                Index Cond: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+                                Index Searches: 0
+                    ->  Result  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                          One-Time Filter: (candidates.window_id IS NOT NULL)
+                          ->  Seq Scan on topic_13_w2 topic_13_3  (cost=0.00..0.00 rows=1 width=112) (never executed)
+                                Filter: ((partition_id = a.payload_partition) AND (record_offset = candidates.record_offset) AND (window_id = candidates.window_id))
+Planning:
+  Buffers: shared hit=104 read=2
+Planning Time: 0.442 ms
+Execution Time: 0.184 ms
