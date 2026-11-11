@@ -25,6 +25,7 @@ kotlin {
 val flywayVersion = "13.12.1"
 
 dependencies {
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
     runtimeOnly("org.postgresql:postgresql:42.7.14")

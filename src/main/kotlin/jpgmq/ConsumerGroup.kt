@@ -3,12 +3,12 @@ package jpgmq
 import java.time.Duration
 import java.util.UUID
 
-internal enum class InitialOffset { EARLIEST, LATEST }
+public enum class InitialOffset { EARLIEST, LATEST }
 
-internal data class GroupConfig(
-    val name: String,
-    val initialOffset: InitialOffset = InitialOffset.LATEST,
-    val lease: Duration = Duration.ofSeconds(30),
+public data class GroupConfig(
+    public val name: String,
+    public val initialOffset: InitialOffset = InitialOffset.LATEST,
+    public val lease: Duration = Duration.ofSeconds(30),
 ) {
     init {
         require(groupNamePattern.matches(name) && name != "." && name != "..") { "Invalid consumer group name." }

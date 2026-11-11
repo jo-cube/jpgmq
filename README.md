@@ -5,8 +5,9 @@ Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordin
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
-consumer-group coordination, and durable group progress. Public consumers, window
-rotation, retention maintenance, compaction, and asynchronous buffering are not implemented.
+consumer-group coordination, durable group progress, and a synchronous public consumer
+with automatic membership maintenance. Window rotation, retention maintenance,
+compaction, and asynchronous producer buffering are not implemented.
 
 ## Initialize and publish
 
@@ -63,6 +64,70 @@ value is used. Fixed vectors from the original SMHasher implementation test both
 tails and high bytes. Null keys use a per-publisher round robin with a random
 initial partition. An explicit `PublishRecord.partition` overrides either choice.
 
+## Consume and commit
+
+```kotlin
+val group = GroupConfig("billing", InitialOffset.EARLIEST)
+Consumer(dataSource, topic, group).use { consumer ->
+    while (running) {
+        val batch = consumer.poll() // defaults: 256 records, 1 MiB, up to 100 ms idle wait
+        process(batch.records)
+        consumer.commit(batch)
+    }
+}
+```
+
+Initialize the schema before construction. Construction creates/matches the durable
+one-topic group and joins with a fresh `memberId`. Every consumer using that group
+must supply matching configuration. `InitialOffset.LATEST` is the default; missing
+partition positions initialize on their first successful poll. `EARLIEST` replays
+from zero. Reassignment resumes existing durable positions without recalculating them.
+
+A consumer permits **one outstanding nonempty batch**. Commit it before polling
+again; retry processing that same batch, or close/recreate the consumer to replay
+uncommitted work. There is no arbitrary-offset or partial-batch acknowledgement API.
+`batch.nextOffsets` contains exclusive boundaries only for partitions represented
+by its records. Repeated commits are idempotent while their generations remain valid,
+even after later batches commit. Empty batches acknowledge nothing; first polling
+may initialize unset positions, but empty polls do not advance initialized positions.
+The record collection and boundary map are unmodifiable. Binary buffers and header
+contents belong to the delivery and remain mutable; changing them cannot alter its
+private commit boundaries. `ConsumerRecord` uses object identity, not binary value equality.
+
+Every read sweep discovers assignments under the existing shared group fence and
+performs all partition reads on that same short transaction. Reassignment waits for
+read completion. A batch can become stale immediately afterwards, including during
+application processing. A stale commit throws `OwnershipLostException`, atomically
+rejects the entire batch, and discards local cursors so subsequent polls replay from
+durable positions. If membership itself expired, the instance must be recreated.
+No connection, transaction, or ownership lock remains held during processing or idle
+poll waits. Use one caller for `poll`/`commit`; `close` is safe from another thread.
+
+One managed coroutine renews membership and reconciles assignments every lease/3
+(default 10 seconds). It uses shared `Dispatchers.IO` workers and separate short
+transactions, with no thread or connection per partition. The default scope belongs
+to the consumer; optionally pass `scope = applicationScope` to parent its lifecycle.
+Parent cancellation stops the consumer and attempts graceful leave. Closing cancels
+only its own jobs, aborts active owned connections, waits for cleanup, and never
+closes the DataSource or cancels the caller's scope. Supply clean independent writable
+`READ COMMITTED` connections with bounded acquisition/network timeouts; allow capacity
+for foreground work and maintenance concurrently (at most two connections per consumer).
+Statements are capped at five seconds, preserving a stricter caller timeout.
+
+Unexpected database/maintenance failures stop the instance. The cause is available
+as `consumer.failure`; subsequent operations and close surface `ConsumerFailedException`.
+Close the failed instance and construct a new one after recovery. There is no silent
+membership revival or automatic application retry. If leave cannot reach PostgreSQL,
+lease expiry and another member's reconciliation recover its partitions.
+
+`ConsumerCommitException.outcome` distinguishes `NOT_COMMITTED`, `UNKNOWN` (commit
+response lost), and `COMMITTED` (acknowledged commit followed by cleanup failure).
+Unknown outcomes require inspecting/recovering durable state, not assuming rollback.
+Processing exceptions never commit automatically. Delivery is **at least once** from
+the initialized position; crashes, rebalances, and failed commits can cause replay.
+These guarantees do not provide exactly-once processing or protect external side effects.
+See [consumer cost observations](benchmarks/consumer-baseline.md).
+
 ## Transactions and visibility
 
 Publishing validates and encodes inputs before borrowing a connection. It locks
@@ -104,8 +169,8 @@ internal visibility is an API boundary, not a database security boundary.
 
 ## Internal reading foundation
 
-`PartitionReader` and `PartitionPoller` are internal until consumer ownership and
-commit contracts exist. Reads select one logical partition from an **inclusive**
+`PartitionReader` and `PartitionPoller` are internal building blocks used by the
+public consumer and integration tools. Reads select one logical partition from an **inclusive**
 start offset, in increasing offset order. The exclusive next cursor is the last
 returned offset plus one; an empty result preserves the input cursor. Gaps are
 crossed by reading the next stored offset, never by adding the record count or
@@ -126,7 +191,9 @@ The existing primary-key indexes provide ordered scans across physical windows;
 no extra indexes or schema changes are needed. Under PostgreSQL statement snapshots
 and the publisher's commit-order locks, advancing past returned records cannot
 skip a pending lower publication. The source must supply clean auto-commit
-connections; no reader transaction spans calls or waits.
+connections for standalone reads. The public consumer uses their caller-connection
+variant inside its fenced read transaction; no read transaction spans application
+processing or idle waits.
 
 A poller owns an in-memory cursor per selected partition and applies global record
 and byte limits. It rotates its first partition each call to prevent starvation;
@@ -299,7 +366,8 @@ Install JDK 25 and Docker with Compose. The checksum-verified wrapper pins Gradl
 9.7.1; Kotlin 2.4.21 targets JVM 25 for library and test code. Runtime dependencies
 are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, and Kotlin's standard
 library. Tests use JUnit Jupiter 6.1.3. JDBC directly serves the publishing hot path;
-there is no JDBI, coroutine runtime, pool, or logging binding dependency.
+there is no JDBI, bundled pool, or logging binding. Kotlin coroutines 1.11.0 serves
+the consumer lifecycle and is exposed transitively for optional scope integration.
 
 ```sh
 ./gradlew assemble                 # no database required

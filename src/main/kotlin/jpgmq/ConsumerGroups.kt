@@ -119,6 +119,31 @@ internal object ConsumerGroups {
         }
     }
 
+    // The same shared group fence used by lockOwnership, with current assignment discovery.
+    // NULL means no live membership; an empty map means a live member with no partitions.
+    @JvmSynthetic
+    fun lockAssignments(connection: Connection, member: GroupMember): Map<Int, Long>? {
+        requireTransaction(connection)
+        lockGroup(connection, member.groupId, shared = true)
+        return connection.prepareStatement("""
+            SELECT a.partition_id, a.generation FROM jpgmq.group_members m
+            LEFT JOIN jpgmq.group_assignments a USING (group_id, member_id)
+            WHERE m.group_id = ? AND m.member_id = ? AND m.lease_until > clock_timestamp()
+            ORDER BY a.partition_id
+        """.trimIndent()).use { statement ->
+            statement.setLong(1, member.groupId)
+            statement.setObject(2, member.id)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) null else buildMap {
+                    do {
+                        val partition = rows.getInt(1)
+                        if (!rows.wasNull()) put(partition, rows.getLong(2))
+                    } while (rows.next())
+                }
+            }
+        }
+    }
+
     // A successful check pins ownership until this transaction ends, including if the lease expires.
     // Reassignment waits on the group lock. Never execute application processing while holding it.
     @JvmSynthetic
