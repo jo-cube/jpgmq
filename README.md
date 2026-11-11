@@ -5,9 +5,9 @@ Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordin
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
-consumer-group coordination, durable group progress, and a synchronous public consumer
-with automatic membership maintenance. Window rotation, retention maintenance,
-compaction, and asynchronous producer buffering are not implemented.
+consumer-group coordination, durable group progress, a synchronous public consumer
+with automatic membership maintenance, and internal storage-window rotation.
+Retention maintenance, compaction, and asynchronous producer buffering are not implemented.
 
 ## Initialize and publish
 
@@ -331,9 +331,48 @@ An insert trigger provisions the log and initial window in the topic transaction
 V3 also provisions existing V2 topics without resetting their counters.
 
 `jpgmq.storage_windows` registers windows; `topics.active_window` references a valid
-window through a deferred foreign key. Writers hold a shared lock on that pointer
-until commit, so a future window change must wait for in-flight appends. No rotation
-or background worker runs in this milestone.
+window through a deferred foreign key. Window management remains internal, with
+no automatic rotation schedule or background maintenance.
+
+`StorageWindows.provision(connection, topic, window)` prepares and attaches the
+next empty physical partition. Commit that transaction before calling
+`StorageWindows.activate(connection, topic, window)` in another short transaction.
+Both require caller-owned `READ COMMITTED` transactions and never commit or close
+the connection. Explicit consecutive target IDs make repeated/concurrent attempts
+idempotent: `true` means this transaction changed state; already prepared/activated
+targets return `false`, including older targets after subsequent rotations. Targets
+must be between 1 and `Long.MAX_VALUE - 1`; skipping windows is rejected.
+
+Provisioning inserts metadata, creates a standalone table with matching constraints
+and indexes, then attaches it, atomically. A validated range check avoids an attach
+validation scan. PostgreSQL takes `SHARE UPDATE EXCLUSIVE` on the parent and
+`ACCESS EXCLUSIVE` on the new child; existing publishers/readers can proceed.
+`CREATE TABLE ... PARTITION OF` would instead take an exclusive parent lock.
+There is no default partition. Provisioning failure rolls back metadata and DDL
+together; an attached, prepared window survives an interrupted activation for retry.
+See [PostgreSQL's attach contract](https://www.postgresql.org/docs/18/sql-altertable.html).
+
+Activation takes `FOR NO KEY UPDATE` on the topic row, conflicting with publishers'
+existing `FOR SHARE` gate. After all earlier publishers finish, a separate statement
+captures every committed partition head. It seals the old window, activates the next,
+and changes the pointer in the same transaction. The transition becomes effective at
+commit; later publishers select the new window. Multi-partition batches cannot straddle
+a rotation. Activation performs no DDL and does not block ordinary readers or unrelated
+topics. Lock acquisition can wait on publishers; caller timeouts and prompt transaction
+completion bound operational waits. PostgreSQL row-lock admission is not a FIFO contract.
+As with offset allocation, sealing relies on the library write protocol, not protection
+against direct SQL by the schema owner. No per-record lifecycle trigger is added.
+
+Windows have `prepared`, `active`, or `sealed` state, creation (`opened_at`), activation,
+and seal timestamps; a partial unique index permits at most one active window per topic.
+`window_partition_ends` stores each partition's **exclusive committed end at sealing**,
+including empty partitions. The preceding window's ends give the next window's start
+boundaries; window zero starts at zero. Empty consecutive windows may share boundaries.
+These physical boundaries identify sealed maintenance candidates, **not replay floors**
+or permission to delete data. No replay floor or durable consumer position advances on
+rotation. Future reclamation must establish its replay-validity and compaction contracts
+before dropping any window. Readers continue scanning the parent across all windows,
+independently of the active write pointer; earliest/latest initialization is unchanged.
 
 The primary key `(partition_id, record_offset, window_id)` supports ordered offset
 reads without a second log index. PostgreSQL requires partitioned unique keys to
@@ -397,6 +436,9 @@ connections, several batch sizes, and contended/independent partition workloads.
 The `readBenchmark` task measures internal sequential polling, including a concurrent
 publisher case. The benchmark Compose override uses a disk-backed volume rather
 than tmpfs.
+`windowBenchmark` measures provisioning/activation and publishing with one versus
+multiple windows. See [window rotation measurements](benchmarks/window-baseline.md)
+for its setup, lock observations, and limitations.
 
 Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),

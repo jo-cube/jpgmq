@@ -363,8 +363,11 @@ class PublishingIntegrationTest {
     @Test
     fun `window pointer changes wait for append transactions and sequential reads span windows`() {
         installGate()
-        database.execute("CREATE TABLE ${table}_w1 PARTITION OF $table FOR VALUES FROM (1) TO (2)")
-        database.execute("INSERT INTO jpgmq.storage_windows (topic_id, window_id) VALUES (${topic.id}, 1)")
+        source.connection.use { connection ->
+            connection.autoCommit = false
+            StorageWindows.provision(connection, topic, 1)
+            connection.commit()
+        }
         source.connection.use { gate ->
             gate.autoCommit = false
             scalar(gate, "SELECT pg_advisory_xact_lock(91003)")
@@ -377,7 +380,9 @@ class PublishingIntegrationTest {
                 val writerPid = awaitBlocked("jpgmq-window-early", gatePid)
                 change = executor.submit {
                     namedSource("jpgmq-window-change").connection.use { connection ->
-                        connection.createStatement().use { it.execute("UPDATE jpgmq.topics SET active_window=1 WHERE id=${topic.id}") }
+                        connection.autoCommit = false
+                        StorageWindows.activate(connection, topic, 1)
+                        connection.commit()
                     }
                 }
                 awaitBlocked("jpgmq-window-change", writerPid)

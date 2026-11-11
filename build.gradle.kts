@@ -96,3 +96,12 @@ tasks.register<JavaExec>("readBenchmark") {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }
+
+tasks.register<JavaExec>("windowBenchmark") {
+    group = "verification"
+    description = "Measures PostgreSQL window provisioning/activation and publishing before/after rotation (seconds, trials, rotations)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.StorageWindowBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}

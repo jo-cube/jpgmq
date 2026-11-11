@@ -407,12 +407,14 @@ class ReadingIntegrationTest {
     fun `bounded scans use partition offset indexes across windows`() = database { db, source, topic ->
         db.execute("""
             INSERT INTO jpgmq.topic_${topic.id}(window_id,partition_id,record_offset,value)
-            SELECT 0,p,o,decode(repeat('ab',256),'hex') FROM generate_series(0,1) p CROSS JOIN generate_series(0,4999) o
+            SELECT 0,p,o,decode(repeat('ab',256),'hex') FROM generate_series(0,1) p CROSS JOIN generate_series(0,4999) o;
+            UPDATE jpgmq.partition_offsets SET next_offset=5000 WHERE topic_id=${topic.id}
         """.trimIndent())
         nextWindow(db, topic)
         db.execute("""
             INSERT INTO jpgmq.topic_${topic.id}(window_id,partition_id,record_offset,value)
             SELECT 1,p,o,decode(repeat('cd',256),'hex') FROM generate_series(0,1) p CROSS JOIN generate_series(5000,9999) o;
+            UPDATE jpgmq.partition_offsets SET next_offset=10000 WHERE topic_id=${topic.id};
             ANALYZE jpgmq.topic_${topic.id}
         """.trimIndent())
         source.connection.use { connection ->
@@ -448,11 +450,15 @@ class ReadingIntegrationTest {
         }
     }
 
-    private fun nextWindow(db: TestDatabase, topic: Topic) = db.execute("""
-        CREATE TABLE jpgmq.topic_${topic.id}_w1 PARTITION OF jpgmq.topic_${topic.id} FOR VALUES FROM (1) TO (2);
-        INSERT INTO jpgmq.storage_windows(topic_id,window_id) VALUES (${topic.id},1);
-        UPDATE jpgmq.topics SET active_window=1 WHERE id=${topic.id}
-    """.trimIndent())
+    private fun nextWindow(db: TestDatabase, topic: Topic) {
+        db.dataSource().connection.use { connection ->
+            connection.autoCommit = false
+            StorageWindows.provision(connection, topic, 1)
+            connection.commit()
+            StorageWindows.activate(connection, topic, 1)
+            connection.commit()
+        }
+    }
 
     private fun named(source: DataSource, name: String): DataSource = object : DataSource by source {
         override fun getConnection(): Connection = source.connection.apply {
