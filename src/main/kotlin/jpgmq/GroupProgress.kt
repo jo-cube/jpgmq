@@ -16,6 +16,58 @@ internal class StaleOwnershipException(member: GroupMember) : IllegalStateExcept
 // Values returned by writes are staged in the caller's transaction, not yet durably committed.
 internal object GroupProgress {
     @JvmSynthetic
+    fun reset(connection: Connection, group: String, partitions: Set<Int>, target: InitialOffset): Map<Int, Long> {
+        val ordered = partitions.toSortedSet()
+        val groupId = ConsumerGroups.lockForReset(connection, group, ordered)
+        val requested = connection.createArrayOf("integer", ordered.toTypedArray())
+        try {
+            val current = lockPositions(connection, groupId, requested)
+            check(current.size == ordered.size) { "Incomplete group assignment metadata." }
+            // An expired starting position is precisely what reset repairs. Lock floors without
+            // validating old progress, then sample all committed targets in one NEW snapshot.
+            ReplayFloors.forGroup(connection, groupId, current.mapValues { null })
+            val positions = connection.prepareStatement("""
+                SELECT a.partition_id, f.next_offset, p.next_offset FROM jpgmq.group_assignments a
+                JOIN jpgmq.replay_floors f USING (topic_id, partition_id)
+                JOIN jpgmq.partition_offsets p USING (topic_id, partition_id)
+                WHERE a.group_id = ? AND a.partition_id = ANY (?) ORDER BY a.partition_id
+            """.trimIndent()).use { statement ->
+                statement.setLong(1, groupId)
+                statement.setArray(2, requested)
+                statement.executeQuery().use { rows -> buildMap {
+                    while (rows.next()) {
+                        val floor = rows.getLong(2)
+                        val end = rows.getLong(3)
+                        check(floor in 0..end) { "Replay floor exceeds the committed partition end." }
+                        put(rows.getInt(1), if (target == InitialOffset.EARLIEST) floor else end)
+                    }
+                    check(size == ordered.size) { "Incomplete reset target metadata." }
+                } }
+            }
+            val values = connection.createArrayOf("bigint", ordered.map(positions::getValue).toTypedArray())
+            try {
+                connection.prepareStatement("""
+                    UPDATE jpgmq.group_assignments a
+                    SET next_offset = requested.next_offset, member_id = NULL,
+                        generation = CASE WHEN a.member_id IS NULL THEN a.generation ELSE a.generation + 1 END
+                    FROM unnest(?::integer[], ?::bigint[]) AS requested(partition_id, next_offset)
+                    WHERE a.group_id = ? AND a.partition_id = requested.partition_id
+                """.trimIndent()).use { statement ->
+                    statement.setArray(1, requested)
+                    statement.setArray(2, values)
+                    statement.setLong(3, groupId)
+                    check(statement.executeUpdate() == ordered.size) { "Incomplete offset reset; roll back the transaction." }
+                }
+            } finally {
+                values.free()
+            }
+            return positions
+        } finally {
+            requested.free()
+        }
+    }
+
+    @JvmSynthetic
     fun initialize(connection: Connection, member: GroupMember, generations: Map<Int, Long>): Map<Int, Long> {
         if (!ConsumerGroups.lockOwnership(connection, member, generations)) throw StaleOwnershipException(member)
         val partitions = connection.createArrayOf("integer", generations.keys.sorted().toTypedArray())

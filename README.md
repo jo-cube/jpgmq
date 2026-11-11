@@ -7,8 +7,8 @@ Implemented: Flyway initialization, topic metadata, transactional offsets, windo
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
 consumer-group coordination, durable group progress, a synchronous public consumer
 with automatic membership maintenance, internal storage-window rotation, and
-window-based retention/replay floors for non-compacted topics. Compaction and
-asynchronous producer buffering are not implemented.
+window-based retention/replay floors for non-compacted topics, and explicit group
+offset reset. Compaction and asynchronous producer buffering are not implemented.
 
 ## Initialize and publish
 
@@ -127,9 +127,75 @@ lease expiry and another member's reconciliation recover its partitions.
 response lost), and `COMMITTED` (acknowledged commit followed by cleanup failure).
 Unknown outcomes require inspecting/recovering durable state, not assuming rollback.
 Processing exceptions never commit automatically. Delivery is **at least once** from
-the initialized position; crashes, rebalances, and failed commits can cause replay.
+the initialized or explicitly reset position; crashes, rebalances, and failed commits can cause replay.
 These guarantees do not provide exactly-once processing or protect external side effects.
 See [consumer cost observations](benchmarks/consumer-baseline.md).
+
+## Reset group progress
+
+`Jpgmq.resetOffsets(connection, group, partitions, target)` explicitly resets selected
+partitions of an **existing group**, addressed by its globally unique name. The
+nonempty partition set and `InitialOffset.EARLIEST`/`LATEST` target are required.
+Earliest selects each current replay floor; latest selects each committed partition
+end. It permits forward/backward movement and can initialize unset positions, without
+changing the group's initialization policy or unselected progress/assignments.
+The returned map contains exclusive next offsets, **staged until the caller commits**.
+
+Selected partitions must have no live owner. Stop consumers that could own them;
+leaving one consumer may immediately assign its partitions to another group member.
+Expired assignments can be reset without joining a new consumer or reconciling the
+whole group: reset clears only selected expired owners and increments their fencing
+generations. Already unowned assignments keep their generations. It does not delete
+member rows or change unrelated assignments. A live owner rejects the entire request
+with `IllegalStateException`; invalid groups/partitions/empty requests raise
+`IllegalArgumentException`.
+
+For retention-gap recovery, observe the failure, stop the failed instance and other
+group members that could take the selected partition, explicitly reset, then create
+a new consumer using the same topic/group configuration. Public consumer failures
+provide `topicId`, `group`, `partition`, `committedOffset`, `nextOffset`, and
+`replayFloor`; `committedOffset` is the durable starting position, not the delivered
+batch's end. Standalone internal reads have no group context, so `group` and
+`committedOffset` are null. `use` keeps the original failure primary if close also
+reports `ConsumerFailedException`; manual close can report that known terminal failure
+after cleanup. The failed consumer instance cannot be reused.
+
+After catching `gap` and stopping the consumers:
+
+```kotlin
+val positions = dataSource.connection.use { connection ->
+    connection.autoCommit = false
+    try {
+        val reset = Jpgmq.resetOffsets(
+            connection, group.name, setOf(gap.partition), InitialOffset.EARLIEST,
+        )
+        connection.commit()
+        reset
+    } catch (failure: Throwable) {
+        connection.rollback()
+        throw failure
+    }
+}
+// Create a new Consumer(dataSource, topic, group) and resume the poll/process/commit loop.
+```
+
+Use one group per short `READ COMMITTED` transaction. Reset takes the existing
+exclusive group fence, locks selected members in UUID order, then progress/floors in
+partition order. Lease classification uses fresh database time after member-lock waits.
+A new statement samples all targets after floor locks are acquired; pending producer
+allocations are excluded without locking publishers. One bulk update stages progress
+and any expired-owner fences. Group joins, rebalances, polls and commits serialize
+against the group fence; unrelated groups and unselected members' heartbeats proceed.
+An earlier validated commit must finish before reset; an outdated owner cannot commit
+afterward. Existing transaction-timeout rules apply, and caller timeouts are preserved.
+
+Reset never commits, rolls back, closes, or retains the caller's connection. Roll back
+after errors; savepoint rollback also undoes staged progress/fences. A lost commit
+response can be ambiguous: inspect durable state before deciding to retry, especially
+because another latest reset may select a later end. No automatic reset/retry occurs.
+Retention can invalidate a reset position again after its transaction finishes.
+Backward reset deliberately replays records; forward reset deliberately skips them.
+Neither choice restores or discards external application state automatically.
 
 ## Transactions and visibility
 
@@ -375,13 +441,11 @@ and network timeouts appropriate to the environment. See
 Readers and fenced progress operations share-lock floors through their transaction.
 Consumers therefore cannot validate an old floor and then silently read/commit after
 its invalidation. `EARLIEST` initializes at the locked floor; `LATEST` still samples
-the committed end on first initialization. Existing progress is never reset.
-A cursor below its floor raises public `RetentionGapException` with topic, partition,
-requested position, and floor, even on an empty poll. An outstanding batch can expire
-during processing; committing it then fails atomically. The consumer stops on that
-failure. Close it and explicitly choose recovery: a new group can start at earliest
-or latest; there is no group-reset API yet. Consumers at or above every relevant
-floor continue normally. Physical cleanup may lag published invalidation; surviving
+the committed end on first initialization. Retention never resets existing progress.
+A cursor below its floor raises public `RetentionGapException`, even on an empty poll.
+An outstanding batch can expire during processing; committing it then fails atomically.
+The consumer stops on that failure; use the explicit reset/restart sequence above.
+Consumers at or above every relevant floor continue normally. Physical cleanup may lag published invalidation; surviving
 expired rows do not make an invalid position replayable again.
 
 ## Physical storage and initialization

@@ -102,6 +102,55 @@ internal object ConsumerGroups {
         return members.any { it.id == member.id }
     }
 
+    @JvmSynthetic
+    fun lockForReset(connection: Connection, name: String, partitions: Set<Int>): Long {
+        requireTransaction(connection)
+        require(name.isNotBlank() && partitions.isNotEmpty() && partitions.all { it >= 0 }) {
+            "Reset requires a group name and nonempty, nonnegative logical partitions."
+        }
+        val groupId = connection.prepareStatement("""
+            SELECT g.id, t.partition_count, current_setting('transaction_isolation'), jpgmq.bound_group_transaction(g.lease_millis)
+            FROM jpgmq.consumer_groups g JOIN jpgmq.topics t ON t.id = g.topic_id
+            WHERE g.name = ? FOR NO KEY UPDATE OF g
+        """.trimIndent()).use { statement ->
+            statement.setString(1, name)
+            statement.executeQuery().use { rows ->
+                require(rows.next()) { "Unknown consumer group: '$name'." }
+                require(rows.getString(3) == "read committed") { "Offset reset requires READ COMMITTED isolation." }
+                require(partitions.all { it < rows.getInt(2) }) { "Invalid logical partition for group '$name'." }
+                rows.getLong(1)
+            }
+        }
+        val requested = connection.createArrayOf("integer", partitions.sorted().toTypedArray())
+        try {
+            // Same group -> UUID-ordered member locking as rebalance. Heartbeats cannot
+            // change the selected owners' leases while the next statement classifies them.
+            connection.prepareStatement("""
+                SELECT m.member_id FROM jpgmq.group_members m WHERE m.group_id = ? AND m.member_id IN (
+                    SELECT member_id FROM jpgmq.group_assignments WHERE group_id = ? AND partition_id = ANY (?)
+                ) ORDER BY m.member_id FOR UPDATE
+            """.trimIndent()).use { statement ->
+                statement.setLong(1, groupId)
+                statement.setLong(2, groupId)
+                statement.setArray(3, requested)
+                statement.executeQuery().use { rows -> while (rows.next()) { } }
+            }
+            val active = connection.prepareStatement("""
+                SELECT a.partition_id FROM jpgmq.group_assignments a JOIN jpgmq.group_members m USING (group_id, member_id)
+                WHERE a.group_id = ? AND a.partition_id = ANY (?) AND m.lease_until > clock_timestamp()
+                ORDER BY a.partition_id
+            """.trimIndent()).use { statement ->
+                statement.setLong(1, groupId)
+                statement.setArray(2, requested)
+                statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getInt(1)) } }
+            }
+            check(active.isEmpty()) { "Group '$name' partitions $active still have active owners; stop those consumers or wait for lease expiry before resetting." }
+        } finally {
+            requested.free()
+        }
+        return groupId
+    }
+
     // Inspection is a snapshot, not an authority check; returned generations may already be stale.
     @JvmSynthetic
     fun assignments(connection: Connection, group: ConsumerGroup): List<PartitionOwnership> {

@@ -136,6 +136,11 @@ public class Consumer(
                     throw error
                 }
                 ConsumerBatch(emptyList(), origin, emptyMap())
+            } catch (error: RetentionGapException) {
+                resetPolling()
+                val failure = error.forGroup(definition.config.name)
+                operationalFailure(failure)
+                throw failure
             } catch (error: Throwable) {
                 resetPolling()
                 operationalFailure(error)
@@ -170,6 +175,10 @@ public class Consumer(
             pending = null
             resetPolling() // Atomic rejection means even unchanged partitions must replay their uncommitted data.
             throw OwnershipLostException("Batch ownership was revoked or expired; poll again for current assignments.", error)
+        } catch (error: RetentionGapException) {
+            val failure = error.forGroup(definition.config.name)
+            operationalFailure(failure)
+            throw failure
         } catch (error: Throwable) {
             if (error is ConsumerCommitException && error.outcome == ConsumerCommitOutcome.COMMITTED) acknowledge(batch)
             operationalFailure(error)

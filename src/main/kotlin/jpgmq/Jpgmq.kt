@@ -7,6 +7,10 @@ import java.time.Duration
 import javax.sql.DataSource
 
 public object Jpgmq {
+    /** Resets selected inactive group partitions; results become durable when the caller commits. */
+    public fun resetOffsets(connection: Connection, group: String, partitions: Set<Int>, target: InitialOffset): Map<Int, Long> =
+        GroupProgress.reset(connection, group, partitions, target)
+
     /** Initializes jpgmq using borrowed connections; the caller retains ownership of [dataSource]. */
     public fun initialize(dataSource: DataSource) {
         dataSource.connection.use { connection ->

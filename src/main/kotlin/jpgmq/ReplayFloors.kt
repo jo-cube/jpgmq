@@ -8,10 +8,18 @@ public class RetentionGapException internal constructor(
     public val partition: Int,
     public val nextOffset: Long,
     public val replayFloor: Long,
+    public val group: String? = null,
+    public val committedOffset: Long? = null,
 ) : IllegalStateException(
-    "Topic $topicId partition $partition cursor $nextOffset is below replay floor $replayFloor; " +
-        "history has expired. Explicitly reset group progress before resuming; automatic reset is not supported.",
-)
+    "Topic $topicId${group?.let { " group '$it'" } ?: ""} partition $partition cursor $nextOffset is below replay floor $replayFloor; " +
+        "history has expired. Explicitly reset group progress to EARLIEST or LATEST after stopping affected consumers, then create a new consumer.",
+) {
+    // At a public poll boundary there is no uncommitted delivery: one outstanding batch
+    // must be committed before polling again. Its starting cursor is durable progress.
+    @JvmSynthetic
+    internal fun forGroup(name: String): RetentionGapException =
+        RetentionGapException(topicId, partition, nextOffset, replayFloor, name, nextOffset).also { it.initCause(this) }
+}
 
 internal object ReplayFloors {
     @JvmSynthetic
