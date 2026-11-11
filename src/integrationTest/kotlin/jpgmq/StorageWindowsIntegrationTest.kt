@@ -421,8 +421,10 @@ class StorageWindowsIntegrationTest {
                 .locations("classpath:jpgmq/db/migration").target("5").load().migrate()
             val legacy = transaction(oldSource) { Jpgmq.createTopic(it, TopicConfig("legacy", 1)) }
             Publisher(oldSource, legacy).publish(PublishRecord(byteArrayOf(7), partition = 0))
-            Consumer(oldSource, legacy, GroupConfig("legacy-group", InitialOffset.EARLIEST)).use { consumer ->
-                consumer.commit(consumer.poll(wait = Duration.ZERO))
+            // Seed V5 durable progress with V5 SQL; today's reader requires the replay-floor migration.
+            transaction(oldSource) { connection ->
+                val group = ConsumerGroups.create(connection, legacy, GroupConfig("legacy-group", InitialOffset.EARLIEST))
+                connection.createStatement().use { it.execute("UPDATE jpgmq.group_assignments SET next_offset=1 WHERE group_id=${group.id}") }
             }
             val opened = old.query("SELECT opened_at::text FROM jpgmq.storage_windows").single()
             Jpgmq.initialize(oldSource)

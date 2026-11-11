@@ -6,8 +6,9 @@ Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordin
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
 record storage, synchronous single/batch publishing, internal bounded reads/polling,
 consumer-group coordination, durable group progress, a synchronous public consumer
-with automatic membership maintenance, and internal storage-window rotation.
-Retention maintenance, compaction, and asynchronous producer buffering are not implemented.
+with automatic membership maintenance, internal storage-window rotation, and
+window-based retention/replay floors for non-compacted topics. Compaction and
+asynchronous producer buffering are not implemented.
 
 ## Initialize and publish
 
@@ -55,8 +56,9 @@ Names are case-sensitive: 1–249 ASCII letters, digits, `.`, `_`, or `-`, exclu
 returns the same identity/configuration, including under concurrency; conflicts
 throw `IllegalArgumentException`. `compacted` defaults to `false`. Retention is a
 positive whole-millisecond `java.time.Duration` fitting a `Long`, or `null` for
-unlimited. Compaction and retention are currently metadata only. Compacted topics
-require non-null keys; empty keys and keyed tombstones remain valid.
+unlimited. Internal maintenance applies retention to complete sealed windows of
+non-compacted topics. Compacted-topic retention/compaction are not implemented.
+Compacted topics require non-null keys; empty keys and keyed tombstones remain valid.
 
 Keys use **MurmurHash3_x86_32, seed 0**, with little-endian blocks. The partition is
 `Integer.remainderUnsigned(hash, partitionCount)`; no sign-bit masking or absolute
@@ -81,7 +83,8 @@ Initialize the schema before construction. Construction creates/matches the dura
 one-topic group and joins with a fresh `memberId`. Every consumer using that group
 must supply matching configuration. `InitialOffset.LATEST` is the default; missing
 partition positions initialize on their first successful poll. `EARLIEST` replays
-from zero. Reassignment resumes existing durable positions without recalculating them.
+from the current replay floor (initially zero). Reassignment resumes existing
+durable positions without recalculating them.
 
 A consumer permits **one outstanding nonempty batch**. Commit it before polling
 again; retry processing that same batch, or close/recreate the consumer to replay
@@ -188,11 +191,14 @@ reads; they are not deeply immutable.
 One SQL statement sizes a count-bounded candidate prefix, then fetches only the
 payloads in the byte-bounded prefix. Both phases share the statement snapshot.
 The existing primary-key indexes provide ordered scans across physical windows;
-no extra indexes or schema changes are needed. Under PostgreSQL statement snapshots
+no additional log index is needed. Under PostgreSQL statement snapshots
 and the publisher's commit-order locks, advancing past returned records cannot
 skip a pending lower publication. The source must supply clean auto-commit
-connections for standalone reads. The public consumer uses their caller-connection
-variant inside its fenced read transaction; no read transaction spans application
+connections for standalone reads, which set `READ COMMITTED` and own a short
+transaction. A preceding query validates and share-locks the replay floor through
+read completion. Polls validate all selected cursors together in partition order,
+including partitions omitted by the result budget. The public consumer uses the
+same protocol inside its fenced read transaction; no transaction spans application
 processing or idle waits.
 
 A poller owns an in-memory cursor per selected partition and applies global record
@@ -282,7 +288,7 @@ assignment row's nullable `next_offset`, using existing identities/constraints a
 indexes. Assignment changes preserve it; no extra timestamps or generation copies
 are written. Repeated initialization returns existing progress without updating it.
 
-`EARLIEST` is zero for current append-only logs, including sparse histories.
+`EARLIEST` uses the current replay floor, including sparse histories.
 `LATEST` samples the transactional partition counter's **committed** end at the
 initialization UPDATE statement's snapshot, after acquiring progress locks. This is
 first successful initialization, not group creation, assignment time, or transaction
@@ -290,9 +296,9 @@ commit time. All newly initialized partitions in a request share that snapshot.
 An initialization rolled back is not successful and may be sampled again. Pending
 publications are excluded without blocking producers; publications committed after
 that snapshot remain readable from the saved cursor. No record count, physical
-window boundary, or separate record scan determines the position. Future replay
-watermarks and compacted-topic bootstrap must be defined before those features run;
-this milestone does not infer a replay floor from the minimum surviving record.
+window boundary, or separate record scan determines the latest position. Replay
+floors are locked before sampling ends; initialization cannot race their publication.
+Compacted-topic bootstrap remains undefined; retention never reclaims compacted logs.
 
 `commit(connection, member, offsets)` accepts `Map<Int, OffsetCommit>`, carrying a
 generation and exclusive next offset per partition. It validates ownership through
@@ -300,6 +306,8 @@ the existing shared group lock, then locks requested
 assignment/progress rows in partition order. A fresh statement after those lock waits
 samples committed ends. Every partition must be initialized and every requested
 cursor must be between its durable position and that committed end, inclusive.
+The durable starting position must also be at or beyond the locked replay floor;
+a stale batch cannot bridge expired history even if its requested end is valid.
 Positions may lie in gaps. All validation precedes one bulk update, so an invalid
 batch changes no progress. Only changed positions are updated; independent partitions
 and groups can progress concurrently. Successful validation pins authority through
@@ -321,6 +329,60 @@ was performed, provide exactly-once processing, or protect external side effects
 
 See [progress cost measurements](benchmarks/progress-baseline.md) for batch SQL
 counts and a PostgreSQL execution plan.
+
+## Internal retention and replay validity
+
+`Retention.reclaim(dataSource, topic)` attempts **at most one** oldest outstanding
+window and returns whether it completed cleanup. `false` includes no eligible work
+or another maintainer holding that window; it does not mean all maintenance is done.
+There is no scheduler. Compacted topics and unlimited retention are skipped.
+Connections must be clean, independent, and default to `READ COMMITTED`; at most two
+are borrowed during cleanup. The caller's `DataSource` is never closed.
+
+Eligibility uses database `clock_timestamp()` and elapsed milliseconds since sealing.
+The complete retention period must have elapsed **after the seal**, conservatively
+ensuring every append has its minimum lifetime. Retention may therefore exceed the
+configured duration substantially in long-lived windows. Active, prepared, and
+non-expired windows are preserved; window IDs are processed in order. Lagging durable
+group positions do not prevent reclamation. Brief in-flight read/commit transactions
+can delay floor publication, so end transactions promptly.
+
+`replay_floors` stores one durable exclusive-next-offset floor per topic-partition,
+separately from producer heads, physical window boundaries, and group progress.
+Floors start at zero. A transaction locks the oldest candidate and every floor in
+partition order, advances floors to that window's sealed ends, and changes `sealed`
+to `reclaiming`. Empty partitions/windows need no floor update. All changes commit
+before any physical detach; rollback leaves both replay validity and storage intact.
+`Retention.publishFloor(connection, topic)` is the internal caller-transaction phase;
+its result is staged until commit. Never detach based on an uncommitted result.
+
+Cleanup locks that window's metadata row, inspects `pg_inherits`, and uses
+`DETACH PARTITION CONCURRENTLY` on a separate auto-commit connection. It holds
+`SHARE UPDATE EXCLUSIVE` on the parent rather than `ACCESS EXCLUSIVE`, and waits
+for old users of the parent; ordinary new appends and valid reads continue.
+Interrupted detach leaves `inhdetachpending`; retry uses `FINALIZE` on the metadata
+lock's own connection. PostgreSQL FINALIZE waits for older snapshots, which can
+include unrelated transactions; a separate guard transaction would self-block it.
+Drop and `reclaimed` metadata then commit together. Failure leaves an attached pending
+partition, a detached table, or a missing table, all recognized on retry. Completed
+window identities and sealed boundaries remain for recovery; physical tables/indexes
+are removed without row deletion or vacuuming the log. No automatic SQL/commit retry
+is performed, and a transport error can have an ambiguous outcome; reinvoking this
+idempotent maintenance operation inspects durable state. Use acquisition, statement,
+and network timeouts appropriate to the environment. See
+[PostgreSQL's detach contract](https://www.postgresql.org/docs/18/sql-altertable.html).
+
+Readers and fenced progress operations share-lock floors through their transaction.
+Consumers therefore cannot validate an old floor and then silently read/commit after
+its invalidation. `EARLIEST` initializes at the locked floor; `LATEST` still samples
+the committed end on first initialization. Existing progress is never reset.
+A cursor below its floor raises public `RetentionGapException` with topic, partition,
+requested position, and floor, even on an empty poll. An outstanding batch can expire
+during processing; committing it then fails atomically. The consumer stops on that
+failure. Close it and explicitly choose recovery: a new group can start at earliest
+or latest; there is no group-reset API yet. Consumers at or above every relevant
+floor continue normally. Physical cleanup may lag published invalidation; surviving
+expired rows do not make an invalid position replayable again.
 
 ## Physical storage and initialization
 
@@ -369,10 +431,9 @@ and seal timestamps; a partial unique index permits at most one active window pe
 including empty partitions. The preceding window's ends give the next window's start
 boundaries; window zero starts at zero. Empty consecutive windows may share boundaries.
 These physical boundaries identify sealed maintenance candidates, **not replay floors**
-or permission to delete data. No replay floor or durable consumer position advances on
-rotation. Future reclamation must establish its replay-validity and compaction contracts
-before dropping any window. Readers continue scanning the parent across all windows,
-independently of the active write pointer; earliest/latest initialization is unchanged.
+or permission to delete data. Rotation alone advances neither replay floors nor group
+progress. Retention separately publishes invalidation before detaching a window.
+Readers scan the parent across surviving windows, independently of the active pointer.
 
 The primary key `(partition_id, record_offset, window_id)` supports ordered offset
 reads without a second log index. PostgreSQL requires partitioned unique keys to
@@ -438,7 +499,9 @@ publisher case. The benchmark Compose override uses a disk-backed volume rather
 than tmpfs.
 `windowBenchmark` measures provisioning/activation and publishing with one versus
 multiple windows. See [window rotation measurements](benchmarks/window-baseline.md)
-for its setup, lock observations, and limitations.
+for its setup, lock observations, and limitations. `retentionBenchmark` measures
+floor validation, publication, cleanup, and I/O before/after reclamation; see
+[retention measurements](benchmarks/retention-baseline.md).
 
 Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),

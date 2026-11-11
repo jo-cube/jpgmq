@@ -47,7 +47,7 @@ public class Consumer(
     private val definition: ConsumerGroup
     private val maintenance: Job
     private var assigned: Map<Int, Long> = emptyMap()
-    private var poller: PartitionPoller? = null
+    @Volatile private var poller: PartitionPoller? = null
     private var pending: ConsumerBatch? = null
 
     public val memberId: UUID get() = membership.id
@@ -160,9 +160,7 @@ public class Consumer(
         try {
             transaction(committing = true) { connection ->
                 if (batch.committed) {
-                    if (!ConsumerGroups.lockOwnership(connection, membership, batch.commits.mapValues { it.value.generation })) {
-                        throw StaleOwnershipException(membership)
-                    }
+                    GroupProgress.initialize(connection, membership, batch.commits.mapValues { it.value.generation })
                 } else {
                     GroupProgress.commit(connection, membership, batch.commits)
                 }
@@ -330,6 +328,8 @@ public class Consumer(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         wakeup.release()
+        // Send query cancellation before abort closes the socket and loses its cancel key.
+        try { poller?.close() } catch (error: Exception) { rememberFailure(error) }
         lifecycle.cancel()
         abortConnections()
         operation.lock()

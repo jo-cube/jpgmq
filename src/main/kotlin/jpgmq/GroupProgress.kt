@@ -21,16 +21,18 @@ internal object GroupProgress {
         val partitions = connection.createArrayOf("integer", generations.keys.sorted().toTypedArray())
         try {
             val positions = lockPositions(connection, member.groupId, partitions)
+            ReplayFloors.forGroup(connection, member.groupId, positions)
             val missing = positions.values.count { it == null }
             if (missing > 0) {
                 // This statement starts AFTER all progress locks are acquired. It reads committed
                 // counters without locking publishers, and samples every requested end in one snapshot.
                 connection.prepareStatement("""
                     UPDATE jpgmq.group_assignments a
-                    SET next_offset = CASE g.initial_offset WHEN 'EARLIEST' THEN 0 ELSE p.next_offset END
-                    FROM jpgmq.consumer_groups g, jpgmq.partition_offsets p
+                    SET next_offset = CASE g.initial_offset WHEN 'EARLIEST' THEN f.next_offset ELSE p.next_offset END
+                    FROM jpgmq.consumer_groups g, jpgmq.partition_offsets p, jpgmq.replay_floors f
                     WHERE a.group_id = ? AND a.partition_id = ANY (?) AND a.next_offset IS NULL
                       AND g.id = a.group_id AND p.topic_id = a.topic_id AND p.partition_id = a.partition_id
+                      AND f.topic_id = p.topic_id AND f.partition_id = p.partition_id
                     RETURNING a.partition_id, a.next_offset
                 """.trimIndent()).use { statement ->
                     statement.setLong(1, member.groupId)
@@ -85,6 +87,7 @@ internal object GroupProgress {
         try {
             val positions = lockPositions(connection, member.groupId, partitions)
             check(positions.values.all { it != null }) { "Initialize every requested partition before committing progress." }
+            ReplayFloors.forGroup(connection, member.groupId, positions)
             // A fresh snapshot after lock waits avoids mixing a new progress row with an old end.
             val ends = connection.prepareStatement("""
                 SELECT a.partition_id, p.next_offset FROM jpgmq.group_assignments a

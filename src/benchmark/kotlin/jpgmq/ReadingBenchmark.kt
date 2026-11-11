@@ -183,7 +183,11 @@ object ReadingBenchmark {
 
     private fun lease(delegate: DataSource, connection: Connection, queries: AtomicLong): DataSource = object : DataSource by delegate {
         override fun getConnection(): Connection = proxy(connection) { method, args ->
-            if (method.name == "close") null else {
+            if (method.name == "close") {
+                connection.rollback()
+                connection.autoCommit = true // Return a clean lease after the reader's short transaction.
+                null
+            } else {
                 val result = invoke(connection, method, args)
                 if (method.name == "prepareStatement") {
                     val statement = result as PreparedStatement

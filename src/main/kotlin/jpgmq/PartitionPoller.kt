@@ -12,7 +12,7 @@ internal data class PollBatch(val records: List<StoredRecord>, val nextOffsets: 
 
 // Cursor state belongs to the polling thread; only close is safe from another thread.
 internal class PartitionPoller(
-    dataSource: DataSource,
+    private val dataSource: DataSource,
     topic: Topic,
     offsets: Map<Int, Long>,
 ) : AutoCloseable {
@@ -39,7 +39,18 @@ internal class PartitionPoller(
         start = (start + 1) % partitions.size
         while (true) {
             checkCancelled()
-            val batch = sweep(first, limits, null)
+            val batch = dataSource.connection.use { connection ->
+                require(connection.autoCommit) { "Polls require clean auto-commit connections." }
+                connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+                connection.autoCommit = false
+                try {
+                    sweep(first, limits, connection).also { connection.commit() }
+                } catch (error: Throwable) {
+                    try { connection.rollback() } catch (rollback: Throwable) { error.addSuppressed(rollback) }
+                    throw error
+                }
+            }
+            cursors.putAll(batch.nextOffsets)
             if (batch.records.isNotEmpty()) return batch
             val remaining = waitNanos - (System.nanoTime() - began)
             if (remaining <= 0) return PollBatch(emptyList(), cursors.toMap(), 0)
@@ -53,10 +64,12 @@ internal class PartitionPoller(
         checkCancelled()
         val first = start
         start = (start + 1) % partitions.size
-        return sweep(first, limits, connection)
+        return sweep(first, limits, connection).also { cursors.putAll(it.nextOffsets) }
     }
 
-    private fun sweep(first: Int, limits: ReadLimits, connection: Connection?): PollBatch {
+    private fun sweep(first: Int, limits: ReadLimits, connection: Connection): PollBatch {
+        // Lock every cursor in partition order, including partitions omitted by the result budget.
+        reader.validate(connection, cursors)
         val next = cursors.toMutableMap()
         val records = ArrayList<StoredRecord>()
         var bytes = 0L
@@ -64,18 +77,13 @@ internal class PartitionPoller(
             if (records.size == limits.maxRecords || bytes >= limits.maxBytes) break
             val partition = partitions[(first + index) % partitions.size]
             val remaining = ReadLimits(limits.maxRecords - records.size, limits.maxBytes - bytes)
-            val batch = if (connection == null) {
-                reader.read(partition, next.getValue(partition), remaining, allowOversized = records.isEmpty())
-            } else {
-                reader.read(connection, partition, next.getValue(partition), remaining, allowOversized = records.isEmpty())
-            }
+            val batch = reader.readLocked(connection, partition, next.getValue(partition), remaining, allowOversized = records.isEmpty())
             records.addAll(batch.records)
             bytes += batch.bytes
             next[partition] = batch.nextOffset
         }
         checkCancelled()
-        cursors.putAll(next)
-        return PollBatch(records, cursors.toMap(), bytes)
+        return PollBatch(records, next, bytes)
     }
 
     private fun checkCancelled() {

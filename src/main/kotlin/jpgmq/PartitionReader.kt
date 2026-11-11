@@ -31,7 +31,14 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
         checkCancelled()
         return dataSource.connection.use { connection ->
             require(connection.autoCommit) { "Reads require clean auto-commit connections." }
-            read(connection, partition, offset, limits, allowOversized)
+            connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+            connection.autoCommit = false
+            try {
+                read(connection, partition, offset, limits, allowOversized).also { connection.commit() }
+            } catch (error: Throwable) {
+                try { connection.rollback() } catch (rollback: Throwable) { error.addSuppressed(rollback) }
+                throw error
+            }
         }
     }
 
@@ -40,6 +47,30 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
     fun read(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean = true): ReadBatch {
         require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
         require(offset >= 0) { "Offset must not be negative." }
+        validate(connection, mapOf(partition to offset))
+        return readLocked(connection, partition, offset, limits, allowOversized)
+    }
+
+    @JvmSynthetic
+    fun validate(connection: Connection, positions: Map<Int, Long>) {
+        checkCancelled()
+        try { ReplayFloors.forTopic(connection, topic.id, positions, ::track) }
+        catch (error: SQLException) { checkCancelled(); throw error }
+    }
+
+    private fun track(statement: PreparedStatement?) {
+        synchronized(lifecycle) {
+            if (statement != null) {
+                checkCancelled()
+                check(active == null) { "Concurrent reads on the same reader are not supported." }
+            }
+            active = statement
+        }
+    }
+
+    // Caller has validated and share-locked this partition's floor in the same transaction.
+    @JvmSynthetic
+    fun readLocked(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean): ReadBatch {
         checkCancelled()
         return connection.prepareStatement(sql).use { statement ->
             statement.queryTimeout = 5
@@ -49,11 +80,7 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
             statement.setInt(4, partition)
             statement.setLong(5, limits.maxBytes)
             statement.setBoolean(6, allowOversized)
-            synchronized(lifecycle) {
-                checkCancelled()
-                check(active == null) { "Concurrent reads on the same reader are not supported." }
-                active = statement
-            }
+            track(statement)
             try {
                 statement.executeQuery().use { rows ->
                     val records = ArrayList<StoredRecord>()
@@ -82,7 +109,7 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
                 checkCancelled()
                 throw failure
             } finally {
-                synchronized(lifecycle) { active = null }
+                track(null)
             }
         }
     }

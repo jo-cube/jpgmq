@@ -105,3 +105,12 @@ tasks.register<JavaExec>("windowBenchmark") {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }
+
+tasks.register<JavaExec>("retentionBenchmark") {
+    group = "verification"
+    description = "Measures replay validation, floor publication, detach/drop, and retained-window I/O (seconds, trials)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.RetentionBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}

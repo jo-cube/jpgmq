@@ -157,7 +157,7 @@ class ReadingIntegrationTest {
         val hooked = object : DataSource by source {
             override fun getConnection(): Connection = proxy(source.connection) { target, method, args ->
                 val result = invoke(target, method, args)
-                if (method.name == "prepareStatement") {
+                if (method.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("WITH candidates") == true) {
                     proxy(result as PreparedStatement) { statement, operation, parameters ->
                         val rows = invoke(statement, operation, parameters)
                         if (operation.name == "executeQuery" && once.compareAndSet(false, true)) {

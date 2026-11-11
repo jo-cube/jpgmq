@@ -1,0 +1,30 @@
+Public consumer diagnostic: 3 logical partitions, 1024 records in partition 0, 1 consumer, unpooled connections
+first poll 256: 10 statements, 11.7365 ms including connection establishment/cleanup
+commit 256: 7 statements, 7.668 ms including connection establishment/cleanup
+steady poll 256: 7 statements, 8.74475 ms including connection establishment/cleanup
+commit next 256: 7 statements, 7.51025 ms including connection establishment/cleanup
+repeat older commit: 5 statements, 6.313917 ms including connection establishment/cleanup
+empty poll 3 partitions: 7 statements, 7.795625 ms including connection establishment/cleanup
+peak concurrent consumer connections: 1; connections retained after processing calls/close: 0
+
+PostgreSQL durable-progress diagnostic: 1000 partitions, JDK 25.0.4
+initialize 1000: 5 statements, 13.442208 ms excluding commit
+read 1000: 1 statements, 1.932291 ms excluding commit
+advance 1000: 6 statements, 12.627792 ms excluding commit
+repeat 1000: 5 statements, 8.762833 ms excluding commit
+repeat initialization: 4 statements, 5.337 ms excluding commit
+advance one: 6 statements, 4.684166 ms excluding commit
+Update on group_assignments a  (cost=0.29..8.33 rows=0 width=0) (actual time=0.071..0.071 rows=0.00 loops=1)
+  Buffers: shared hit=19
+  ->  Nested Loop  (cost=0.29..8.33 rows=1 width=50) (actual time=0.017..0.017 rows=1.00 loops=1)
+        Buffers: shared hit=3
+        ->  Function Scan on requested  (cost=0.01..0.01 rows=1 width=48) (actual time=0.010..0.010 rows=1.00 loops=1)
+        ->  Index Scan using group_assignments_pkey on group_assignments a  (cost=0.28..8.30 rows=1 width=18) (actual time=0.006..0.006 rows=1.00 loops=1)
+              Index Cond: ((group_id = '2'::bigint) AND (partition_id = requested.partition_id))
+              Filter: (next_offset IS DISTINCT FROM requested.next_offset)
+              Index Searches: 1
+              Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=34
+Planning Time: 0.067 ms
+Execution Time: 0.108 ms
