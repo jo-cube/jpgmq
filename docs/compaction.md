@@ -10,7 +10,13 @@ Only compacted topics participate. Input is the oldest sealed window with uncove
 partition offsets whose **seal age** satisfies the finite configured retention period,
 using PostgreSQL time. The oldest uncovered input is selected before checking its
 age, so a non-monotonic server clock cannot cause a prefix to be skipped. This
-conservative delay protects superseded tombstones too.
+conservative delay protects superseded tombstones too. Unfinished [bootstrap](bootstrap.md)
+targets also bound claimed partition ranges, preserving their closed replay prefix.
+Protections expire after one hour unless explicitly renewed by their owner. Each claim
+durably invalidates up to 1,000 expired protections, skipping in-flight locked rows and
+keeping their caps until those transactions finish. Only durable invalidation releases
+a cap; deadlines are not filtered directly in the range query. Expiry never completes
+bootstrap or changes group progress. See the bootstrap lifecycle for fresh-rebuild recovery.
 `retention=null` retains its established unlimited-history meaning and does not fold
 windows. Active and prepared windows are never input. Publishing is unchanged.
 
@@ -30,7 +36,9 @@ No large payloads are included in indexes. Null values are retained tombstones.
 `compaction_candidates` stores only original-record references, not payload copies.
 Unlike the broader design proposal, a job selects just **one logical partition**;
 its start/end/target therefore live on the job rather than pending targets on every
-frontier row. This bounds staging and locking without a separate range table.
+frontier row. This bounds staging and locking without a separate range table. An unfinished bootstrap
+can cap a job's end inside its sealed source; full physical-window coverage is still
+checked against the separate `window_partition_ends` metadata before reclamation.
 
 Each job selects at most **1,000 source records / 8 MiB** of raw key, value and encoded
 header bytes. One oversized first record is allowed for progress. The byte prefix is
@@ -155,8 +163,9 @@ LATEST samples the committed producer end on first initialization. Existing publ
 consumers, fencing, explicit commits, restart, and reassignment use the same reader.
 No maintenance operation changes C or automatically acknowledges application work.
 
-Replaying from zero into empty keyed state can converge when caught up; there is
-no general bootstrap/snapshot or arbitrary application-state reconstruction API. Resuming
+Replaying from zero into empty keyed state can converge when caught up; an
+[explicit bounded bootstrap](bootstrap.md) captures fixed ends and caps compaction
+while valid and unfinished. The ordinary EARLIEST path has no completion contract. Resuming
 an existing group assumes its previously materialized state is available to the new
 member; a valid cursor does not transfer/reconstruct that state. Explicit EARLIEST
 reset plus clearing/rebuilding affected external state is the recovery choice when

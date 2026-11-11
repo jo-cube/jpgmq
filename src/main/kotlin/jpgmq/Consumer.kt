@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -29,12 +30,26 @@ import javax.sql.DataSource
 import kotlin.coroutines.EmptyCoroutineContext
 
 // Poll/commit are single-caller operations. Close may be called from another thread.
-public class Consumer(
+public class Consumer private constructor(
     private val dataSource: DataSource,
     private val topic: Topic,
     group: GroupConfig,
-    scope: CoroutineScope? = null,
+    scope: CoroutineScope?,
+    private val bootstrapMode: BootstrapMode,
 ) : AutoCloseable {
+    public constructor(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null) :
+        this(dataSource, topic, group, scope, BootstrapMode.CONTINUE)
+
+    public companion object {
+        /** Starts a new rebuild from empty application state; all group partitions must be inactive. */
+        public fun bootstrap(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null): Consumer =
+            Consumer(dataSource, topic, group, scope, BootstrapMode.START)
+
+        /** Caller confirms materialized state is available and coordinates its writes across assigned owners. */
+        public fun resumeBootstrap(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null): Consumer =
+            Consumer(dataSource, topic, group, scope, BootstrapMode.RESUME)
+    }
+
     private val lifecycle = SupervisorJob(scope?.coroutineContext?.get(Job))
     private val maintenanceScope = CoroutineScope((scope?.coroutineContext ?: EmptyCoroutineContext) + Dispatchers.IO + lifecycle)
     private val closed = AtomicBoolean()
@@ -60,7 +75,19 @@ public class Consumer(
             val joined = transaction { connection ->
                 validateTopic(connection)
                 val created = ConsumerGroups.create(connection, topic, group)
-                (created to ConsumerGroups.join(connection, created)).also { registration = it }
+                if (bootstrapMode == BootstrapMode.START) GroupProgress.beginBootstrap(connection, created)
+                val member = ConsumerGroups.join(connection, created)
+                val progress = GroupProgress.bootstrapProgress(connection, created.id)
+                if (bootstrapMode == BootstrapMode.CONTINUE) {
+                    val expired = progress.filterValues { it.expired }.keys
+                    if (expired.isNotEmpty()) throw BootstrapExpiredException(created.config.name, expired)
+                    check(progress.values.none { !it.complete }) { "Bootstrap is unfinished; recover materialized state and use resumeBootstrap, or stop members and start a new bootstrap from empty state." }
+                } else {
+                    require(topic.config.compacted && progress.size == topic.config.partitionCount) { "No complete group bootstrap definition to resume." }
+                    val owned = checkNotNull(ConsumerGroups.lockAssignments(connection, member))
+                    GroupProgress.validateBootstrap(connection, created.id, owned.keys)
+                }
+                (created to member).also { registration = it }
             }
             definition = joined.first
             membership = joined.second
@@ -146,7 +173,7 @@ public class Consumer(
                 operationalFailure(error)
                 throw error
             }
-            if (batch.records.isNotEmpty()) {
+            if (batch.records.isNotEmpty() || batch.bootstrapCompletions.isNotEmpty()) {
                 pending = batch
                 return@foreground batch
             }
@@ -160,14 +187,14 @@ public class Consumer(
 
     public fun commit(batch: ConsumerBatch): Unit = foreground {
         require(batch.origin === origin) { "Batch belongs to a different consumer." }
-        if (batch.records.isEmpty()) return@foreground
+        if (batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()) return@foreground
         check(batch.committed || pending === batch) { "Batch is no longer outstanding." }
         try {
             transaction(committing = true) { connection ->
                 if (batch.committed) {
                     GroupProgress.initialize(connection, membership, batch.commits.mapValues { it.value.generation })
                 } else {
-                    GroupProgress.commit(connection, membership, batch.commits)
+                    GroupProgress.commit(connection, membership, batch.commits, batch.bootstrapCompletions)
                 }
             }
             acknowledge(batch)
@@ -181,6 +208,28 @@ public class Consumer(
             throw failure
         } catch (error: Throwable) {
             if (error is ConsumerCommitException && error.outcome == ConsumerCommitOutcome.COMMITTED) acknowledge(batch)
+            operationalFailure(error)
+            throw error
+        }
+    }
+
+    /** Durable group-cut status, not proof of local application state. Missing entries were never bootstrapped or were reset. */
+    public fun bootstrapProgress(): Map<Int, BootstrapProgress> = foreground {
+        transaction { java.util.Map.copyOf(GroupProgress.bootstrapProgress(it, definition.id)) }
+    }
+
+    /** Extends currently owned unfinished partitions for one hour. Heartbeats do not renew bootstrap validity. */
+    public fun renewBootstrap(): Map<Int, Instant> = foreground {
+        try {
+            transaction { connection ->
+                val owned = ConsumerGroups.lockAssignments(connection, membership)
+                    ?: throw StaleOwnershipException(membership)
+                java.util.Map.copyOf(GroupProgress.renewBootstrap(connection, membership, owned))
+            }
+        } catch (error: StaleOwnershipException) {
+            resetPolling()
+            throw OwnershipLostException("Bootstrap membership expired; create a new consumer.", error)
+        } catch (error: Throwable) {
             operationalFailure(error)
             throw error
         }
@@ -202,15 +251,19 @@ public class Consumer(
             val positions = GroupProgress.initialize(connection, membership, current)
             resetPolling()
             assigned = current
-            poller = PartitionPoller(dataSource, topic, positions)
+            val bootstrap = if (bootstrapMode == BootstrapMode.CONTINUE) emptyMap() else GroupProgress.bootstrapProgress(connection, definition.id)
+            val targets = bootstrap.filter { (partition, status) -> partition in current && !status.complete }.mapValues { it.value.targetOffset }
+            poller = PartitionPoller(dataSource, topic, positions, targets)
+        } else if (checkNotNull(poller).hasPendingBootstrap) {
+            GroupProgress.validateBootstrap(connection, definition.id, current.keys)
         }
         // The group fence and every partition read share this short transaction; no wait occurs here.
         val result = checkNotNull(poller).poll(connection, limits)
-        val delivered = result.records.mapTo(HashSet()) { it.partition }
+        val delivered = result.records.mapTo(HashSet()) { it.partition }.apply { addAll(result.bootstrapCompletions) }
         val commits = delivered.associateWith { partition ->
             OffsetCommit(current.getValue(partition), result.nextOffsets.getValue(partition))
         }
-        return ConsumerBatch(result.records, origin, commits)
+        return ConsumerBatch(result.records, origin, commits, result.bootstrapCompletions)
     }
 
     private fun validateTopic(connection: Connection) {
@@ -232,7 +285,10 @@ public class Consumer(
 
     private fun acknowledge(batch: ConsumerBatch) {
         batch.committed = true
-        if (pending === batch) pending = null
+        if (pending === batch) {
+            poller?.acknowledgeBootstrap(batch.bootstrapCompletions)
+            pending = null
+        }
     }
 
     private inline fun <T> foreground(block: () -> T): T {
@@ -347,3 +403,5 @@ public class Consumer(
         failed.get()?.let { throw ConsumerFailedException(it) }
     }
 }
+
+private enum class BootstrapMode { CONTINUE, START, RESUME }

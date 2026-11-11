@@ -20,6 +20,7 @@ internal data class ReadBatch(val records: List<StoredRecord>, val nextOffset: L
 // One read at a time; close may be called from another thread to cancel an active query.
 internal class PartitionReader(private val dataSource: DataSource, private val topic: Topic) : AutoCloseable {
     private val sql = readSql(topic.id, topic.config.compacted)
+    private val bootstrapSql = if (topic.config.compacted) compactedReadSql(topic.id, true) else null
     private val lifecycle = Any()
     private var closed = false
     private var active: PreparedStatement? = null
@@ -70,9 +71,9 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
 
     // Caller has validated and share-locked this partition's floor in the same transaction.
     @JvmSynthetic
-    fun readLocked(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean): ReadBatch {
+    fun readLocked(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean, endOffset: Long? = null): ReadBatch {
         checkCancelled()
-        return connection.prepareStatement(sql).use { statement ->
+        return connection.prepareStatement(if (endOffset == null) sql else checkNotNull(bootstrapSql)).use { statement ->
             statement.queryTimeout = 5
             statement.setInt(1, partition)
             statement.setLong(2, offset)
@@ -80,6 +81,7 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
             statement.setInt(4, partition)
             statement.setLong(5, limits.maxBytes)
             statement.setBoolean(6, allowOversized)
+            if (endOffset != null) statement.setLong(7, endOffset)
             track(statement)
             try {
                 statement.executeQuery().use { rows ->
@@ -161,10 +163,10 @@ internal fun readSql(topicId: Long, compacted: Boolean = false): String {
 }
 
 // F and both sources belong to this statement snapshot. Never cache F between queries.
-private fun compactedReadSql(topic: Long): String = """
+private fun compactedReadSql(topic: Long, bounded: Boolean = false): String = """
     WITH args AS MATERIALIZED (
         SELECT ?::integer AS partition_id, ?::bigint AS cursor, ?::integer AS max_records,
-               ?::integer AS payload_partition, ?::bigint AS max_bytes, ?::boolean AS oversized
+               ?::integer AS payload_partition, ?::bigint AS max_bytes, ?::boolean AS oversized${if (bounded) ", ?::bigint AS end_offset" else ""}
     ), frontier AS MATERIALIZED (
         SELECT f.next_offset FROM jpgmq.compaction_frontiers f,args a
         WHERE f.topic_id=$topic AND f.partition_id=a.partition_id
@@ -173,7 +175,7 @@ private fun compactedReadSql(topic: Long): String = """
             SELECT NULL::bigint AS window_id,record_offset,
                    octet_length(key)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
             FROM jpgmq.compacted_$topic
-            WHERE partition_id=a.partition_id AND record_offset>=a.cursor AND record_offset<f.next_offset
+            WHERE partition_id=a.partition_id AND record_offset>=a.cursor AND record_offset<f.next_offset${if (bounded) " AND record_offset<a.end_offset" else ""}
             ORDER BY record_offset LIMIT a.max_records
         ) r
     ), recent_prefix AS MATERIALIZED (
@@ -181,7 +183,7 @@ private fun compactedReadSql(topic: Long): String = """
             SELECT window_id,record_offset,
                    octet_length(key)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
             FROM jpgmq.topic_$topic
-            WHERE partition_id=a.partition_id AND record_offset>=greatest(a.cursor,f.next_offset)
+            WHERE partition_id=a.partition_id AND record_offset>=greatest(a.cursor,f.next_offset)${if (bounded) " AND record_offset<a.end_offset" else ""}
             ORDER BY record_offset,window_id LIMIT a.max_records
         ) r
     ), candidates AS MATERIALIZED (

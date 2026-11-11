@@ -1,0 +1,31 @@
+Initial Milestone 14 bootstrap diagnostic (before bounded validity)
+Result  (cost=8.15..8.16 rows=1 width=8) (actual time=0.030..0.030 rows=1.00 loops=1)
+  Buffers: shared hit=5
+  InitPlan 1
+    ->  Limit  (cost=0.13..8.15 rows=1 width=8) (actual time=0.029..0.029 rows=1.00 loops=1)
+          Buffers: shared hit=5
+          ->  Index Only Scan using group_assignments_bootstrap on group_assignments  (cost=0.13..8.15 rows=1 width=8) (actual time=0.029..0.029 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 1) AND (partition_id = 0))
+                Heap Fetches: 2
+                Index Searches: 1
+                Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=154
+Planning Time: 0.305 ms
+Execution Time: 0.049 ms
+
+Bootstrap lifetime refinement (PostgreSQL 18.6, JDK 25.0.4, Compose tmpfs)
+Result  (cost=8.15..8.16 rows=1 width=8) (actual time=0.031..0.031 rows=1.00 loops=1)
+  Buffers: shared hit=5
+  InitPlan 1
+    ->  Limit  (cost=0.13..8.15 rows=1 width=8) (actual time=0.030..0.030 rows=1.00 loops=1)
+          Buffers: shared hit=5
+          ->  Index Only Scan using group_assignments_bootstrap on group_assignments  (cost=0.13..8.15 rows=1 width=8) (actual time=0.029..0.029 rows=1.00 loops=1)
+                Index Cond: ((topic_id = 1) AND (partition_id = 0))
+                Heap Fetches: 2
+                Index Searches: 1
+                Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=157
+Planning Time: 0.353 ms
+Execution Time: 0.052 ms

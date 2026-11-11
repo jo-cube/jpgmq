@@ -1,0 +1,5 @@
+Initial Milestone 14 bootstrap diagnostic (before bounded validity)
+explicit statements: start=21 first_poll=10 partial_commit=7 next_poll=6 completion_commit=7 peak_connections=1 idle_connections=0
+
+Bootstrap lifetime refinement (PostgreSQL 18.6, JDK 25.0.4, Compose tmpfs)
+explicit statements: start=25 first_poll=11 partial_commit=7 next_poll=8 completion_commit=7 peak_connections=1 idle_connections=0

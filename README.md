@@ -9,7 +9,7 @@ consumer-group coordination, durable group progress, a synchronous public consum
 with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, explicit group
 offset reset, and internal bounded compaction with ordered base/log replay and
-compacted-window reclamation.
+compacted-window reclamation, and explicit compacted consumer bootstrap.
 Asynchronous producer buffering is not implemented.
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
@@ -94,13 +94,13 @@ partition positions initialize on their first successful poll. `EARLIEST` replay
 from the current replay floor (initially zero). Reassignment resumes existing
 durable positions without recalculating them.
 
-A consumer permits **one outstanding nonempty batch**. Commit it before polling
+A consumer permits **one outstanding delivery or bootstrap-completion batch**. Commit it before polling
 again; retry processing that same batch, or close/recreate the consumer to replay
 uncommitted work. There is no arbitrary-offset or partial-batch acknowledgement API.
 `batch.nextOffsets` contains exclusive boundaries only for partitions represented
-by its records. Repeated commits are idempotent while their generations remain valid,
-even after later batches commit. Empty batches acknowledge nothing; first polling
-may initialize unset positions, but empty polls do not advance initialized positions.
+by its records or explicit bootstrap-completion proofs. Repeated commits are idempotent while their generations remain valid,
+even after later batches commit. Ordinary empty batches acknowledge nothing; first polling
+may initialize unset positions, but ordinary empty polls do not advance initialized positions.
 The record collection and boundary map are unmodifiable. Binary buffers and header
 contents belong to the delivery and remain mutable; changing them cannot alter its
 private commit boundaries. `ConsumerRecord` uses object identity, not binary value equality.
@@ -139,6 +139,34 @@ the initialized or explicitly reset position; crashes, rebalances, and failed co
 These guarantees do not provide exactly-once processing or protect external side effects.
 See [consumer cost observations](benchmarks/consumer-baseline.md).
 
+## Bootstrap compacted state
+
+Use `Consumer.bootstrap(dataSource, topic, group)` to explicitly rebuild from empty
+keyed application state. All group partitions must be inactive first. Bootstrap starts
+at zero and captures fixed committed ends, preserving old base values even when an
+ordinary continuation cursor would skip them. Compaction is capped at unfinished
+boundaries while publishing continues normally.
+
+Use the same poll/process/commit loop, **including empty batches carrying
+`batch.bootstrapCompletions`**. `consumer.bootstrapProgress()` reports durable targets
+and completion flags for the group; require one entry for every topic partition and
+all flags complete for initial readiness. The same consumer then continues beyond
+its captured boundaries. Ordinary empty polls still commit nothing.
+
+After interruption, `Consumer.resumeBootstrap(...)` explicitly confirms that the
+previous materialized state is available for assigned partitions. If state was lost,
+stop members, clear/rebuild it, and start a new bootstrap. Ordinary construction rejects
+unfinished bootstrap intent. A valid cursor/completion flag does not restore local
+state. Unfinished partitions have **one hour of validity**. For longer rebuilds, call
+`consumer.renewBootstrap()` well before expiry, including during long application
+processing; it extends currently owned unfinished partitions by one hour without
+committing progress. Heartbeats do not renew bootstrap validity. Inspect
+`validUntil`/`expired` in bootstrap status. `BootstrapExpiredException` requires stopping
+members, clearing/rebuilding application state, and starting a fresh bootstrap;
+expired progress cannot be resumed or renewed. Compaction releases expired protections
+transactionally, so abandoned bootstraps cannot indefinitely retain source history.
+See [lifecycle, locking, recovery, and limitations](docs/bootstrap.md).
+
 ## Reset group progress
 
 `Jpgmq.resetOffsets(connection, group, partitions, target)` explicitly resets selected
@@ -148,6 +176,8 @@ Earliest selects each current replay floor; latest selects each committed partit
 end. It permits forward/backward movement and can initialize unset positions, without
 changing the group's initialization policy or unselected progress/assignments.
 The returned map contains exclusive next offsets, **staged until the caller commits**.
+A reset aborts bootstrap on selected partitions, clears their completion metadata,
+and releases their compaction caps. It does not count as successful bootstrap.
 
 Selected partitions must have no live owner. Stop consumers that could own them;
 leaving one consumer may immediately assign its partitions to another group member.

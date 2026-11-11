@@ -137,17 +137,25 @@ internal object Compaction {
 
     private fun claim(connection: Connection, topic: Topic): Pending? {
         val state = lockState(connection, topic)
+        BootstrapValidity.expire(connection, topic.id)
         if (state.status == "building" || state.status == "ready") return state
+        // Bootstrap initiation also holds this controller: pending jobs predate its sampled
+        // heads, and newly claimed ranges cannot move required representatives past a cap.
         // Check age AFTER choosing the oldest uncovered input: server wall time need not be monotonic.
         val range = connection.prepareStatement("""
             SELECT window_id,partition_id,start_offset,end_offset FROM (
-                SELECT w.window_id,e.partition_id,f.next_offset AS start_offset,e.next_offset AS end_offset,
+                SELECT w.window_id,e.partition_id,f.next_offset AS start_offset,least(e.next_offset,cap.target) AS end_offset,
                        w.sealed_at,t.retention_millis
                 FROM jpgmq.storage_windows w
                 JOIN jpgmq.window_partition_ends e USING(topic_id,window_id)
                 JOIN jpgmq.compaction_frontiers f USING(topic_id,partition_id)
                 JOIN jpgmq.topics t ON t.id=w.topic_id
-                WHERE w.topic_id=? AND w.state='sealed' AND f.next_offset<e.next_offset
+                CROSS JOIN LATERAL (
+                    SELECT coalesce(min(a.bootstrap_target),9223372036854775807) AS target
+                    FROM jpgmq.group_assignments a WHERE a.topic_id=f.topic_id AND a.partition_id=f.partition_id
+                      AND a.bootstrap_target IS NOT NULL AND NOT a.bootstrap_complete AND a.bootstrap_valid_until IS NOT NULL
+                ) cap
+                WHERE w.topic_id=? AND w.state='sealed' AND f.next_offset<least(e.next_offset,cap.target)
                 ORDER BY w.window_id,e.partition_id LIMIT 1
             ) oldest
             WHERE retention_millis IS NOT NULL AND extract(epoch FROM (clock_timestamp()-sealed_at))*1000>=retention_millis
