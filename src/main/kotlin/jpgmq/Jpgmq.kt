@@ -7,6 +7,12 @@ import java.time.Duration
 import javax.sql.DataSource
 
 public object Jpgmq {
+    /** Initializes storage and starts embedded maintenance. Close the handle before the caller's DataSource. */
+    public fun start(dataSource: DataSource, scope: kotlinx.coroutines.CoroutineScope? = null): Maintenance {
+        initialize(dataSource)
+        return Maintenance(dataSource,scope)
+    }
+
     /** Resets selected inactive group partitions; results become durable when the caller commits. */
     public fun resetOffsets(connection: Connection, group: String, partitions: Set<Int>, target: InitialOffset): Map<Int, Long> =
         GroupProgress.reset(connection, group, partitions, target)

@@ -10,16 +10,35 @@ with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, explicit group
 offset reset, and internal bounded compaction with ordered base/log replay and
 compacted-window reclamation, explicit compacted consumer bootstrap, and bounded
-tombstone expiration with deletion-history validity enforcement.
+tombstone expiration with deletion-history validity enforcement, and embedded storage maintenance.
 Asynchronous producer buffering is not implemented.
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
 and keyed-state replay. Fully folded source windows can be reclaimed; finite-retention
-base tombstones can expire through explicit [maintenance](docs/tombstone-expiration.md).
-There is no maintenance scheduler.
+base tombstones can expire through [maintenance](docs/tombstone-expiration.md).
+The [embedded lifecycle](docs/maintenance.md) schedules these operations inside applications.
 The [design and experiments](docs/compacted-storage.md) describe the remaining work.
 
+## Application lifecycle
+
+```kotlin
+Jpgmq.start(dataSource).use { maintenance ->
+    // Storage is initialized; maintenance runs for producer-only or consumer-only apps.
+    runApplication(dataSource)
+    // Observe maintenance.isRunning / lastFailure; close before closing dataSource.
+}
+```
+
+An optional caller coroutine scope can be supplied to `start`. One coroutine per
+handle coordinates bounded work through PostgreSQL topic leases; multiple instances
+may participate. Nonempty windows rotate at one hour or 64 MiB; empty topics do not
+create windows repeatedly. Idle cycles wait five seconds, progressing cycles 100 ms.
+See [scheduling, errors, resource limits, and recovery](docs/maintenance.md).
+
 ## Initialize and publish
+
+The migration-only `initialize` below is useful for tools/tests. Applications normally
+use the closeable `start` lifecycle above to enable automatic storage maintenance.
 
 ```kotlin
 import jpgmq.*
@@ -450,7 +469,7 @@ counts and a PostgreSQL execution plan.
 `Retention.reclaim(dataSource, topic)` attempts **at most one** oldest outstanding
 window and returns whether it completed cleanup. `false` includes no eligible work
 or another maintainer holding that window; it does not mean all maintenance is done.
-There is no scheduler. Unlimited retention is skipped. Compacted windows additionally
+The embedded lifecycle schedules this operation. Unlimited retention is skipped. Compacted windows additionally
 require every published compaction frontier to cover its sealed partition end and no
 unfinished source job. They are reclaimed without changing replay floors or group
 progress; latest values and tombstones remain in the base. See [the protocol](docs/compaction.md).
@@ -509,8 +528,8 @@ An insert trigger provisions the log and initial window in the topic transaction
 V3 also provisions existing V2 topics without resetting their counters.
 
 `jpgmq.storage_windows` registers windows; `topics.active_window` references a valid
-window through a deferred foreign key. Window management remains internal, with
-no automatic rotation schedule or background maintenance.
+window through a deferred foreign key. Window management remains internal;
+the embedded lifecycle schedules rotation and subsequent bounded maintenance.
 
 `StorageWindows.provision(connection, topic, window)` prepares and attaches the
 next empty physical partition. Commit that transaction before calling
@@ -580,7 +599,7 @@ superuser privileges. Applications supply their connection pools and logging set
 
 Install JDK 25 and Docker with Compose. The checksum-verified wrapper pins Gradle
 9.7.1; Kotlin 2.4.21 targets JVM 25 for library and test code. Runtime dependencies
-are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, and Kotlin's standard
+are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, SLF4J API 2.0.20, and Kotlin's standard
 library. Tests use JUnit Jupiter 6.1.3. JDBC directly serves the publishing hot path;
 there is no JDBI, bundled pool, or logging binding. Kotlin coroutines 1.11.0 serves
 the consumer lifecycle and is exposed transitively for optional scope integration.

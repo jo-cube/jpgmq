@@ -4,7 +4,8 @@
 explicit maintenance. It expires at most 1,000 latest base tombstones in one logical
 partition. The connection overload stages the same operation in a caller-managed
 READ COMMITTED transaction; the caller must commit or roll back and close its connection.
-There is no scheduler or public administration API. Unlimited retention never expires
+The [embedded lifecycle](maintenance.md) schedules it automatically; there is no public
+administration framework. Unlimited retention never expires
 tombstones. Latest non-null values survive until replaced/deleted.
 
 ## Distinct positions

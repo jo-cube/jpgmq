@@ -1,6 +1,7 @@
 # Bounded compaction and ordered replay
 
-Compaction is internal maintenance, with no scheduler or public administration API.
+Compaction is internal maintenance, invoked automatically by the
+[embedded lifecycle](maintenance.md) or explicitly by internal tools/tests.
 `Compaction.compact(dataSource, topic)` prepares and publishes at most one bounded
 job, returning its identity and source/key counts, or null if no job was published.
 A competing worker may have completed that job; null is not a permanent EOF signal.
@@ -126,7 +127,7 @@ cycle with a compactor preparing/publishing a newer source.
 
 No source records are deleted individually, and raw-table reclamation needs no log
 vacuum. Base replacement still creates MVCC/TOAST churn requiring normal vacuum.
-There is no scheduler. Bounded [tombstone expiration](tombstone-expiration.md) deletes
+The embedded lifecycle schedules bounded [tombstone expiration](tombstone-expiration.md), which deletes
 only base tombstones and publishes its separate deletion-history boundary atomically.
 See [reclamation measurements](../benchmarks/compacted-reclamation-baseline.md) and
 [PostgreSQL's detach contract](https://www.postgresql.org/docs/18/sql-altertable.html).

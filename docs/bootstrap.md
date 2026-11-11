@@ -169,8 +169,9 @@ Every compaction claim invalidates up to 1,000 expired protections under its top
 controller, using assignment-row `FOR NO KEY UPDATE SKIP LOCKED`, and durably clears
 their deadlines. Pending target plus NULL deadline means permanently invalid, not complete.
 The cap query ignores only these durably invalidated entries: a wall-clock filter alone
-would release a prefix while an already validated operation was using it. No scheduler
-or cleanup script is required; regular explicit compaction calls perform cleanup.
+would release a prefix while an already validated operation was using it. No external
+scheduler or cleanup script is required; the [embedded lifecycle](maintenance.md)
+invokes compaction/expiration for expired protections, or internal tools may do so explicitly.
 One call returning no job need not mean no future work: another bounded pass may still
 need to release expired caps, or a transaction may currently pin one.
 
