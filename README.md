@@ -10,6 +10,9 @@ with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, and explicit group
 offset reset. Compaction and asynchronous producer buffering are not implemented.
 
+The proposed [compacted storage and replay design](docs/compacted-storage.md) includes
+SQL experiments and an implementation sequence; production compaction remains unimplemented.
+
 ## Initialize and publish
 
 ```kotlin

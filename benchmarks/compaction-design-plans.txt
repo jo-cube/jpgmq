@@ -1,0 +1,698 @@
+
+changes=100 approach=versions phase=stage
+Insert on journal  (cost=0.42..835.50 rows=0 width=0) (actual time=0.699..0.700 rows=0.00 loops=1)
+  Buffers: shared hit=620 read=2 dirtied=3 written=2
+  WAL: records=201 bytes=15190
+  ->  Nested Loop Left Join  (cost=0.42..835.50 rows=100 width=20) (actual time=0.025..0.524 rows=100.00 loops=1)
+        Buffers: shared hit=404 read=1
+        ->  Seq Scan on delta d  (cost=0.00..6.00 rows=100 width=54) (actual time=0.003..0.015 rows=100.00 loops=1)
+              Buffers: shared hit=5
+        ->  Index Scan using base_key on base b  (cost=0.42..8.29 rows=1 width=54) (actual time=0.005..0.005 rows=1.00 loops=100)
+              Index Cond: ((partition_id = d.partition_id) AND (key_hash = d.key_hash))
+              Filter: ((born <= 0) AND ((retired IS NULL) OR (retired > 0)) AND (key = d.key))
+              Index Searches: 100
+              Buffers: shared hit=399 read=1
+Planning:
+  Buffers: shared hit=329
+Planning Time: 0.619 ms
+Execution Time: 0.727 ms
+
+changes=100 approach=versions phase=stage
+Update on base b  (cost=0.42..8278.75 rows=0 width=0) (actual time=0.460..0.461 rows=0.00 loops=1)
+  Buffers: shared hit=604
+  WAL: records=100 bytes=7600
+  ->  Nested Loop  (cost=0.42..8278.75 rows=34 width=20) (actual time=0.012..0.273 rows=100.00 loops=1)
+        Buffers: shared hit=401
+        ->  Seq Scan on journal j  (cost=0.00..27.00 rows=1700 width=18) (actual time=0.002..0.007 rows=100.00 loops=1)
+              Buffers: shared hit=1
+        ->  Index Scan using base_pkey on base b  (cost=0.42..4.85 rows=1 width=18) (actual time=0.003..0.003 rows=1.00 loops=100)
+              Index Cond: ((partition_id = j.partition_id) AND (record_offset = j.old_offset))
+              Index Searches: 100
+              Buffers: shared hit=400
+Planning:
+  Buffers: shared hit=85
+Planning Time: 0.181 ms
+Execution Time: 0.492 ms
+
+changes=100 approach=versions phase=stage
+Insert on base  (cost=0.00..6.25 rows=0 width=0) (actual time=0.409..0.409 rows=0.00 loops=1)
+  Buffers: shared hit=746 dirtied=7 written=6
+  WAL: records=300 bytes=57500
+  ->  Seq Scan on delta  (cost=0.00..6.25 rows=100 width=369) (actual time=0.004..0.015 rows=100.00 loops=1)
+        Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=11
+Planning Time: 0.044 ms
+Execution Time: 0.413 ms
+
+changes=100 approach=versions phase=publish
+Update on state  (cost=0.00..24.50 rows=0 width=0) (actual time=0.023..0.023 rows=0.00 loops=1)
+  Buffers: shared hit=9
+  WAL: records=4 bytes=316
+  ->  Seq Scan on state  (cost=0.00..24.50 rows=1450 width=22) (actual time=0.006..0.006 rows=4.00 loops=1)
+        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=24
+Planning Time: 0.082 ms
+Execution Time: 0.037 ms
+
+read before GC changes=100
+Limit  (cost=397.40..397.48 rows=32 width=40) (actual time=0.081..0.084 rows=32.00 loops=1)
+  Buffers: shared hit=21
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.005..0.006 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..378.38 rows=32 width=277) (actual time=0.024..0.036 rows=32.00 loops=1)
+          Buffers: shared hit=16
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.006..0.006 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Limit  (cost=0.42..378.04 rows=32 width=277) (actual time=0.017..0.026 rows=32.00 loops=1)
+                Buffers: shared hit=14
+                ->  Index Scan using base_pkey on base  (cost=0.42..484.24 rows=41 width=277) (actual time=0.016..0.024 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Index Searches: 1
+                      Buffers: shared hit=14
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.081..0.082 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=21
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.029..0.060 rows=32.00 loops=1)
+              Buffers: shared hit=18
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.025..0.048 rows=32.00 loops=1)
+                    Buffers: shared hit=18
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.025..0.042 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=16
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=132 read=1
+Planning Time: 0.415 ms
+Execution Time: 0.137 ms
+
+changes=100 approach=versions phase=gc
+Delete on base b  (cost=0.42..8278.75 rows=0 width=0) (actual time=0.228..0.229 rows=0.00 loops=1)
+  Buffers: shared hit=501
+  WAL: records=100 bytes=5400
+  ->  Nested Loop  (cost=0.42..8278.75 rows=34 width=12) (actual time=0.015..0.208 rows=100.00 loops=1)
+        Buffers: shared hit=401
+        ->  Seq Scan on journal j  (cost=0.00..27.00 rows=1700 width=18) (actual time=0.006..0.010 rows=100.00 loops=1)
+              Buffers: shared hit=1
+        ->  Index Scan using base_pkey on base b  (cost=0.42..4.85 rows=1 width=18) (actual time=0.002..0.002 rows=1.00 loops=100)
+              Index Cond: ((partition_id = j.partition_id) AND (record_offset = j.old_offset))
+              Index Searches: 100
+              Buffers: shared hit=400
+Planning Time: 0.041 ms
+Execution Time: 0.239 ms
+
+read after GC/vacuum changes=100
+Limit  (cost=390.42..390.50 rows=32 width=40) (actual time=0.065..0.068 rows=32.00 loops=1)
+  Buffers: shared hit=15
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.004..0.005 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..371.40 rows=32 width=277) (actual time=0.017..0.032 rows=32.00 loops=1)
+          Buffers: shared hit=13
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.005..0.005 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Limit  (cost=0.42..371.06 rows=32 width=277) (actual time=0.012..0.024 rows=32.00 loops=1)
+                Buffers: shared hit=11
+                ->  Index Scan using base_pkey on base  (cost=0.42..486.89 rows=42 width=277) (actual time=0.011..0.022 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Index Searches: 1
+                      Buffers: shared hit=11
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.065..0.066 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=15
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.021..0.054 rows=32.00 loops=1)
+              Buffers: shared hit=15
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.019..0.043 rows=32.00 loops=1)
+                    Buffers: shared hit=15
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.018..0.037 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=13
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=31
+Planning Time: 0.173 ms
+Execution Time: 0.107 ms
+
+changes=100 approach=merge phase=publish
+Delete on merge_base b  (cost=0.42..835.00 rows=0 width=0) (actual time=0.584..0.584 rows=0.00 loops=1)
+  Buffers: shared hit=505
+  WAL: records=100 bytes=5400
+  ->  Nested Loop  (cost=0.42..835.00 rows=1 width=12) (actual time=0.020..0.541 rows=100.00 loops=1)
+        Buffers: shared hit=405
+        ->  Seq Scan on delta d  (cost=0.00..6.00 rows=100 width=52) (actual time=0.003..0.011 rows=100.00 loops=1)
+              Buffers: shared hit=5
+        ->  Index Scan using merge_base_partition_id_key_hash_idx on merge_base b  (cost=0.42..8.28 rows=1 width=52) (actual time=0.005..0.005 rows=1.00 loops=100)
+              Index Cond: ((partition_id = d.partition_id) AND (key_hash = d.key_hash))
+              Filter: (d.key = key)
+              Index Searches: 100
+              Buffers: shared hit=400
+Planning:
+  Buffers: shared hit=51
+Planning Time: 0.151 ms
+Execution Time: 0.603 ms
+
+changes=100 approach=merge phase=publish
+Insert on merge_base  (cost=0.00..6.25 rows=0 width=0) (actual time=0.453..0.453 rows=0.00 loops=1)
+  Buffers: shared hit=743 dirtied=6 written=6
+  WAL: records=300 bytes=57500
+  ->  Seq Scan on delta  (cost=0.00..6.25 rows=100 width=369) (actual time=0.002..0.012 rows=100.00 loops=1)
+        Buffers: shared hit=5
+Planning Time: 0.011 ms
+Execution Time: 0.457 ms
+
+changes=100 approach=copy phase=build
+Insert on full_base  (cost=7.75..9439.89 rows=0 width=0) (actual time=339.457..339.459 rows=0.00 loops=1)
+  Buffers: shared hit=631061 read=2083 dirtied=7236 written=13180
+  WAL: records=301347 fpi=2 bytes=61613398 buffers full=6847
+  ->  Subquery Scan on "*SELECT*"  (cost=7.75..9439.89 rows=99997 width=164) (actual time=0.035..33.754 rows=100000.00 loops=1)
+        Buffers: shared hit=3818 read=2081 written=94
+        ->  Append  (cost=7.75..9439.89 rows=99997 width=132) (actual time=0.034..27.781 rows=100000.00 loops=1)
+              Buffers: shared hit=3818 read=2081 written=94
+              ->  Hash Anti Join  (cost=7.75..8932.41 rows=99897 width=311) (actual time=0.034..23.395 rows=99900.00 loops=1)
+                    Hash Cond: ((b.partition_id = d.partition_id) AND (b.key_hash = d.key_hash) AND (b.key = d.key))
+                    Buffers: shared hit=3813 read=2081 written=94
+                    ->  Seq Scan on base b  (cost=0.00..7139.00 rows=99897 width=344) (actual time=0.007..13.757 rows=99900.00 loops=1)
+                          Filter: (born = 0)
+                          Rows Removed by Filter: 100
+                          Buffers: shared hit=3808 read=2081 written=94
+                    ->  Hash  (cost=6.00..6.00 rows=100 width=46) (actual time=0.020..0.021 rows=100.00 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 16kB
+                          Buffers: shared hit=5
+                          ->  Seq Scan on delta d  (cost=0.00..6.00 rows=100 width=46) (actual time=0.003..0.010 rows=100.00 loops=1)
+                                Buffers: shared hit=5
+              ->  Subquery Scan on "*SELECT* 2"  (cost=0.00..7.50 rows=100 width=337) (actual time=0.009..0.026 rows=100.00 loops=1)
+                    Buffers: shared hit=5
+                    ->  Seq Scan on delta  (cost=0.00..6.25 rows=100 width=333) (actual time=0.008..0.018 rows=100.00 loops=1)
+                          Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=43
+Planning Time: 0.190 ms
+Execution Time: 339.518 ms
+
+changes=1000 approach=versions phase=stage
+Insert on journal  (cost=0.42..6829.00 rows=0 width=0) (actual time=4.217..4.218 rows=0.00 loops=1)
+  Buffers: shared hit=6773 read=16 dirtied=14 written=16
+  WAL: records=2005 bytes=162396
+  ->  Nested Loop Left Join  (cost=0.42..6829.00 rows=1000 width=20) (actual time=0.022..3.358 rows=1000.00 loops=1)
+        Buffers: shared hit=4029 read=15
+        ->  Seq Scan on delta d  (cost=0.00..54.00 rows=1000 width=54) (actual time=0.005..0.124 rows=1000.00 loops=1)
+              Buffers: shared hit=44
+        ->  Index Scan using base_key on base b  (cost=0.42..6.77 rows=1 width=54) (actual time=0.003..0.003 rows=1.00 loops=1000)
+              Index Cond: ((partition_id = d.partition_id) AND (key_hash = d.key_hash))
+              Filter: ((born <= 0) AND ((retired IS NULL) OR (retired > 0)) AND (key = d.key))
+              Index Searches: 1000
+              Buffers: shared hit=3985 read=15
+Planning:
+  Buffers: shared hit=313 read=15
+Planning Time: 0.689 ms
+Execution Time: 4.249 ms
+
+changes=1000 approach=versions phase=stage
+Update on base b  (cost=0.42..8278.75 rows=0 width=0) (actual time=3.044..3.044 rows=0.00 loops=1)
+  Buffers: shared hit=6010
+  WAL: records=1000 bytes=76000
+  ->  Nested Loop  (cost=0.42..8278.75 rows=34 width=20) (actual time=0.009..1.398 rows=1000.00 loops=1)
+        Buffers: shared hit=4007
+        ->  Seq Scan on journal j  (cost=0.00..27.00 rows=1700 width=18) (actual time=0.003..0.055 rows=1000.00 loops=1)
+              Buffers: shared hit=7
+        ->  Index Scan using base_pkey on base b  (cost=0.42..4.85 rows=1 width=18) (actual time=0.001..0.001 rows=1.00 loops=1000)
+              Index Cond: ((partition_id = j.partition_id) AND (record_offset = j.old_offset))
+              Index Searches: 1000
+              Buffers: shared hit=4000
+Planning:
+  Buffers: shared hit=85
+Planning Time: 0.179 ms
+Execution Time: 3.093 ms
+
+changes=1000 approach=versions phase=stage
+Insert on base  (cost=0.00..56.50 rows=0 width=0) (actual time=3.686..3.686 rows=0.00 loops=1)
+  Buffers: shared hit=7433 read=1 dirtied=84 written=69
+  WAL: records=3016 bytes=605176
+  ->  Seq Scan on delta  (cost=0.00..56.50 rows=1000 width=369) (actual time=0.002..0.115 rows=1000.00 loops=1)
+        Buffers: shared hit=44
+Planning:
+  Buffers: shared hit=9 read=2
+Planning Time: 0.057 ms
+Execution Time: 3.695 ms
+
+changes=1000 approach=versions phase=publish
+Update on state  (cost=0.00..24.50 rows=0 width=0) (actual time=0.098..0.098 rows=0.00 loops=1)
+  Buffers: shared hit=8 read=1 dirtied=1
+  WAL: records=4 bytes=320
+  ->  Seq Scan on state  (cost=0.00..24.50 rows=1450 width=22) (actual time=0.083..0.083 rows=4.00 loops=1)
+        Buffers: shared read=1 dirtied=1
+Planning:
+  Buffers: shared hit=23 read=1
+Planning Time: 0.083 ms
+Execution Time: 0.114 ms
+
+read before GC changes=1000
+Limit  (cost=393.33..393.41 rows=32 width=40) (actual time=0.082..0.085 rows=32.00 loops=1)
+  Buffers: shared hit=20 read=1
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.009..0.010 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=1 read=1
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..374.31 rows=32 width=277) (actual time=0.027..0.037 rows=32.00 loops=1)
+          Buffers: shared hit=15 read=1
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.010..0.010 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=1 read=1
+          ->  Limit  (cost=0.42..373.97 rows=32 width=277) (actual time=0.016..0.024 rows=32.00 loops=1)
+                Buffers: shared hit=14
+                ->  Index Scan using base_pkey on base  (cost=0.42..502.37 rows=43 width=277) (actual time=0.016..0.023 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Index Searches: 1
+                      Buffers: shared hit=14
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.082..0.083 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=20 read=1
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.031..0.061 rows=32.00 loops=1)
+              Buffers: shared hit=17 read=1
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.028..0.048 rows=32.00 loops=1)
+                    Buffers: shared hit=17 read=1
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.028..0.043 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=15 read=1
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=132 read=1
+Planning Time: 0.367 ms
+Execution Time: 0.136 ms
+
+changes=1000 approach=versions phase=gc
+Delete on base b  (cost=0.42..8302.75 rows=0 width=0) (actual time=1.664..1.664 rows=0.00 loops=1)
+  Buffers: shared hit=5007
+  WAL: records=1000 bytes=54000
+  ->  Nested Loop  (cost=0.42..8302.75 rows=34 width=12) (actual time=0.017..1.493 rows=1000.00 loops=1)
+        Buffers: shared hit=4007
+        ->  Seq Scan on journal j  (cost=0.00..27.00 rows=1700 width=18) (actual time=0.006..0.061 rows=1000.00 loops=1)
+              Buffers: shared hit=7
+        ->  Index Scan using base_pkey on base b  (cost=0.42..4.87 rows=1 width=18) (actual time=0.001..0.001 rows=1.00 loops=1000)
+              Index Cond: ((partition_id = j.partition_id) AND (record_offset = j.old_offset))
+              Index Searches: 1000
+              Buffers: shared hit=4000
+Planning Time: 0.044 ms
+Execution Time: 1.676 ms
+
+read after GC/vacuum changes=1000
+Limit  (cost=397.14..397.22 rows=32 width=40) (actual time=0.108..0.110 rows=32.00 loops=1)
+  Buffers: shared hit=15
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.006..0.007 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..378.12 rows=32 width=277) (actual time=0.021..0.035 rows=32.00 loops=1)
+          Buffers: shared hit=13
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.007..0.008 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Limit  (cost=0.42..377.78 rows=32 width=277) (actual time=0.012..0.025 rows=32.00 loops=1)
+                Buffers: shared hit=11
+                ->  Index Scan using base_pkey on base  (cost=0.42..483.91 rows=41 width=277) (actual time=0.012..0.023 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Index Searches: 1
+                      Buffers: shared hit=11
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.004 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.107..0.108 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=15
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.024..0.073 rows=32.00 loops=1)
+              Buffers: shared hit=15
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.022..0.055 rows=32.00 loops=1)
+                    Buffers: shared hit=15
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.022..0.048 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=13
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=25
+Planning Time: 0.155 ms
+Execution Time: 0.152 ms
+
+changes=1000 approach=merge phase=publish
+Delete on merge_base b  (cost=0.42..6824.00 rows=0 width=0) (actual time=3.364..3.364 rows=0.00 loops=1)
+  Buffers: shared hit=5044
+  WAL: records=1000 bytes=54000
+  ->  Nested Loop  (cost=0.42..6824.00 rows=1 width=12) (actual time=0.012..2.944 rows=1000.00 loops=1)
+        Buffers: shared hit=4044
+        ->  Seq Scan on delta d  (cost=0.00..54.00 rows=1000 width=52) (actual time=0.003..0.103 rows=1000.00 loops=1)
+              Buffers: shared hit=44
+        ->  Index Scan using merge_base_partition_id_key_hash_idx on merge_base b  (cost=0.42..6.76 rows=1 width=52) (actual time=0.003..0.003 rows=1.00 loops=1000)
+              Index Cond: ((partition_id = d.partition_id) AND (key_hash = d.key_hash))
+              Filter: (d.key = key)
+              Index Searches: 1000
+              Buffers: shared hit=4000
+Planning:
+  Buffers: shared hit=48
+Planning Time: 0.170 ms
+Execution Time: 3.383 ms
+
+changes=1000 approach=merge phase=publish
+Insert on merge_base  (cost=0.00..56.50 rows=0 width=0) (actual time=3.325..3.325 rows=0.00 loops=1)
+  Buffers: shared hit=7431 dirtied=69 written=69
+  WAL: records=3016 bytes=605176
+  ->  Seq Scan on delta  (cost=0.00..56.50 rows=1000 width=369) (actual time=0.002..0.102 rows=1000.00 loops=1)
+        Buffers: shared hit=44
+Planning Time: 0.017 ms
+Execution Time: 3.334 ms
+
+changes=1000 approach=copy phase=build
+Insert on full_base  (cost=71.50..9601.48 rows=0 width=0) (actual time=337.803..337.805 rows=0.00 loops=1)
+  Buffers: shared hit=630424 read=2684 dirtied=7229 written=12940
+  WAL: records=301339 fpi=2 bytes=61583182 buffers full=6055
+  ->  Subquery Scan on "*SELECT*"  (cost=71.50..9601.48 rows=99967 width=164) (actual time=0.199..37.137 rows=100000.00 loops=1)
+        Buffers: shared hit=3349 read=2681 written=80
+        ->  Append  (cost=71.50..9601.48 rows=99967 width=132) (actual time=0.198..31.137 rows=100000.00 loops=1)
+              Buffers: shared hit=3349 read=2681 written=80
+              ->  Hash Anti Join  (cost=71.50..9032.65 rows=98967 width=311) (actual time=0.197..25.864 rows=99000.00 loops=1)
+                    Hash Cond: ((b.partition_id = d.partition_id) AND (b.key_hash = d.key_hash) AND (b.key = d.key))
+                    Buffers: shared hit=3305 read=2681 written=80
+                    ->  Seq Scan on base b  (cost=0.00..7192.00 rows=98977 width=344) (actual time=0.004..14.422 rows=99000.00 loops=1)
+                          Filter: (born = 0)
+                          Rows Removed by Filter: 1000
+                          Buffers: shared hit=3261 read=2681 written=80
+                    ->  Hash  (cost=54.00..54.00 rows=1000 width=46) (actual time=0.186..0.187 rows=1000.00 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 85kB
+                          Buffers: shared hit=44
+                          ->  Seq Scan on delta d  (cost=0.00..54.00 rows=1000 width=46) (actual time=0.003..0.095 rows=1000.00 loops=1)
+                                Buffers: shared hit=44
+              ->  Subquery Scan on "*SELECT* 2"  (cost=0.00..69.00 rows=1000 width=337) (actual time=0.007..0.176 rows=1000.00 loops=1)
+                    Buffers: shared hit=44
+                    ->  Seq Scan on delta  (cost=0.00..56.50 rows=1000 width=333) (actual time=0.007..0.111 rows=1000.00 loops=1)
+                          Buffers: shared hit=44
+Planning:
+  Buffers: shared hit=43
+Planning Time: 0.194 ms
+Execution Time: 337.873 ms
+
+changes=50000 approach=versions phase=stage
+Insert on journal  (cost=3136.00..11644.01 rows=0 width=0) (actual time=94.379..94.380 rows=0.00 loops=1)
+  Buffers: shared hit=158272 read=135 dirtied=703 written=1066
+  WAL: records=100216 bytes=8214860 buffers full=317
+  ->  Hash Right Join  (cost=3136.00..11644.01 rows=50000 width=20) (actual time=10.209..47.237 rows=50000.00 loops=1)
+        Hash Cond: ((b.partition_id = d.partition_id) AND (b.key_hash = d.key_hash) AND (b.key = d.key))
+        Buffers: shared hit=7510 read=134 dirtied=178 written=134
+        ->  Seq Scan on base b  (cost=0.00..7383.00 rows=100000 width=54) (actual time=0.014..18.575 rows=100000.00 loops=1)
+              Filter: ((born <= 0) AND ((retired IS NULL) OR (retired > 0)))
+              Buffers: shared hit=5749 read=134 dirtied=178 written=134
+        ->  Hash  (cost=2261.00..2261.00 rows=50000 width=54) (actual time=10.120..10.120 rows=50000.00 loops=1)
+              Buckets: 65536  Batches: 1  Memory Usage: 4907kB
+              Buffers: shared hit=1761
+              ->  Seq Scan on delta d  (cost=0.00..2261.00 rows=50000 width=54) (actual time=0.007..5.541 rows=50000.00 loops=1)
+                    Buffers: shared hit=1761
+Planning:
+  Buffers: shared hit=312 read=16 written=16
+Planning Time: 0.781 ms
+Execution Time: 94.598 ms
+
+changes=50000 approach=versions phase=stage
+Update on base b  (cost=8383.00..9485.90 rows=0 width=0) (actual time=144.343..144.345 rows=0.00 loops=1)
+  Buffers: shared hit=191451 read=3984 dirtied=4771 written=5580
+  WAL: records=80167 bytes=11100420 buffers full=1354
+  ->  Hash Join  (cost=8383.00..9485.90 rows=1042 width=20) (actual time=14.834..26.016 rows=37500.00 loops=1)
+        Hash Cond: ((j.partition_id = b.partition_id) AND (j.old_offset = b.record_offset))
+        Buffers: shared hit=6020 read=170 written=88
+        ->  Seq Scan on journal j  (cost=0.00..828.90 rows=52190 width=18) (actual time=0.004..2.653 rows=50000.00 loops=1)
+              Buffers: shared hit=307
+        ->  Hash  (cost=6883.00..6883.00 rows=100000 width=18) (actual time=14.708..14.708 rows=100000.00 loops=1)
+              Buckets: 131072  Batches: 1  Memory Usage: 6493kB
+              Buffers: shared hit=5713 read=170 written=88
+              ->  Seq Scan on base b  (cost=0.00..6883.00 rows=100000 width=18) (actual time=0.074..8.339 rows=100000.00 loops=1)
+                    Buffers: shared hit=5713 read=170 written=88
+Planning:
+  Buffers: shared hit=85
+Planning Time: 0.222 ms
+Execution Time: 144.722 ms
+
+changes=50000 approach=versions phase=stage
+Insert on base  (cost=0.00..2386.00 rows=0 width=0) (actual time=166.450..166.450 rows=0.00 loops=1)
+  Buffers: shared hit=363181 read=1763 dirtied=2845 written=7345
+  WAL: records=152123 fpi=1 bytes=26569761 buffers full=2907
+  ->  Seq Scan on delta  (cost=0.00..2386.00 rows=50000 width=369) (actual time=0.060..8.564 rows=50000.00 loops=1)
+        Buffers: shared read=1761 written=1716
+Planning:
+  Buffers: shared hit=6 read=5 written=5
+Planning Time: 0.098 ms
+Execution Time: 166.461 ms
+
+changes=50000 approach=versions phase=publish
+Update on state  (cost=0.00..24.50 rows=0 width=0) (actual time=0.078..0.078 rows=0.00 loops=1)
+  Buffers: shared hit=8 read=1 dirtied=1 written=1
+  WAL: records=4 bytes=320
+  ->  Seq Scan on state  (cost=0.00..24.50 rows=1450 width=22) (actual time=0.060..0.061 rows=4.00 loops=1)
+        Buffers: shared read=1 dirtied=1 written=1
+Planning:
+  Buffers: shared hit=23 read=1 written=1
+Planning Time: 0.092 ms
+Execution Time: 0.105 ms
+
+read before GC changes=50000
+Limit  (cost=392.59..392.67 rows=32 width=40) (actual time=0.100..0.103 rows=32.00 loops=1)
+  Buffers: shared hit=36 read=1 written=1
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.012..0.012 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=1 read=1 written=1
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..373.57 rows=32 width=277) (actual time=0.030..0.055 rows=32.00 loops=1)
+          Buffers: shared hit=31 read=1 written=1
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.012..0.013 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=1 read=1 written=1
+          ->  Limit  (cost=0.42..373.23 rows=32 width=277) (actual time=0.017..0.040 rows=32.00 loops=1)
+                Buffers: shared hit=30
+                ->  Index Scan using base_pkey on base  (cost=0.42..757.70 rows=65 width=277) (actual time=0.017..0.038 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Rows Removed by Filter: 22
+                      Index Searches: 1
+                      Buffers: shared hit=30
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.003..0.003 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.002..0.002 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.099..0.100 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=36 read=1 written=1
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.035..0.081 rows=32.00 loops=1)
+              Buffers: shared hit=33 read=1 written=1
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.032..0.068 rows=32.00 loops=1)
+                    Buffers: shared hit=33 read=1 written=1
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.032..0.061 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=31 read=1 written=1
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.004..0.004 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=130 read=3 written=3
+Planning Time: 0.406 ms
+Execution Time: 0.154 ms
+
+changes=50000 approach=versions phase=gc
+Delete on base b  (cost=13971.27..16599.17 rows=0 width=0) (actual time=49.768..49.769 rows=0.00 loops=1)
+  Buffers: shared hit=46971, temp read=504 written=504
+  WAL: records=37500 bytes=2025000
+  ->  Hash Join  (cost=13971.27..16599.17 rows=1042 width=12) (actual time=23.688..35.915 rows=37500.00 loops=1)
+        Hash Cond: ((j.partition_id = b.partition_id) AND (j.old_offset = b.record_offset))
+        Buffers: shared hit=9471, temp read=504 written=504
+        ->  Seq Scan on journal j  (cost=0.00..828.90 rows=52190 width=18) (actual time=0.008..2.502 rows=50000.00 loops=1)
+              Buffers: shared hit=307
+        ->  Hash  (cost=10721.71..10721.71 rows=155771 width=18) (actual time=23.556..23.556 rows=150000.00 loops=1)
+              Buckets: 131072  Batches: 2  Memory Usage: 5126kB
+              Buffers: shared hit=9164, temp written=402
+              ->  Seq Scan on base b  (cost=0.00..10721.71 rows=155771 width=18) (actual time=0.003..12.292 rows=150000.00 loops=1)
+                    Buffers: shared hit=9164
+Planning Time: 0.046 ms
+Execution Time: 49.910 ms
+
+read after GC/vacuum changes=50000
+Limit  (cost=393.07..393.15 rows=32 width=40) (actual time=0.068..0.071 rows=32.00 loops=1)
+  Buffers: shared hit=20
+  CTE s
+    ->  Index Scan using state_pkey on state  (cost=0.15..8.17 rows=1 width=16) (actual time=0.005..0.006 rows=1.00 loops=1)
+          Index Cond: (partition_id = 0)
+          Index Searches: 1
+          Buffers: shared hit=2
+  CTE base_prefix
+    ->  Nested Loop  (cost=0.42..374.05 rows=32 width=277) (actual time=0.017..0.034 rows=32.00 loops=1)
+          Buffers: shared hit=18
+          ->  CTE Scan on s  (cost=0.00..0.02 rows=1 width=16) (actual time=0.006..0.006 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+                Buffers: shared hit=2
+          ->  Limit  (cost=0.42..373.71 rows=32 width=277) (actual time=0.011..0.025 rows=32.00 loops=1)
+                Buffers: shared hit=16
+                ->  Index Scan using base_pkey on base  (cost=0.42..537.03 rows=46 width=277) (actual time=0.010..0.023 rows=32.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= 0) AND (record_offset < s.frontier))
+                      Filter: ((born <= s.generation) AND ((retired IS NULL) OR (retired > s.generation)))
+                      Index Searches: 1
+                      Buffers: shared hit=16
+  CTE recent_prefix
+    ->  Nested Loop  (cost=0.15..8.20 rows=1 width=72) (actual time=0.006..0.006 rows=0.00 loops=1)
+          Buffers: shared hit=2
+          ->  CTE Scan on s s_1  (cost=0.00..0.02 rows=1 width=8) (actual time=0.000..0.000 rows=1.00 loops=1)
+                Storage: Memory  Maximum Storage: 17kB
+          ->  Limit  (cost=0.15..8.17 rows=1 width=72) (actual time=0.005..0.005 rows=0.00 loops=1)
+                Buffers: shared hit=2
+                ->  Index Scan using recent_pkey on recent  (cost=0.15..8.17 rows=1 width=72) (actual time=0.005..0.005 rows=0.00 loops=1)
+                      Index Cond: ((partition_id = 0) AND (record_offset >= GREATEST('0'::bigint, s_1.frontier)))
+                      Index Searches: 1
+                      Buffers: shared hit=2
+  ->  Sort  (cost=2.65..2.73 rows=33 width=40) (actual time=0.067..0.068 rows=32.00 loops=1)
+        Sort Key: base_prefix.record_offset
+        Sort Method: quicksort  Memory: 57kB
+        Buffers: shared hit=20
+        ->  Result  (cost=0.00..1.81 rows=33 width=40) (actual time=0.021..0.058 rows=32.00 loops=1)
+              Buffers: shared hit=20
+              ->  Append  (cost=0.00..0.83 rows=33 width=72) (actual time=0.019..0.047 rows=32.00 loops=1)
+                    Buffers: shared hit=20
+                    ->  CTE Scan on base_prefix  (cost=0.00..0.64 rows=32 width=72) (actual time=0.019..0.039 rows=32.00 loops=1)
+                          Storage: Memory  Maximum Storage: 26kB
+                          Buffers: shared hit=18
+                    ->  CTE Scan on recent_prefix  (cost=0.00..0.02 rows=1 width=72) (actual time=0.006..0.006 rows=0.00 loops=1)
+                          Storage: Memory  Maximum Storage: 17kB
+                          Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=25
+Planning Time: 0.154 ms
+Execution Time: 0.106 ms
+
+changes=50000 approach=merge phase=publish
+Delete on merge_base b  (cost=3136.00..11144.01 rows=0 width=0) (actual time=46.886..46.888 rows=0.00 loops=1)
+  Buffers: shared hit=39261 read=5883 dirtied=5883 written=4313
+  WAL: records=37500 bytes=2025000
+  ->  Hash Join  (cost=3136.00..11144.01 rows=1 width=12) (actual time=7.843..40.750 rows=37500.00 loops=1)
+        Hash Cond: ((b.partition_id = d.partition_id) AND (b.key_hash = d.key_hash) AND (b.key = d.key))
+        Buffers: shared hit=1761 read=5883 dirtied=5883 written=4313
+        ->  Seq Scan on merge_base b  (cost=0.00..6883.00 rows=100000 width=52) (actual time=0.055..18.607 rows=100000.00 loops=1)
+              Buffers: shared read=5883 dirtied=5883 written=4313
+        ->  Hash  (cost=2261.00..2261.00 rows=50000 width=52) (actual time=7.728..7.729 rows=50000.00 loops=1)
+              Buckets: 65536  Batches: 1  Memory Usage: 4712kB
+              Buffers: shared hit=1761
+              ->  Seq Scan on delta d  (cost=0.00..2261.00 rows=50000 width=52) (actual time=0.004..3.407 rows=50000.00 loops=1)
+                    Buffers: shared hit=1761
+Planning:
+  Buffers: shared hit=45 read=3 dirtied=1
+Planning Time: 0.158 ms
+Execution Time: 47.052 ms
+
+changes=50000 approach=merge phase=publish
+Insert on merge_base  (cost=0.00..2386.00 rows=0 width=0) (actual time=168.336..168.336 rows=0.00 loops=1)
+  Buffers: shared hit=363879 read=2730 dirtied=3814 written=7909
+  WAL: records=151856 fpi=1 bytes=26640593 buffers full=2101
+  ->  Seq Scan on delta  (cost=0.00..2386.00 rows=50000 width=369) (actual time=0.052..8.526 rows=50000.00 loops=1)
+        Buffers: shared read=1761 written=1660
+Planning Time: 0.025 ms
+Execution Time: 168.344 ms
+
+changes=50000 approach=copy phase=build
+Insert on full_base  (cost=3136.00..18255.29 rows=0 width=0) (actual time=388.456..388.459 rows=0.00 loops=1)
+  Buffers: shared hit=725984 read=3909 dirtied=7621 written=15085
+  WAL: records=338997 fpi=2 bytes=65952314 buffers full=6852
+  ->  Subquery Scan on "*SELECT*"  (cost=3136.00..18255.29 rows=100227 width=164) (actual time=8.144..56.204 rows=112500.00 loops=1)
+        Buffers: shared hit=8779 read=3907 written=390
+        ->  Append  (cost=3136.00..18255.29 rows=100227 width=132) (actual time=8.143..49.339 rows=112500.00 loops=1)
+              Buffers: shared hit=8779 read=3907 written=390
+              ->  Hash Anti Join  (cost=3136.00..14743.15 rows=50227 width=311) (actual time=8.142..35.835 rows=62500.00 loops=1)
+                    Hash Cond: ((b.partition_id = d.partition_id) AND (b.key_hash = d.key_hash) AND (b.key = d.key))
+                    Buffers: shared hit=7114 read=3811 written=294
+                    ->  Seq Scan on base b  (cost=0.00..10570.25 rows=62591 width=344) (actual time=0.005..13.343 rows=62500.00 loops=1)
+                          Filter: (born = 0)
+                          Rows Removed by Filter: 50000
+                          Buffers: shared hit=5704 read=3460 written=95
+                    ->  Hash  (cost=2261.00..2261.00 rows=50000 width=46) (actual time=8.063..8.064 rows=50000.00 loops=1)
+                          Buckets: 65536  Batches: 1  Memory Usage: 4321kB
+                          Buffers: shared hit=1410 read=351 written=199
+                          ->  Seq Scan on delta d  (cost=0.00..2261.00 rows=50000 width=46) (actual time=0.053..4.089 rows=50000.00 loops=1)
+                                Buffers: shared hit=1410 read=351 written=199
+              ->  Subquery Scan on "*SELECT* 2"  (cost=0.00..3011.00 rows=50000 width=337) (actual time=0.007..8.545 rows=50000.00 loops=1)
+                    Buffers: shared hit=1665 read=96 written=96
+                    ->  Seq Scan on delta  (cost=0.00..2386.00 rows=50000 width=333) (actual time=0.006..5.309 rows=50000.00 loops=1)
+                          Buffers: shared hit=1665 read=96 written=96
+Planning:
+  Buffers: shared hit=39 read=4
+Planning Time: 0.208 ms
+Execution Time: 388.620 ms
