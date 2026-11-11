@@ -53,9 +53,12 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
     }
 
     @JvmSynthetic
-    fun validate(connection: Connection, positions: Map<Int, Long>) {
+    fun validate(connection: Connection, positions: Map<Int, Long>, bootstrapGroupId: Long? = null) {
         checkCancelled()
-        try { ReplayFloors.forTopic(connection, topic.id, positions, ::track) }
+        try {
+            if (bootstrapGroupId == null) ReplayFloors.forTopic(connection, topic.id, positions, ::track)
+            else ReplayFloors.forGroup(connection, bootstrapGroupId, positions, ::track)
+        }
         catch (error: SQLException) { checkCancelled(); throw error }
     }
 

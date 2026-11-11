@@ -51,6 +51,7 @@ internal object GroupProgress {
                     UPDATE jpgmq.group_assignments a
                     SET next_offset = requested.next_offset, member_id = NULL, bootstrap_target = NULL, bootstrap_complete = false,
                         bootstrap_valid_until = NULL,
+                        bootstrap_deletion_offset = NULL,
                         generation = CASE WHEN a.member_id IS NULL THEN a.generation ELSE a.generation + 1 END
                     FROM unnest(?::integer[], ?::bigint[]) AS requested(partition_id, next_offset)
                     WHERE a.group_id = ? AND a.partition_id = requested.partition_id
@@ -83,12 +84,13 @@ internal object GroupProgress {
         // Controller BEFORE assignment rows, also used by expiration. Normal progress
         // operations never acquire the controller, so they cannot invert this order.
         val positions = reset(connection, group.config.name, (0 until group.topic.config.partitionCount).toSet(), InitialOffset.EARLIEST)
-        check(positions.values.all { it == 0L }) { "Bootstrap after deletion-history expiration is not supported." }
+        check(positions.values.all { it == 0L }) { "Bootstrap requires a zero physical replay floor." }
         connection.prepareStatement("""
             UPDATE jpgmq.group_assignments a SET bootstrap_target=p.next_offset, bootstrap_complete=false,
-                bootstrap_valid_until=clock_timestamp()+?*interval '1 millisecond'
-            FROM jpgmq.partition_offsets p
+                bootstrap_valid_until=clock_timestamp()+?*interval '1 millisecond', bootstrap_deletion_offset=f.deletion_offset
+            FROM jpgmq.partition_offsets p, jpgmq.replay_floors f
             WHERE a.group_id=? AND p.topic_id=a.topic_id AND p.partition_id=a.partition_id
+              AND f.topic_id=p.topic_id AND f.partition_id=p.partition_id
         """.trimIndent()).use { statement ->
             statement.setLong(1, BootstrapValidity.MILLIS)
             statement.setLong(2, group.id)
@@ -230,16 +232,16 @@ internal object GroupProgress {
         }
         val partitions = connection.createArrayOf("integer", ordered.keys.toTypedArray())
         try {
-            val positions = lockPositions(connection, member.groupId, partitions)
+            val pending = mutableSetOf<Int>()
+            val positions = lockPositions(connection, member.groupId, partitions, pending)
             check(positions.values.all { it != null }) { "Initialize every requested partition before committing progress." }
+            if (pending.isNotEmpty()) BootstrapValidity.requireValid(connection, member.groupId, partitions)
             ReplayFloors.forGroup(connection, member.groupId, positions)
             // A fresh snapshot after lock waits avoids mixing a new progress row with an old end.
             val ends = connection.prepareStatement("""
-                SELECT a.partition_id, p.next_offset, a.bootstrap_target, a.bootstrap_complete, g.name,
-                    a.bootstrap_valid_until IS NULL OR a.bootstrap_valid_until<=clock_timestamp() AS expired
+                SELECT a.partition_id, p.next_offset, a.bootstrap_target, a.bootstrap_complete
                 FROM jpgmq.group_assignments a
                 JOIN jpgmq.partition_offsets p USING (topic_id, partition_id)
-                JOIN jpgmq.consumer_groups g ON g.id=a.group_id
                 WHERE a.group_id = ? AND a.partition_id = ANY (?)
             """.trimIndent()).use { statement ->
                 statement.setLong(1, member.groupId)
@@ -250,9 +252,6 @@ internal object GroupProgress {
                         val target = rows.getLong(3)
                         val missingTarget = rows.wasNull()
                         val complete = rows.getBoolean(4)
-                        if (!missingTarget && !complete && rows.getBoolean(6)) {
-                            throw BootstrapExpiredException(rows.getString(5), setOf(rows.getInt(1)))
-                        }
                         put(rows.getInt(1), Triple(end, if (missingTarget) null else target, complete))
                     }
                 } }
@@ -286,15 +285,17 @@ internal object GroupProgress {
                         connection.prepareStatement("""
                             UPDATE jpgmq.group_assignments a SET next_offset=r.next_offset,
                                 bootstrap_complete=a.bootstrap_complete OR a.partition_id=ANY (?),
-                                bootstrap_valid_until=CASE WHEN a.partition_id=ANY (?) THEN NULL ELSE a.bootstrap_valid_until END
+                                bootstrap_valid_until=CASE WHEN a.partition_id=ANY (?) THEN NULL ELSE a.bootstrap_valid_until END,
+                                bootstrap_deletion_offset=CASE WHEN a.partition_id=ANY (?) THEN NULL ELSE a.bootstrap_deletion_offset END
                             FROM unnest(?::integer[],?::bigint[]) r(partition_id,next_offset)
                             WHERE a.group_id=? AND a.partition_id=r.partition_id
                         """.trimIndent()).use { statement ->
                             statement.setArray(1, finished)
                             statement.setArray(2, finished)
-                            statement.setArray(3, partitions)
-                            statement.setArray(4, values)
-                            statement.setLong(5, member.groupId)
+                            statement.setArray(3, finished)
+                            statement.setArray(4, partitions)
+                            statement.setArray(5, values)
+                            statement.setLong(6, member.groupId)
                             check(statement.executeUpdate() == ordered.size) { "Incomplete bootstrap commit; roll back the transaction." }
                         }
                     } finally { finished.free() }

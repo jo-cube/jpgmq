@@ -9,12 +9,14 @@ consumer-group coordination, durable group progress, a synchronous public consum
 with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, explicit group
 offset reset, and internal bounded compaction with ordered base/log replay and
-compacted-window reclamation, and explicit compacted consumer bootstrap.
+compacted-window reclamation, explicit compacted consumer bootstrap, and bounded
+tombstone expiration with deletion-history validity enforcement.
 Asynchronous producer buffering is not implemented.
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
-and keyed-state replay. Latest tombstones remain indefinitely; fully folded source
-windows can be reclaimed. There is no tombstone expiry or maintenance scheduler.
+and keyed-state replay. Fully folded source windows can be reclaimed; finite-retention
+base tombstones can expire through explicit [maintenance](docs/tombstone-expiration.md).
+There is no maintenance scheduler.
 The [design and experiments](docs/compacted-storage.md) describe the remaining work.
 
 ## Initialize and publish
@@ -166,6 +168,13 @@ members, clearing/rebuilding application state, and starting a fresh bootstrap;
 expired progress cannot be resumed or renewed. Compaction releases expired protections
 transactionally, so abandoned bootstraps cannot indefinitely retain source history.
 See [lifecycle, locking, recovery, and limitations](docs/bootstrap.md).
+
+After compacted deletion history expires, continuation below its per-partition boundary
+fails with `DeletionHistoryGapException`, including empty polls and stale commits.
+Stop consumers and clear/rebuild external state before a fresh `Consumer.bootstrap(...)`;
+it includes live base records older than that boundary. An EARLIEST reset alone grants
+no rebuild authority. LATEST reset deliberately skips history and does not repair state.
+Valid unfinished bootstraps defer expiration; expired protection is released transactionally.
 
 ## Reset group progress
 

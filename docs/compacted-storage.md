@@ -3,7 +3,8 @@
 **Milestone 11 design proposal and experiments.** The implemented bounded subset is
 documented in [compaction behavior](compaction.md), including physical source
 reclamation. [Explicit bounded bootstrap](bootstrap.md) adds protected logical cuts;
-tombstone expiry remains deferred. This report records the original design, not current API status.
+[tombstone expiration](tombstone-expiration.md) adds separate deletion-history validity.
+This report records the original design, not current API status.
 
 **At the time of these experiments:** Milestone 10 is committed as
 `7beb77a` (`feat(consumer): add explicit offset reset`). This milestone changes no

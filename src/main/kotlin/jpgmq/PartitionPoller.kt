@@ -16,6 +16,7 @@ internal class PartitionPoller(
     topic: Topic,
     offsets: Map<Int, Long>,
     bootstrapTargets: Map<Int, Long> = emptyMap(),
+    private val bootstrapGroupId: Long? = null,
 ) : AutoCloseable {
     private val reader = PartitionReader(dataSource, topic)
     private val cursors = offsets.toSortedMap()
@@ -73,7 +74,7 @@ internal class PartitionPoller(
 
     private fun sweep(first: Int, limits: ReadLimits, connection: Connection): PollBatch {
         // Lock every cursor in partition order, including partitions omitted by the result budget.
-        reader.validate(connection, cursors)
+        reader.validate(connection, cursors, bootstrapGroupId)
         val next = cursors.toMutableMap()
         val records = ArrayList<StoredRecord>()
         var bytes = 0L

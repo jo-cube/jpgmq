@@ -28,7 +28,9 @@ key, nullable value, encoded headers, and append timestamp. A primary key on
 `(partition_id,record_offset)` supports ordered replay. The nonunique index on
 `(partition_id,sha256(key))` narrows replacement lookups, followed by **complete bytea
 key equality**. Hashes are not identities; arbitrary binary/wide keys remain supported.
-No large payloads are included in indexes. Null values are retained tombstones.
+No large payloads are included in indexes. Null values are tombstones; finite-retention
+latest tombstones can expire through the separate [expiration protocol](tombstone-expiration.md).
+V11 adds a small partial age-ordered index for this bounded operation.
 
 `compaction_frontiers` stores one exclusive folded end F per logical partition.
 `compaction_state` holds one monotonic job identity per topic, with
@@ -124,7 +126,8 @@ cycle with a compactor preparing/publishing a newer source.
 
 No source records are deleted individually, and raw-table reclamation needs no log
 vacuum. Base replacement still creates MVCC/TOAST churn requiring normal vacuum.
-There is no scheduler, tombstone expiration, or deletion-history floor advancement.
+There is no scheduler. Bounded [tombstone expiration](tombstone-expiration.md) deletes
+only base tombstones and publishes its separate deletion-history boundary atomically.
 See [reclamation measurements](../benchmarks/compacted-reclamation-baseline.md) and
 [PostgreSQL's detach contract](https://www.postgresql.org/docs/18/sql-altertable.html).
 
@@ -156,8 +159,9 @@ either already includes the successor or an unread successor remains at/after it
 exclusive end. This is eventual keyed-state
 continuity, not preservation of each intermediate event.
 
-Latest tombstones remain indefinitely, preventing deleted values from reappearing.
-A later non-null record resurrects its key normally. Replay floor D stays zero for
+Latest tombstones remain until explicit eligible expiration; a validity boundary then
+rejects lagging continuation rather than resurrecting deleted state. A later non-null
+record resurrects its key normally. Physical replay floor D stays zero for
 compacted topics; F is not D or durable group progress C. EARLIEST starts at zero;
 LATEST samples the committed producer end on first initialization. Existing public
 consumers, fencing, explicit commits, restart, and reassignment use the same reader.
@@ -167,10 +171,10 @@ Replaying from zero into empty keyed state can converge when caught up; an
 [explicit bounded bootstrap](bootstrap.md) captures fixed ends and caps compaction
 while valid and unfinished. The ordinary EARLIEST path has no completion contract. Resuming
 an existing group assumes its previously materialized state is available to the new
-member; a valid cursor does not transfer/reconstruct that state. Explicit EARLIEST
-reset plus clearing/rebuilding affected external state is the recovery choice when
-that assumption is false. Tombstone expiration must wait for the separate durable
-bootstrap/replay-validity protocol in the [design](compacted-storage.md).
+member; a valid cursor does not transfer/reconstruct that state. Stop consumers,
+clear/rebuild external state, and start explicit bootstrap when that assumption is
+false. EARLIEST reset alone does not qualify replay after deletion-history expiration.
+The [implemented validity protocol](tombstone-expiration.md) distinguishes those cases.
 
 See [measurements](../benchmarks/compaction-baseline.md) and
 [PostgreSQL statement snapshots](https://www.postgresql.org/docs/18/transaction-iso.html).

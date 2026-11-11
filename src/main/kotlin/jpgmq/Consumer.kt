@@ -168,6 +168,11 @@ public class Consumer private constructor(
                 val failure = error.forGroup(definition.config.name)
                 operationalFailure(failure)
                 throw failure
+            } catch (error: DeletionHistoryGapException) {
+                resetPolling()
+                val failure = error.forGroup(definition.config.name)
+                operationalFailure(failure)
+                throw failure
             } catch (error: Throwable) {
                 resetPolling()
                 operationalFailure(error)
@@ -203,6 +208,10 @@ public class Consumer private constructor(
             resetPolling() // Atomic rejection means even unchanged partitions must replay their uncommitted data.
             throw OwnershipLostException("Batch ownership was revoked or expired; poll again for current assignments.", error)
         } catch (error: RetentionGapException) {
+            val failure = error.forGroup(definition.config.name)
+            operationalFailure(failure)
+            throw failure
+        } catch (error: DeletionHistoryGapException) {
             val failure = error.forGroup(definition.config.name)
             operationalFailure(failure)
             throw failure
@@ -253,7 +262,7 @@ public class Consumer private constructor(
             assigned = current
             val bootstrap = if (bootstrapMode == BootstrapMode.CONTINUE) emptyMap() else GroupProgress.bootstrapProgress(connection, definition.id)
             val targets = bootstrap.filter { (partition, status) -> partition in current && !status.complete }.mapValues { it.value.targetOffset }
-            poller = PartitionPoller(dataSource, topic, positions, targets)
+            poller = PartitionPoller(dataSource, topic, positions, targets, if (targets.isEmpty()) null else definition.id)
         } else if (checkNotNull(poller).hasPendingBootstrap) {
             GroupProgress.validateBootstrap(connection, definition.id, current.keys)
         }

@@ -3,7 +3,8 @@
 **Bootstrap starts from empty keyed application state. Continuation resumes existing
 materialized state.** A durable cursor alone proves neither that local state exists
 nor that an arbitrary cursor can reconstruct it. Bootstrap is available only for
-compacted topics; latest tombstones remain indefinitely. Materialized keys are scoped
+compacted topics; finite-retention tombstones may expire under the protected
+[deletion-history protocol](tombstone-expiration.md). Materialized keys are scoped
 to (topic, logical partition, binary key), with no cross-partition key ordering.
 
 ## Lifecycle
@@ -190,12 +191,13 @@ recovery decision; no automatic retry or assumption about external state is made
 Renewal errors fail the consumer, even if the extension may have committed. A fresh
 explicit resume remains possible only if the required state exists and validity remains.
 
-Tombstone expiration and deletion-history replay-floor advancement remain unimplemented.
-Bootstrap currently refuses nonzero compacted replay floors. Expiration will need a
-separate validity/qualification protocol: retain the tombstones required by an
-unfinished prefix, or explicitly invalidate/fence that bootstrap and its outstanding
-batches before deleting them. B/completion alone cannot qualify lost deletion
-history. B is neither F nor D nor a general seek.
+V11 captures the distinct deletion-history boundary H on each unfinished bootstrap.
+A fresh empty-state rebuild may read below H with that qualification; valid unfinished
+protection defers tombstone expiration for the partition. Completion clears qualification
+atomically with C=B>=H. Physical replay floors on compacted topics remain zero, even
+when H advances. B/completion alone cannot qualify lost deletion history, and an
+ordinary EARLIEST reset grants no bootstrap authority. See the expiration protocol for
+continuation failures, explicit rebuild recovery, and deliberately lossy LATEST resets.
 
 ## Privileges and measured overhead
 
@@ -215,7 +217,8 @@ Explicit SQL-statement counts are recorded in the diagnostic below. Driver/trans
 messages are additional. Inspection adds its SELECT plus the existing transaction setup;
 there is no per-record ownership query. Pending bootstrap polls acquire assignment rows
 and validate validity once per transaction; initialization already locks those rows.
-Commits include expiry validation in their existing endpoint query. Ordinary continuation
+Pending bootstrap commits validate lifetime before checking deletion-history validity;
+this adds one statement to the earlier diagnostic's commit counts. Ordinary continuation
 polls and commits gain no round trips. Explicit renewal uses a short transaction; it is
 not part of automatic membership maintenance. No producer SQL changed. Compaction adds
 one bounded invalidation statement per claim plus the indexed minimum-target lookup.

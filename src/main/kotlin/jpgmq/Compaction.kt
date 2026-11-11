@@ -16,7 +16,7 @@ internal data class CompactionJob(
     val keys: Int,
 )
 
-// Latest tombstones are retained; covered source windows can be reclaimed. F is not a replay floor.
+// Covered source windows can be reclaimed. F is not a replay-validity boundary.
 internal object Compaction {
     @JvmSynthetic
     fun compact(dataSource: DataSource, topic: Topic): CompactionJob? {
@@ -184,6 +184,9 @@ internal object Compaction {
         }
         return range
     }
+
+    @JvmSynthetic
+    fun lockController(connection: Connection, topic: Topic) { lockState(connection, topic) }
 
     private fun lockState(connection: Connection, topic: Topic): Pending {
         require(!connection.autoCommit) { "Compaction publication requires a caller-managed transaction." }
