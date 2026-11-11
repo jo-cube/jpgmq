@@ -8,12 +8,13 @@ record storage, synchronous single/batch publishing, internal bounded reads/poll
 consumer-group coordination, durable group progress, a synchronous public consumer
 with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, explicit group
-offset reset, and internal bounded compaction with ordered base/log replay.
+offset reset, and internal bounded compaction with ordered base/log replay and
+compacted-window reclamation.
 Asynchronous producer buffering is not implemented.
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
-and keyed-state replay. Latest tombstones and all compacted-topic raw windows remain
-stored; there is no tombstone expiry, compacted-window reclamation, or scheduler.
+and keyed-state replay. Latest tombstones remain indefinitely; fully folded source
+windows can be reclaimed. There is no tombstone expiry or maintenance scheduler.
 The [design and experiments](docs/compacted-storage.md) describe the remaining work.
 
 ## Initialize and publish
@@ -63,7 +64,8 @@ returns the same identity/configuration, including under concurrency; conflicts
 throw `IllegalArgumentException`. `compacted` defaults to `false`. Retention is a
 positive whole-millisecond `java.time.Duration` fitting a `Long`, or `null` for
 unlimited. Internal maintenance applies retention to complete sealed windows of
-non-compacted topics. Compacted-topic retention/compaction are not implemented.
+non-compacted topics, and folds compacted-topic history before reclaiming covered
+source windows. Latest keyed values and tombstones remain in the compacted base.
 Compacted topics require non-null keys; empty keys and keyed tombstones remain valid.
 
 Keys use **MurmurHash3_x86_32, seed 0**, with little-endian blocks. The partition is
@@ -370,7 +372,9 @@ publications are excluded without blocking producers; publications committed aft
 that snapshot remain readable from the saved cursor. No record count, physical
 window boundary, or separate record scan determines the latest position. Replay
 floors are locked before sampling ends; initialization cannot race their publication.
-Compacted-topic bootstrap remains undefined; retention never reclaims compacted logs.
+Compacted EARLIEST currently starts at zero because its replay floor stays zero.
+Reclamation preserves base records older than the durable cursor; that cursor does
+not reconstruct lost application state. See [compacted replay](docs/compaction.md).
 
 `commit(connection, member, offsets)` accepts `Map<Int, OffsetCommit>`, carrying a
 generation and exclusive next offset per partition. It validates ownership through
@@ -407,7 +411,10 @@ counts and a PostgreSQL execution plan.
 `Retention.reclaim(dataSource, topic)` attempts **at most one** oldest outstanding
 window and returns whether it completed cleanup. `false` includes no eligible work
 or another maintainer holding that window; it does not mean all maintenance is done.
-There is no scheduler. Compacted topics and unlimited retention are skipped.
+There is no scheduler. Unlimited retention is skipped. Compacted windows additionally
+require every published compaction frontier to cover its sealed partition end and no
+unfinished source job. They are reclaimed without changing replay floors or group
+progress; latest values and tombstones remain in the base. See [the protocol](docs/compaction.md).
 Connections must be clean, independent, and default to `READ COMMITTED`; at most two
 are borrowed during cleanup. The caller's `DataSource` is never closed.
 
@@ -421,7 +428,7 @@ can delay floor publication, so end transactions promptly.
 
 `replay_floors` stores one durable exclusive-next-offset floor per topic-partition,
 separately from producer heads, physical window boundaries, and group progress.
-Floors start at zero. A transaction locks the oldest candidate and every floor in
+Floors start at zero. For **non-compacted** topics, a transaction locks the oldest candidate and every floor in
 partition order, advances floors to that window's sealed ends, and changes `sealed`
 to `reclaiming`. Empty partitions/windows need no floor update. All changes commit
 before any physical detach; rollback leaves both replay validity and storage intact.
@@ -574,6 +581,8 @@ floor validation, publication, cleanup, and I/O before/after reclamation; see
 [retention measurements](benchmarks/retention-baseline.md). `compactionBenchmark` measures
 complete bounded preparation/publication, base/TOAST growth, ordered replay, and
 concurrent appends; see [compaction measurements](benchmarks/compaction-baseline.md).
+`compactedReclamationBenchmark` measures physical space removal, replay before/after,
+and publishing during detach; see [reclamation measurements](benchmarks/compacted-reclamation-baseline.md).
 
 Relevant upstream contracts: [PostgreSQL partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html),
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),

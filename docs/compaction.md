@@ -66,10 +66,59 @@ a no-op. Do not infer rollback from a transport exception. A failed building/rea
 job can be prepared/published again from its immutable source. Candidate cleanup and
 claiming its replacement commit together.
 
-No DDL, source-record updates, raw-window reclamation, replay-floor advancement,
-tombstone expiry, or background jobs are part of this implementation. All raw windows
-remain attached; compaction adds storage until a later milestone implements safe
-physical reclamation. Existing non-compacted retention remains separate.
+## Physical source reclamation
+
+`Retention.reclaim(dataSource, topic)` is the shared internal entry point for both
+window policies; it processes at most one window. For a compacted topic it locks the
+oldest outstanding sealed/reclaiming window using the existing metadata row gate.
+A sealed window must meet its finite seal-age retention period, have complete
+partition-end/frontier metadata, have **every F[p] >= sealed end[p]**, and have no
+building/ready job requiring that source. Empty partitions/windows use their recorded
+ends too. Unlimited history is not reclaimed. Active/prepared or uncovered windows
+remain intact, and a locked oldest window cannot be skipped for a later one.
+
+`Retention.prepareReclamation(connection, topic)` stages eligibility in a caller-owned
+READ COMMITTED transaction. Compacted eligibility marks `sealed -> reclaiming`;
+**it changes neither replay floors D nor group positions C**. Commit this transition
+before attempting physical DDL. `publishFloor` remains the non-compacted invalidation
+operation and never advances compacted floors. One shared physical path and window
+lock prevent independent maintainers from racing the same source.
+
+The coverage/job check uses one plain statement snapshot after locking the window.
+It never locks the compaction controller or frontier rows. Publication already commits
+base/F/status together and holds that source window lock. Once covered, monotonic F
+prevents a new job from claiming that source; a pending valid job cannot lose its
+records. Already published candidate references may outlive the physical table;
+stale publication tokens return false before accessing it. A duplicate preparer
+paused before opening its input can encounter a missing source after another worker
+finishes and reclaims its job; that SQL error propagates, and reinvocation consults
+the durable job state. It cannot publish an obsolete delta.
+
+The existing catalog-aware cleanup then locks only that window, runs **DETACH
+PARTITION CONCURRENTLY** on a separate auto-commit connection, and drops the detached
+table with `reclaimed` metadata in one transaction. Interrupted detach is recognized
+through `pg_inherits.inhdetachpending` and resumed with **FINALIZE on the guard's own
+connection**; a separate guard transaction would itself be an older snapshot blocking
+FINALIZE. A detached or already missing table is also recoverable. Rollback restores
+DROP/completion metadata together; a lost commit response requires inspecting durable
+state or reinvoking the idempotent operation. There are no automatic SQL retries.
+Completed window identities/partition ends remain, not physical tables or record rows.
+
+Readers with a prepublication snapshot finish before concurrent detach drains their
+old parent-table use. New statement snapshots see published base/F and need no records
+from the obsolete window, including cursors far below F. Reclamation itself changes
+no logical replay result, so it raises no retention gap and invalidates no outstanding
+batch solely because a source disappeared. Newer publishing and valid reads continue.
+DDL can serialize with other partition DDL; old transactions/snapshots can delay detach
+or FINALIZE. Use appropriate caller database/network timeouts and prompt transactions.
+Cleanup never takes a compaction controller/frontier lock while waiting, avoiding a
+cycle with a compactor preparing/publishing a newer source.
+
+No source records are deleted individually, and raw-table reclamation needs no log
+vacuum. Base replacement still creates MVCC/TOAST churn requiring normal vacuum.
+There is no scheduler, tombstone expiration, or deletion-history floor advancement.
+See [reclamation measurements](../benchmarks/compacted-reclamation-baseline.md) and
+[PostgreSQL's detach contract](https://www.postgresql.org/docs/18/sql-altertable.html).
 
 ## Replay and application state
 
@@ -94,8 +143,9 @@ later publication has a successor at a greater original offset. If that successo
 is also superseded before the next poll, the chain still ends at a surviving value
 or latest tombstone ahead of C. Count/byte limits return ordered prefixes, so they
 cannot advance C past that chain without delivering its then-visible representative.
-A delivered batch may be acknowledged after its source version is superseded; the
-replacement remains ahead of its exclusive end. This is eventual keyed-state
+A delivered batch may be acknowledged after its source version is superseded: it
+either already includes the successor or an unread successor remains at/after its
+exclusive end. This is eventual keyed-state
 continuity, not preservation of each intermediate event.
 
 Latest tombstones remain indefinitely, preventing deleted values from reappearing.

@@ -16,7 +16,7 @@ internal data class CompactionJob(
     val keys: Int,
 )
 
-// Latest tombstones and all source windows are retained. F is not a replay floor.
+// Latest tombstones are retained; covered source windows can be reclaimed. F is not a replay floor.
 internal object Compaction {
     @JvmSynthetic
     fun compact(dataSource: DataSource, topic: Topic): CompactionJob? {

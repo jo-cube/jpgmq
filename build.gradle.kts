@@ -123,3 +123,12 @@ tasks.register<JavaExec>("compactionBenchmark") {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }
+
+tasks.register<JavaExec>("compactedReclamationBenchmark") {
+    group = "verification"
+    description = "Measures compacted-window storage reclamation, replay, and publishing during detach (seconds, trials)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.CompactedReclamationBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}

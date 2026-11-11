@@ -1,8 +1,8 @@
 # Compacted storage and replay
 
 **Milestone 11 design proposal and experiments.** The implemented bounded subset is
-documented in [compaction behavior](compaction.md); physical reclamation and tombstone
-expiry remain deferred. This report records the original design, not current API status.
+documented in [compaction behavior](compaction.md), including physical source
+reclamation. Tombstone expiry remains deferred. This report records the original design, not current API status.
 
 **At the time of these experiments:** Milestone 10 is committed as
 `7beb77a` (`feat(consumer): add explicit offset reset`). This milestone changes no

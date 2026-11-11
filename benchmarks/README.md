@@ -176,3 +176,10 @@ disk-backed Compose setup. It measures complete bounded preparation/publication,
 TOAST/base/WAL growth, ordered replay, and simultaneous newer-window appends.
 See [methodology and results](compaction-baseline.md); raw design-experiment and
 previous production baselines remain separate and unchanged.
+
+## Compacted-window reclamation
+
+`./gradlew compactedReclamationBenchmark --args='1 3' --warning-mode fail` uses the
+same disposable disk-backed Compose setup. It measures raw-partition removal,
+retained base/metadata space, replay before/after, vacuum separately, and publishing
+while detach waits on an old snapshot. See [methodology and results](compacted-reclamation-baseline.md).
