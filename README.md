@@ -651,6 +651,13 @@ visibility without timing sleeps. Reports: `build/reports/tests/integrationTest/
 `.editorconfig` defines formatting; compiler warnings fail the build. Check whitespace
 with `git diff --check`. Never change an applied migration's contents.
 
+With Compose running, `./gradlew integrationTest --tests jpgmq.MixedWorkloadIntegrationTest`
+checks concurrent messaging/maintenance and controlled resource failures.
+`python3 scripts/validate-agent.py` launches isolated sampled/unsampled/disabled Java-agent
+applications with console exporters; its agent is a validation-only cached dependency.
+See [resilience observations](benchmarks/resilience.md) and the deferred
+[pre-release cleanup assessment](docs/prerelease-cleanup.md).
+
 ## PostgreSQL baselines
 
 See [benchmark instructions and results](benchmarks/README.md). The separate Gradle

@@ -140,6 +140,12 @@ class TelemetryIntegrationTest {
         assertEquals(1L, counter("messaging.client.sent.messages"))
     }
 
+    @Test fun `default exported duration histograms distinguish millisecond messaging operations`() {
+        Publisher(source, topic).publish(PublishRecord(byteArrayOf(1)))
+        val points = metrics.collectAllMetrics().single { it.name == "messaging.client.operation.duration" }.histogramData.points
+        assertTrue(points.all { point -> point.boundaries.any { it > 0 && it <= 0.005 } }, "Default SDK buckets must resolve normal millisecond operations rather than grouping all calls below five seconds.")
+    }
+
     @Test fun `absent telemetry neither changes headers nor freezes global SDK registration`() {
         GlobalOpenTelemetry.resetForTest()
         val input = PublishRecord(byteArrayOf(1), headers = listOf(Header("x", byteArrayOf(-1))))

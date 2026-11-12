@@ -94,6 +94,11 @@ Error categories are `publication_{not_committed,unknown,committed}`,
 `invalid_operation`, and `internal`. Error spans set status and category only;
 the original application exception and transaction outcome are preserved.
 
+Duration histograms supply second-based bucket advice resolving 5-ms operations,
+rather than the SDK's unit-independent defaults starting at five seconds. An
+application's SDK Views can override that advice. The [real-agent check](../benchmarks/resilience.md)
+verifies exported spans, links, coroutine contexts, metric attributes, and buckets.
+
 ## API boundaries
 
 The public lifecycle remains unchanged: `initialize` only migrates, while `start`

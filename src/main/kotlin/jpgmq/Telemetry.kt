@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 // The application owns providers/exporters. No callbacks, SDK, threads, or SQL here.
 internal object Telemetry {
+    // SDK defaults are not unit-aware: a seconds histogram otherwise starts at five seconds.
+    private val durationBuckets = listOf(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0)
     private val warned = AtomicBoolean()
     @Volatile private var cached: Instruments? = null
     val enabled: Boolean get() = safe { GlobalOpenTelemetry.getOrNoop() !== OpenTelemetry.noop() } ?: false
@@ -201,8 +203,8 @@ internal object Telemetry {
     internal class Instruments(val api: OpenTelemetry) {
         val tracer = api.getTracer("jpgmq", "0.1.0")
         private val meter = api.getMeter("jpgmq")
-        val duration: DoubleHistogram = meter.histogramBuilder("messaging.client.operation.duration").setUnit("s").build()
-        val activityDuration: DoubleHistogram = meter.histogramBuilder("jpgmq.operation.duration").setUnit("s").build()
+        val duration: DoubleHistogram = seconds("messaging.client.operation.duration")
+        val activityDuration: DoubleHistogram = seconds("jpgmq.operation.duration")
         val batches: LongHistogram = meter.histogramBuilder("jpgmq.batch.records").ofLongs().setUnit("{record}").build()
         val bytes: LongHistogram = meter.histogramBuilder("jpgmq.batch.bytes").ofLongs().setUnit("By").build()
         val errors: LongCounter = meter.counterBuilder("jpgmq.operation.errors").build()
@@ -211,12 +213,15 @@ internal object Telemetry {
         val work: LongCounter = meter.counterBuilder("jpgmq.maintenance.work").build()
         val bufferRecords: LongHistogram = meter.histogramBuilder("jpgmq.producer.batch.records").ofLongs().build()
         val bufferBytes: LongHistogram = meter.histogramBuilder("jpgmq.producer.batch.bytes").ofLongs().setUnit("By").build()
-        val queueDuration: DoubleHistogram = meter.histogramBuilder("jpgmq.producer.queue.duration").setUnit("s").build()
+        val queueDuration: DoubleHistogram = seconds("jpgmq.producer.queue.duration")
         val pendingTopics: LongHistogram = meter.histogramBuilder("jpgmq.maintenance.pending_topics").ofLongs().build()
         val maintenanceErrors: LongCounter = meter.counterBuilder("jpgmq.maintenance.failures").build()
         val assigned: LongHistogram = meter.histogramBuilder("jpgmq.group.assigned_partitions").ofLongs().build()
         val transfers: LongCounter = meter.counterBuilder("jpgmq.group.assignment_changes").build()
         val unattempted: LongCounter = meter.counterBuilder("jpgmq.producer.unattempted.messages").build()
+
+        private fun seconds(name: String): DoubleHistogram = meter.histogramBuilder(name).setUnit("s")
+            .setExplicitBucketBoundariesAdvice(durationBuckets).build()
 
         fun start(name: String, topic: Topic?, group: String?, kind: SpanKind, root: Boolean) = Observation.start(this, name, topic, group, kind, root)
     }

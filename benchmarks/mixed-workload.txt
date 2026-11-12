@@ -1,0 +1,11 @@
+records=1088 (512 events, 512 state updates, 64 initial base records); partitions=4/topic; sync+async writers; two live members; two maintainers
+elapsed_seconds=5.056642042; acknowledged_event_records_per_second=101.25296506008839; first_delivery_p50_ms=35.477792; first_delivery_p95_ms=291.214666; replayed_deliveries=124
+async_batches=16; async_average_records=16.0; completed_maintenance_passes=47
+event_publication_seconds=0.166588624; event_publication_records_per_second=3073.4391563255845; observed_pending_topics_max=2.0; final_pending_topics=0
+committed_consumer_records_per_second=1993.1702309157006; frontier_lag_max_offsets_per_partition=80; sealed_windows_max=13; final_frontier_lag=0
+peak_connections=4; borrows=604; average_acquisition_ms_including_connect=3.285496; allocated_bytes=258662584; gc_ms=20
+sampled_heap_peak_bytes=41600320; sampled_lock_waiters_peak=0; sampled_transaction_max_ms=2.342; foreground_poll_process_commit_ms=256.877206; reclaimed_relation_bytes=1843200
+wal_bytes=2501096
+windows=active:2,reclaimed:15; boundary_rows=60
+relation_bytes_before=65536:335872:73728; relation_bytes_after=286720:499712:507904 (heap:index:toast+aux; baseline before initial base seed)
+table_stats=205:1401:0:0 (live:dead:autovacuum:manualvacuum)
