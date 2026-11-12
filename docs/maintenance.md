@@ -164,12 +164,10 @@ operation `reclaim` counts physical windows completed. A SQL count of retained
 `reclaimed` rows is now a lifecycle gauge, not cumulative reclamation progress.
 See [capacity and storage observations](../benchmarks/maintenance-capacity.md).
 
-`V2__bounded_compaction_batches.sql` relaxes only the job row-count check, without
-scanning or rebuilding bases/logs. It takes PostgreSQL's ordinary exclusive DDL lock
-and validates the small per-topic control table. Apply migrations with all jpgmq
-workers stopped; the no-mixed-version policy remains. Failure rolls the migration
-back transactionally and startup can retry. Ordinary object ownership suffices.
+Apply schema migrations with all jpgmq workers stopped. Startup DDL can require
+exclusive locks; do not run mixed library versions against the same schema.
+Ordinary object ownership suffices.
 PostgreSQL documents [DDL locks](https://www.postgresql.org/docs/18/sql-altertable.html)
 and [row locking](https://www.postgresql.org/docs/18/explicit-locking.html); Flyway's
 [transaction protocol](https://documentation.red-gate.com/fd/migration-transaction-handling-273973399.html)
-applies to this migration.
+applies to startup migrations.

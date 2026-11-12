@@ -94,8 +94,8 @@ state exists. No exactly-once or external-side-effect guarantee is added.
 
 Run consumer and maintenance processes at the same library version. Mixed-version
 access is unsupported: a reader that does not validate H cannot safely continue
-after deletion history expires. Initial schema creation and per-topic base/index
-creation are transactional; no populated-base upgrade scan is required.
+after deletion history expires. Schema creation and per-topic base/index creation
+are transactional.
 
 The tests use ordinary schema-owner privileges, no extensions or privileged monitoring.
 See the [small disk-backed diagnostic](../benchmarks/tombstone-expiration.md).

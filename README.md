@@ -4,6 +4,12 @@ An embedded Kotlin/JVM messaging library backed by PostgreSQL. Applications supp
 an ordinary JDBC `DataSource`; PostgreSQL is the storage and coordination system.
 Requires **JDK 25 and PostgreSQL 18+**.
 
+Use jpgmq when an application already runs PostgreSQL and needs durable partitioned
+messaging without operating a separate broker. The library runs in application
+processes; database capacity, connection budgets and storage maintenance determine
+its operating envelope. It does not implement Kafka's wire protocol or replace a
+Kafka cluster's independent storage/compute capacity.
+
 - Transactional synchronous and bounded asynchronous batch publishing.
 - Partition-local offsets, deterministic key routing, binary payloads and repeated headers.
 - Poll-based consumer groups with sticky balanced assignments, leases, fencing and manual commits.
@@ -16,6 +22,36 @@ records nor allocated offsets. A higher offset cannot become committed before an
 earlier pending publication on the same partition. Consumption is **at least once**:
 restarts and rebalances can replay uncommitted work. External side effects are not
 made atomic with progress, and exactly-once processing is not provided.
+
+## Installation
+
+The library is [MIT licensed](LICENSE) and not yet published to a remote registry. Build a
+local Maven repository with JDK 25:
+
+```sh
+./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven" --warning-mode fail
+```
+
+In an independent Kotlin/JVM application, configure the absolute repository path:
+
+```kotlin
+repositories {
+    maven { url = uri("/absolute/path/to/jpgmq/build/local-maven") }
+    mavenCentral()
+}
+dependencies {
+    implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")
+}
+kotlin { jvmToolchain(25) }
+```
+
+Kotlin 2.4.21 is the tested compiler; use a compatible compiler for its Kotlin
+metadata. The artifact declares its standard library, coroutines and database
+runtime dependencies transitively. Supply your own connection pool and optionally
+an SLF4J backend and OpenTelemetry SDK/agent. The [independent application](examples/consumer)
+demonstrates pooled startup, publishing, durable consumption, restart, fencing
+recovery and bootstrap using only the published JAR. See [distribution and release
+requirements](docs/distribution.md).
 
 ## Initialize and publish
 
@@ -123,6 +159,8 @@ Set `compacted=true` in `TopicConfig` for keyed state. Null keys are rejected; a
 value is a tombstone. The latest live value survives indefinitely. Consumers merge
 a keyed base and the recent log in original offset order. Compaction preserves current
 keyed state, not every historical event or intermediate deletion side effect.
+Use finite retention to enable compaction and source reclamation. With
+`retention=null`, raw history and tombstones remain indefinitely.
 
 **Continuation assumes previously materialized application state still exists.**
 For reconstruction from empty state, stop all group members, clear/rebuild external
@@ -181,6 +219,7 @@ The wrapper uses Gradle 9.7.1; Kotlin 2.4.21 targets JVM 25 for all source sets.
 # Durable disposable PostgreSQL, including version-rejection checks on PostgreSQL 17:
 docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait
 ./gradlew clean build compileBenchmarkKotlin --warning-mode fail
+python3 scripts/validate-distribution.py # local publication + independent application
 python3 scripts/validate-agent.py  # optional real Java-agent integration check
 git diff --check
 docker compose -f compose.yaml -f compose.benchmark.yaml down --volumes
@@ -195,11 +234,10 @@ databases and non-superuser owners; administrator credentials only manage fixtur
 and inject faults. Tests fail rather than skip if PostgreSQL is unavailable.
 
 Flyway resources are under `jpgmq/db/migration/`, starting with `V1__initial_schema.sql`.
-Apply pending migrations before starting workers; no mixed-version upgrade is supported. Recreate obsolete
-unpublished development databases explicitly; no baseline, repair or mixed-version
-upgrade is supported. Future schema changes need new versioned migrations rather
-than editing an applied migration. Keep all application instances on the same library
-version. Reports are under `build/reports/tests/`; `.editorconfig` specifies formatting
+Stop existing workers before applying pending migrations; mixed-version access is
+unsupported. Schema changes use new versioned migrations rather than editing an
+applied migration. Keep all application instances on the same library version.
+Reports are under `build/reports/tests/`; `.editorconfig` specifies formatting
 and compiler warnings fail validation.
 
 See [bounded benchmark commands and observations](benchmarks/README.md) and
@@ -214,3 +252,7 @@ and default polling trade-offs; its profiles are opt-in.
 For throughput-oriented workloads, see the [sustained delivery measurements](benchmarks/sustained.md).
 Existing producer batch and consumer poll limits can amortize SQL and durable commits;
 longer buffering or polling delays alone do not ensure higher throughput.
+Recorded rates depend on PostgreSQL hardware, payload size, batching, key churn and
+maintenance workload. Candidate persistence, larger keyspaces and long-run vacuum
+behavior remain capacity considerations; the [storage study](benchmarks/storage-amplification.md)
+shows finite-cycle reuse, not an indefinite storage bound.

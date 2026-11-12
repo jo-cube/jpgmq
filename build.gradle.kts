@@ -4,10 +4,12 @@ plugins {
     kotlin("jvm") version "2.4.21"
     `java-library`
     `jvm-test-suite`
+    `maven-publish`
 }
 
-group = "jpgmq"
+group = "io.github.jo-cube"
 version = "0.1.0-SNAPSHOT"
+description = "Embedded Kotlin messaging backed by PostgreSQL"
 
 repositories {
     mavenCentral()
@@ -19,6 +21,46 @@ kotlin {
     compilerOptions {
         jvmTarget = JvmTarget.JVM_25
         allWarningsAsErrors = true
+    }
+}
+
+java {
+    withSourcesJar()
+}
+
+tasks.withType<Jar>().configureEach {
+    from("LICENSE") { into("META-INF") }
+}
+
+publishing {
+    publications {
+        create<MavenPublication>("mavenJava") {
+            from(components["java"])
+            pom {
+                name = "jpgmq"
+                description = project.description
+                url = "https://github.com/jo-cube/jpgmq"
+                licenses {
+                    license {
+                        name = "MIT License"
+                        url = "https://opensource.org/license/mit"
+                        distribution = "repo"
+                    }
+                }
+                developers {
+                    developer {
+                        id = "jo-cube"
+                        name = "Joshwin John Jose"
+                        url = "https://github.com/jo-cube"
+                    }
+                }
+                scm {
+                    url = "https://github.com/jo-cube/jpgmq"
+                    connection = "scm:git:https://github.com/jo-cube/jpgmq.git"
+                    developerConnection = "scm:git:ssh://git@github.com/jo-cube/jpgmq.git"
+                }
+            }
+        }
     }
 }
 

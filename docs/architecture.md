@@ -1,7 +1,6 @@
 # Storage and transaction architecture
 
-The [initial schema](../src/main/resources/jpgmq/db/migration/V1__initial_schema.sql), with
-the [bounded job-check update](../src/main/resources/jpgmq/db/migration/V2__bounded_compaction_batches.sql),
+The [versioned schema](../src/main/resources/jpgmq/db/migration/)
 is managed exclusively by jpgmq. Applications provide a `DataSource`; PostgreSQL
 supplies durability, time, locks and coordination. Direct writes to managed objects
 can bypass the protocol and are unsupported. All runtime functions are invoker-rights
