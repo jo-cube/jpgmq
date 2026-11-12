@@ -63,7 +63,7 @@ same identity if configuration matches, or fails on conflict. `retention=null` m
 unlimited history. Logical partitions are independent of physical storage windows.
 
 Non-null keys use **MurmurHash3 x86_32, seed 0**, mapped as
-`(hash and Int.MAX_VALUE) % partitionCount`. Null keys round-robin from a randomized
+`Integer.remainderUnsigned(hash, partitionCount)`. Null keys round-robin from a randomized
 per-publisher starting partition. An explicit `partition` overrides routing.
 Keys/values/headers are borrowed until synchronous `publish` returns; keep them stable.
 
@@ -209,3 +209,7 @@ For an executable public lifecycle example, run `./gradlew acceptanceExample` wi
 Compose running. The [bounded pool-backed acceptance study](benchmarks/acceptance.md)
 separates short saturation bursts from sustained offered rates, maintenance costs,
 and default polling trade-offs; its profiles are opt-in.
+
+For throughput-oriented workloads, see the [sustained delivery measurements](benchmarks/sustained.md).
+Existing producer batch and consumer poll limits can amortize SQL and durable commits;
+longer buffering or polling delays alone do not ensure higher throughput.

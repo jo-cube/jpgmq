@@ -24,8 +24,12 @@ before closing their source. There is no implicit producer/consumer reference co
 Each cycle discovers at most eight due topics by keyset pagination, probes metadata
 and one tombstone-index prefix per compacted topic, and claims at most two topic passes.
 Discovery is advisory: existing storage methods still recheck all eligibility/invariants.
-One pass can provision/activate one successor, publish one bounded compaction job,
-reclaim one oldest window, and expire at most 1,000 tombstones in one partition. Expired
+One pass can provision/activate one successor, publish up to eight bounded compaction
+jobs, reclaim one oldest window, and expire at most 1,000 tombstones in one partition.
+Compaction yields between jobs after 250 ms or 32 MiB of source input, whichever
+comes first; a single job may exceed these soft budgets. Each job retains its own
+short transactions and renews the claim before starting. This amortizes scheduler
+pacing without letting one topic consume an unbounded pass. Expired
 bootstrap protections are invalidated through existing compaction/expiration entry
 points, including on otherwise idle topics. No consumer-lag check gates reclamation.
 

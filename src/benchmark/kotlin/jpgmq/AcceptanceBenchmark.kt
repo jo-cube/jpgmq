@@ -35,6 +35,7 @@ object AcceptanceBenchmark {
     private val directory = Path.of("build/acceptance")
 
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
+        if(args.firstOrNull()=="steady") { SustainedBenchmark.run(args.drop(1)); return@runBlocking }
         val profile = args.singleOrNull() ?: "calibrate"
         val cases = when (profile) {
             "calibrate" -> listOf(Case("calibrate-sync",256,false,4096), Case("calibrate-async",256,true,4096))
@@ -287,7 +288,7 @@ object AcceptanceBenchmark {
         else (id%perWriter)%(partitions/writers)+(id/perWriter)*(partitions/writers)
     private fun isTombstone(case: Case,id: Int,perWriter: Int)=case.compacted && (id%perWriter/512)%4==1 && id%perWriter%4==0
 
-    private fun positions(source: DataSource,topic: Topic): List<List<Long>> = source.connection.use { connection ->
+    internal fun positions(source: DataSource,topic: Topic): List<List<Long>> = source.connection.use { connection ->
         connection.createStatement().use { it.executeQuery("""
             SELECT p.partition_id,p.next_offset,coalesce(a.next_offset,0),coalesce(f.next_offset,0)
             FROM jpgmq.partition_offsets p JOIN jpgmq.consumer_groups g ON g.topic_id=p.topic_id AND g.name='acceptance'
@@ -295,7 +296,7 @@ object AcceptanceBenchmark {
             LEFT JOIN jpgmq.compaction_frontiers f ON f.topic_id=p.topic_id AND f.partition_id=p.partition_id WHERE p.topic_id=${topic.id} ORDER BY p.partition_id
         """.trimIndent()).use { rows -> buildList { while(rows.next())add((1..4).map(rows::getLong)) } } }
     }
-    private fun storage(source: DataSource): Map<String,Any?> = source.connection.use { connection ->
+    internal fun storage(source: DataSource): Map<String,Any?> = source.connection.use { connection ->
         val result=linkedMapOf<String,Any?>()
         fun values(sql: String,vararg names: String) { connection.createStatement().use { it.executeQuery(sql).use { rows ->
             check(rows.next());names.forEachIndexed { index,name -> result[name]=rows.getLong(index+1) }
@@ -307,7 +308,7 @@ object AcceptanceBenchmark {
         values("SELECT count(*) FROM jpgmq.window_partition_ends","boundary_rows")
         values("SELECT coalesce(sum(pg_relation_size(c.oid)),0),coalesce(sum(pg_indexes_size(c.oid)),0),coalesce(sum(pg_total_relation_size(c.oid)),0) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='jpgmq' AND c.relkind='r' AND c.relname LIKE 'compacted_%'","base_heap_bytes","base_index_bytes","base_total_bytes")
         values("SELECT coalesce(sum(n_dead_tup),0),coalesce(sum(autovacuum_count),0),coalesce(sum(n_tup_del),0),coalesce(sum(n_tup_ins),0) FROM pg_stat_user_tables WHERE schemaname='jpgmq' AND relname LIKE 'compacted_%'","base_dead_tuples","base_autovacuum","base_deletes","base_inserts")
-        values("SELECT coalesce(sum(greatest(e.next_offset-f.next_offset,0)),0) FROM jpgmq.window_partition_ends e JOIN jpgmq.compaction_frontiers f USING(topic_id,partition_id) JOIN jpgmq.storage_windows w USING(topic_id,window_id) WHERE w.state='sealed'","sealed_unfolded_offsets")
+        values("SELECT coalesce(sum(greatest(e.next_offset-f.next_offset,0)),0) FROM (SELECT topic_id,partition_id,max(next_offset) AS next_offset FROM jpgmq.window_partition_ends JOIN jpgmq.storage_windows USING(topic_id,window_id) WHERE state='sealed' GROUP BY topic_id,partition_id) e JOIN jpgmq.compaction_frontiers f USING(topic_id,partition_id)","sealed_unfolded_offsets")
         values("SELECT count(*) FILTER(WHERE wait_event_type='Lock'),coalesce(max(extract(epoch FROM(clock_timestamp()-xact_start))*1000),0)::bigint FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user","lock_waiters","max_transaction_ms")
         values("SELECT coalesce(max(job_id),0) FROM jpgmq.compaction_state","compaction_job")
         values("SELECT count(*) FROM jpgmq.group_members","members")
@@ -331,17 +332,17 @@ object AcceptanceBenchmark {
         check(expected.filterValues { it.second!=null }==actual.filterValues { it.second!=null }) { "Compacted rebuild differs from acknowledged publishing state" }
         check(case.compacted)
     }
-    private class Timings(private val capacity: Int) {
+    internal class Timings(private val capacity: Int) {
         private val values=LongArray(capacity); private var count=0;private var sum=0L;private var max=0L
         @Synchronized fun add(nanos: Long) { if(count<capacity)values[count]=nanos;count++;sum+=nanos;max=maxOf(max,nanos) }
         @Synchronized fun clear() { count=0;sum=0;max=0 }
         @Synchronized fun summary(): Map<String,Any> {
             val data=values.take(minOf(count,capacity)).sorted()
-            return mapOf("count" to count,"mean_ms" to if(count==0)0.0 else sum/count/1e6,
+            return mapOf("count" to count,"total_seconds" to sum/1e9,"mean_ms" to if(count==0)0.0 else sum/count/1e6,
                 "p95_ms" to if(data.isEmpty())0.0 else data[((data.size-1)*.95).toInt()]/1e6,"max_ms" to max/1e6)
         }
     }
-    private class MeasuredSource(private val delegate: DataSource,private val timing: Timings): DataSource by delegate {
+    internal class MeasuredSource(private val delegate: DataSource,private val timing: Timings): DataSource by delegate {
         val active=AtomicInteger();val peak=AtomicInteger()
         override fun getConnection(): Connection {
             val start=System.nanoTime();val raw=delegate.connection
@@ -352,32 +353,65 @@ object AcceptanceBenchmark {
             }
         }
     }
-    private class CountedSource(private val delegate: DataSource): DataSource by delegate {
-        val statements=AtomicLong();val commits=AtomicLong()
+    internal class CountedSource(private val delegate: DataSource): DataSource by delegate {
+        val statements=AtomicLong();val commits=AtomicLong();val committedRecords=AtomicLong()
         val shapes=java.util.concurrent.ConcurrentHashMap<Int,Long>()
+        private val timers=java.util.concurrent.ConcurrentHashMap<String,Timings>()
+        fun clearTimings() { timers.values.forEach(Timings::clear) }
+        fun timingSummary()=timers.toSortedMap().mapValues { it.value.summary() }
+        private fun <T> timed(name: String,action: ()->T): T {
+            val timer=timers.computeIfAbsent(name) { Timings(20000) }
+            val began=System.nanoTime()
+            try { return action() } finally { timer.add(System.nanoTime()-began) }
+        }
         override fun getConnection(): Connection {
             val raw=delegate.connection
+            val borrowed=System.nanoTime()
             return object : Connection by raw {
                 private var records=0
                 override fun prepareStatement(sql: String): PreparedStatement {
                     statements.incrementAndGet()
                     if(sql.startsWith("INSERT INTO jpgmq.topic_"))records+=sql.count { it=='?' }/6
-                    return raw.prepareStatement(sql)
+                    val statement=timed("prepare") { raw.prepareStatement(sql) }
+                    val category=when {
+                        sql.startsWith("INSERT INTO jpgmq.topic_") -> "insert"
+                        sql.contains("ORDER BY topic_id, partition_id FOR NO KEY UPDATE") -> "head_lock"
+                        sql.startsWith("UPDATE jpgmq.partition_offsets") -> "head_update"
+                        sql.contains("SELECT active_window FROM") -> "window_lock"
+                        sql.contains("SELECT r.record_offset") || sql.startsWith("WITH frontier") -> "read"
+                        sql.contains("bound_group_transaction") -> "ownership_timeout"
+                        sql.contains("FROM jpgmq.replay_floors") -> "replay_validity"
+                        sql.contains("UPDATE jpgmq.group_assignments") -> "progress_update"
+                        sql.contains("FOR SHARE OF g") || sql.contains("FROM jpgmq.consumer_groups") -> "ownership"
+                        sql.contains("jpgmq.group_assignments") -> "assignments_progress"
+                        else -> "other"
+                    }
+                    return object : PreparedStatement by statement {
+                        override fun executeQuery()=timed(category) { statement.executeQuery() }
+                        override fun executeUpdate()=timed(category) { statement.executeUpdate() }
+                        override fun executeBatch()=timed(category) { statement.executeBatch() }
+                        override fun execute()=timed(category) { statement.execute() }
+                    }
                 }
                 override fun createStatement(): java.sql.Statement { statements.incrementAndGet();return raw.createStatement() }
-                override fun commit() { raw.commit();commits.incrementAndGet();if(records>0)shapes.merge(records,1,Long::plus);records=0 }
+                override fun commit() {
+                    timed("commit") { raw.commit() };commits.incrementAndGet()
+                    if(records>0) { shapes.merge(records,1,Long::plus);committedRecords.addAndGet(records.toLong()) }
+                    records=0
+                }
+                override fun close() { try { raw.close() } finally { timers.computeIfAbsent("connection_loan") { Timings(20000) }.add(System.nanoTime()-borrowed) } }
             }
         }
     }
-    private fun scalar(source: DataSource,sql: String): String = source.connection.use { connection -> connection.createStatement().use {
+    internal fun scalar(source: DataSource,sql: String): String = source.connection.use { connection -> connection.createStatement().use {
         it.executeQuery(sql).use { rows -> check(rows.next());rows.getString(1) }
     } }
-    private fun gcMillis()=ManagementFactory.getGarbageCollectorMXBeans().sumOf { maxOf(0,it.collectionTime) }
-    private fun allocated(): Long {
+    internal fun gcMillis()=ManagementFactory.getGarbageCollectorMXBeans().sumOf { maxOf(0,it.collectionTime) }
+    internal fun allocated(): Long {
         val bean=ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
         return if(bean.isThreadAllocatedMemoryEnabled)bean.getThreadAllocatedBytes(bean.allThreadIds).sumOf { maxOf(0,it) } else 0
     }
-    private fun json(value: Any?): String = when(value) {
+    internal fun json(value: Any?): String = when(value) {
         null -> "null"
         is String -> "\""+value.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n")+"\""
         is Number,is Boolean -> value.toString()

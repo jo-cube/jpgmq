@@ -99,7 +99,22 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
                     changed=Telemetry.measure("provision",plan.topic) { transaction(work) { StorageWindows.provision(it,plan.topic,window) } } || changed
                     changed=Telemetry.measure("rotate",plan.topic) { transaction(work) { StorageWindows.activate(it,plan.topic,window) } } || changed
                 } }
-                if(plan.compact)step { changed=Compaction.compact(work,plan.topic)!=null || changed }
+                if(plan.compact) {
+                    // Amortize discovery/claim pacing across bounded jobs, retaining each job's
+                    // short transactions and renewing/fencing authority before every invocation.
+                    val began=System.nanoTime()
+                    var jobs=0
+                    var bytes=0L
+                    do {
+                        var published: CompactionJob?=null
+                        step { published=Compaction.compact(work,plan.topic) }
+                        val job=published?:break
+                        changed=true
+                        jobs++
+                        bytes+=job.sourceBytes
+                    } while(jobs<8 && bytes<32L*1024*1024 && System.nanoTime()-began<250_000_000 &&
+                        !stopped.get() && lifecycle.isActive)
+                }
                 if(plan.reclaim)step { changed=Retention.reclaim(work,plan.topic) || changed }
                 plan.expirePartition?.let { partition -> step { changed=TombstoneExpiration.expire(work,plan.topic,partition)>0 || changed } }
                 progress=progress || changed

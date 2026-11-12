@@ -34,6 +34,62 @@ class MaintenanceIntegrationTest {
         finally { database.close() }
     }
 
+    @Test fun `one claimed pass bounds compaction work and yields with uncovered input remaining`() {
+        val topic=compactionInput()
+        val reached=CountDownLatch(1);val release=CountDownLatch(1);val first=AtomicBoolean(true)
+        val gated=faultSource { connection,method,args ->
+            val result=invoke(connection,method,args)
+            if(method.name=="prepareStatement" && (args!![0] as String).contains("owner_id=NULL,lease_until=NULL,partition_cursor")) {
+                val statement=result as PreparedStatement
+                object : PreparedStatement by statement {
+                    override fun executeUpdate(): Int {
+                        if(first.compareAndSet(true,false)) { reached.countDown();check(release.await(10,TimeUnit.SECONDS)) }
+                        return statement.executeUpdate()
+                    }
+                }
+            } else result
+        }
+        val worker=start(gated)
+        try {
+            assertTrue(reached.await(10,TimeUnit.SECONDS))
+            val folded=scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}")!!.toLong()
+            assertTrue(folded in 1000L..8000L,"A pass must publish work and yield within its job and time budgets: $folded")
+            assertTrue(folded<12000)
+            assertEquals(folded.toString(),scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
+            // Finishing a claim does not retain publisher partition or window locks.
+            assertEquals(12000L,Publisher(source,topic).publish(PublishRecord(byteArrayOf(1),byteArrayOf(-1))).offset)
+        } finally { release.countDown() }
+        worker.close()
+    }
+
+    @Test fun `a later job failure preserves earlier publications and a replacement resumes the pass`() {
+        val topic=compactionInput()
+        val locks=AtomicInteger()
+        val fault=faultSource { connection,method,args ->
+            val result=invoke(connection,method,args)
+            if(method.name=="prepareStatement" && (args!![0] as String).contains("FROM jpgmq.compaction_state s JOIN")) {
+                val statement=result as PreparedStatement
+                object : PreparedStatement by statement {
+                    override fun executeQuery(): java.sql.ResultSet {
+                        if(locks.incrementAndGet()>=4)throw SQLException("second job interrupted","08006")
+                        return statement.executeQuery()
+                    }
+                }
+            } else result
+        }
+        val first=start(fault)
+        await { first.lastFailure!=null }
+        first.close()
+        assertEquals("1000",scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}"))
+        assertEquals("1000",scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
+        database.execute("UPDATE jpgmq.maintenance_topics SET next_run=clock_timestamp()")
+        val replacement=start()
+        await { scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}")=="12000" }
+        replacement.close()
+        assertEquals("12000",scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
+        assertEquals("0",scalar("SELECT count(*) FROM jpgmq.maintenance_topics WHERE owner_id IS NOT NULL"))
+    }
+
     @Test fun `public startup automatically rotates and retains without a consumer or external scheduler`() {
         val topic=topic("events",retention=Duration.ofMillis(1))
         publish(topic); oldActive(topic)
@@ -434,6 +490,12 @@ class MaintenanceIntegrationTest {
         } finally { raw.close() }
     }
 
+    private fun compactionInput(): Topic {
+        val topic=topic("bounded-compaction",true)
+        Publisher(source,topic).publish(List(12000) { PublishRecord(byteArrayOf(1),java.nio.ByteBuffer.allocate(4).putInt(it).array(),partition=0) })
+        seal(topic)
+        return topic
+    }
     private fun topic(name: String, compacted: Boolean=false, retention: Duration=Duration.ofDays(1)) = transaction { Jpgmq.createTopic(it,TopicConfig(name,1,compacted,retention)) }
     private fun publish(topic: Topic,key: String="key",value: String?="value") = Publisher(source,topic).publish(PublishRecord(value?.toByteArray(),key.toByteArray()))
     private fun oldActive(topic: Topic) = database.execute("UPDATE jpgmq.storage_windows SET activated_at=clock_timestamp()-interval '2 hours' WHERE topic_id=${topic.id} AND state='active'")
