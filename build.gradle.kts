@@ -46,6 +46,7 @@ testing {
                 implementation("org.postgresql:postgresql:42.7.14")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
                 implementation("io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
+                implementation("com.zaxxer:HikariCP:7.1.0")
             }
             targets.all {
                 testTask.configure {
@@ -84,6 +85,8 @@ configurations[benchmark.implementationConfigurationName].extendsFrom(configurat
 configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
 dependencies {
     add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
+    add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
+    add(benchmark.runtimeOnlyConfigurationName, "org.slf4j:slf4j-simple:2.0.20")
     add(benchmark.implementationConfigurationName, "io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
 }
 
@@ -116,6 +119,8 @@ tasks.register<JavaExec>("agentValidation") {
 }
 
 listOf(
+    Triple("acceptanceBenchmark", "AcceptanceBenchmark", "Runs fixed, write-capped pool-backed acceptance profiles; see benchmarks/acceptance.md."),
+    Triple("acceptanceExample", "AcceptanceExample", "Runs public lifecycle, publishing, restart, reset and bootstrap examples."),
     Triple("publishBenchmark", "PublishingBenchmark", "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."),
     Triple("asyncPublishBenchmark", "AsyncPublishingBenchmark", "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."),
     Triple("telemetryBenchmark", "TelemetryBenchmark", "Measures bounded PostgreSQL telemetry overhead without external exporters."),

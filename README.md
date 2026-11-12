@@ -204,3 +204,8 @@ and compiler warnings fail validation.
 See [bounded benchmark commands and observations](benchmarks/README.md) and
 [mixed-workload/agent evidence](benchmarks/resilience.md). Performance reports are
 dated workload observations, not current query-count or production-capacity guarantees.
+
+For an executable public lifecycle example, run `./gradlew acceptanceExample` with
+Compose running. The [bounded pool-backed acceptance study](benchmarks/acceptance.md)
+separates short saturation bursts from sustained offered rates, maintenance costs,
+and default polling trade-offs; its profiles are opt-in.
