@@ -4,14 +4,13 @@ An embedded Kotlin/JVM messaging library for PostgreSQL 18+, requiring JDK 25.
 Applications supply a JDBC `DataSource`; PostgreSQL provides storage and coordination.
 
 Implemented: Flyway initialization, topic metadata, transactional offsets, windowed
-record storage, synchronous single/batch publishing, internal bounded reads/polling,
+record storage, synchronous and bounded asynchronous publishing, internal bounded reads/polling,
 consumer-group coordination, durable group progress, a synchronous public consumer
 with automatic membership maintenance, internal storage-window rotation, and
 window-based retention/replay floors for non-compacted topics, explicit group
 offset reset, and internal bounded compaction with ordered base/log replay and
 compacted-window reclamation, explicit compacted consumer bootstrap, and bounded
 tombstone expiration with deletion-history validity enforcement, and embedded storage maintenance.
-Asynchronous producer buffering is not implemented.
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
 and keyed-state replay. Fully folded source windows can be reclaimed; finite-retention
@@ -86,7 +85,8 @@ throw `IllegalArgumentException`. `compacted` defaults to `false`. Retention is 
 positive whole-millisecond `java.time.Duration` fitting a `Long`, or `null` for
 unlimited. Internal maintenance applies retention to complete sealed windows of
 non-compacted topics, and folds compacted-topic history before reclaiming covered
-source windows. Latest keyed values and tombstones remain in the compacted base.
+source windows. Latest non-null values remain in the compacted base; eligible tombstones
+expire only with deletion-history validity enforcement.
 Compacted topics require non-null keys; empty keys and keyed tombstones remain valid.
 
 Keys use **MurmurHash3_x86_32, seed 0**, with little-endian blocks. The partition is
@@ -94,6 +94,30 @@ Keys use **MurmurHash3_x86_32, seed 0**, with little-endian blocks. The partitio
 value is used. Fixed vectors from the original SMHasher implementation test both
 tails and high bytes. Null keys use a per-publisher round robin with a random
 initial partition. An explicit `PublishRecord.partition` overrides either choice.
+
+## Asynchronous publishing
+
+Inside a coroutine:
+
+```kotlin
+AsyncPublisher(dataSource, topic).use { publisher ->
+    val pending = records.map { publisher.submit(it) } // suspends when the buffer is full
+    publisher.flush()
+    val results = pending.map { it.await() }
+}
+```
+
+One worker forms atomic batches by record count, binary bytes, or oldest-record age
+(defaults: 512 records, 1 MiB, 10 ms). Accepted and in-flight records share a bounded
+buffer (4,096 records / 8 MiB); at most one publishing connection is borrowed.
+Sequential submissions retain per-partition order. Input arrays and header lists are
+borrowed from the start of `submit` until rejection or receipt completion; keep them
+stable, including while waiting for capacity. Cancelling `await` does not cancel a
+record. Receipts preserve `PublicationException.outcome`; failed producers stop without
+retrying, including ambiguous commits. `flush` waits for the accepted prefix;
+`shutdown`/`close` drain, while `abort` requests cancellation and resolves accepted work.
+Optional caller scopes parent the lifecycle. See [ownership, failures, and shutdown](docs/async-publishing.md)
+and the [bounded PostgreSQL comparison](benchmarks/async-publishing.md).
 
 ## Consume and commit
 
@@ -602,7 +626,7 @@ Install JDK 25 and Docker with Compose. The checksum-verified wrapper pins Gradl
 are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, SLF4J API 2.0.20, and Kotlin's standard
 library. Tests use JUnit Jupiter 6.1.3. JDBC directly serves the publishing hot path;
 there is no JDBI, bundled pool, or logging binding. Kotlin coroutines 1.11.0 serves
-the consumer lifecycle and is exposed transitively for optional scope integration.
+consumer, maintenance, and async publisher lifecycles, and is exposed transitively for scope integration.
 
 ```sh
 ./gradlew assemble                 # no database required
@@ -629,6 +653,8 @@ with `git diff --check`. Never change an applied migration's contents.
 See [benchmark instructions and results](benchmarks/README.md). The separate Gradle
 `publishBenchmark` task uses real PostgreSQL, synchronous commits, fixed producer
 connections, several batch sizes, and contended/independent partition workloads.
+`asyncPublishBenchmark` compares individual calls, explicit batches, and async batching
+using bounded inputs; see [methodology and measurements](benchmarks/async-publishing.md).
 The `readBenchmark` task measures internal sequential polling, including a concurrent
 publisher case. The benchmark Compose override uses a disk-backed volume rather
 than tmpfs.

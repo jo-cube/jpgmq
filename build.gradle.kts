@@ -89,6 +89,15 @@ tasks.register<JavaExec>("publishBenchmark") {
     maxHeapSize = "512m"
 }
 
+tasks.register<JavaExec>("asyncPublishBenchmark") {
+    group = "verification"
+    description = "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.AsyncPublishingBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}
+
 tasks.register<JavaExec>("readBenchmark") {
     group = "verification"
     description = "Runs the PostgreSQL-backed sequential reading baseline (seconds/trial, trials)."
