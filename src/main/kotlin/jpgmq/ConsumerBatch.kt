@@ -22,6 +22,7 @@ public class ConsumerBatch internal constructor(
     @get:JvmSynthetic internal val origin: Any,
     commits: Map<Int, OffsetCommit>,
     bootstrapCompletions: Set<Int> = emptySet(),
+    @get:JvmSynthetic internal val bytes: Long = 0,
 ) {
     public val records: List<ConsumerRecord> = java.util.List.copyOf(records)
     public val nextOffsets: Map<Int, Long> = java.util.Map.copyOf(commits.mapValues { it.value.nextOffset })

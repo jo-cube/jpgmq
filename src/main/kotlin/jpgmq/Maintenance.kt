@@ -67,6 +67,10 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
     }
 
     private fun cycle(): Boolean {
+        return Telemetry.measure("maintenance", root = true) { cycleWork() }
+    }
+
+    private fun cycleWork(): Boolean {
         var progress=false
         val plans=source.connection.use { connection ->
             val page=MaintenanceClaims.catalog(connection,after)
@@ -76,6 +80,7 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
                 maintenancePlan(connection,item.topic,partition)
             }
             val needed=discovered.filter { it.needed }
+            Telemetry.backlog(needed.size)
             if(needed.size>2)after=needed[1].topic.id
             val selected=needed.take(2)
             // A skipped needed topic has not consumed its probe. Advancing here can
@@ -91,8 +96,8 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
                 val work=connections.source(claim)
                 fun step(action: ()->Unit) { transaction { MaintenanceClaims.renew(it,claim) }; action() }
                 plan.window?.let { window -> step {
-                    changed=transaction(work) { StorageWindows.provision(it,plan.topic,window) } || changed
-                    changed=transaction(work) { StorageWindows.activate(it,plan.topic,window) } || changed
+                    changed=Telemetry.measure("provision",plan.topic) { transaction(work) { StorageWindows.provision(it,plan.topic,window) } } || changed
+                    changed=Telemetry.measure("rotate",plan.topic) { transaction(work) { StorageWindows.activate(it,plan.topic,window) } } || changed
                 } }
                 if(plan.compact)step { changed=Compaction.compact(work,plan.topic)!=null || changed }
                 if(plan.reclaim)step { changed=Retention.reclaim(work,plan.topic) || changed }
@@ -120,6 +125,7 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
     }
 
     private fun report(error: Throwable) {
+        Telemetry.maintenanceFailure(error)
         lastFailure=error
         consecutiveFailures=minOf(consecutiveFailures.toLong()+1,Int.MAX_VALUE.toLong()).toInt()
         logger.warn("Storage maintenance failed; bounded retry will back off.",error)

@@ -41,6 +41,7 @@ public class AsyncPublisher(
     private val finished = AtomicBoolean()
     private val connections = AsyncPublishingConnections(dataSource, aborted)
     private val publisher = Publisher(connections, topic)
+    private val propagateRoots = Telemetry.enabled
     private val queue = ArrayDeque<Entry>()
     private var accepting = true
     private var acceptedSequence = 0L
@@ -77,7 +78,8 @@ public class AsyncPublisher(
     public suspend fun submit(record: PublishRecord): PendingPublication {
         require(!topic.config.compacted || record.key != null) { "Compacted topics require a non-null key." }
         require(record.partition == null || record.partition in 0 until topic.config.partitionCount) { "Invalid logical partition." }
-        val bytes = recordBytes(record)
+        val traced = Telemetry.captured(record)
+        val bytes = recordBytes(traced) + if (propagateRoots) Telemetry.rootBytes(traced) else 0
         require(bytes <= config.maxBufferedBytes) { "Record exceeds maxBufferedBytes; it was not accepted." }
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -89,7 +91,7 @@ public class AsyncPublisher(
                 if (usedRecords < config.maxBufferedRecords && bytes <= config.maxBufferedBytes - usedBytes) {
                     val pending = PendingPublication()
                     acceptedSequence = Math.incrementExact(acceptedSequence)
-                    queue.addLast(Entry(acceptedSequence, record, bytes, System.nanoTime(), pending))
+                    queue.addLast(Entry(acceptedSequence, traced, bytes, System.nanoTime(), pending))
                     usedRecords++; usedBytes += bytes; queuedBytes += bytes
                     wakeup.trySend(Unit)
                     return pending // No cancellation point after acceptance.
@@ -172,6 +174,7 @@ public class AsyncPublisher(
                     queue.toList().also { queue.clear(); queuedBytes = 0 }
                 }
                 if (remaining.isNotEmpty()) {
+                    Telemetry.unattempted(remaining.size)
                     // These records never reached JDBC. Do not inherit an ambiguous SQLState
                     // from an earlier failed batch and misclassify their known non-publication.
                     val reason = IllegalStateException("Accepted record was not attempted because the async publisher stopped.",
@@ -207,8 +210,9 @@ public class AsyncPublisher(
     }
 
     private suspend fun publish(batch: List<Entry>) {
+        Telemetry.buffered(batch.size, batch.sumOf { it.bytes }, batch.first().enqueuedAt)
         try {
-            val results = publisher.publish(batch.map { it.record })
+            val results = publisher.publishCaptured(batch.map { it.record }, propagateRoots)
             batch.forEachIndexed { index, entry -> entry.pending.result.complete(results[index]) }
         } catch (error: Throwable) {
             val classified = if (error is PublicationException) error else PublicationException(PublicationOutcome.UNKNOWN, emptyList(), error)

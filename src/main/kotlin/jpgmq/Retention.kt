@@ -7,7 +7,11 @@ import javax.sql.DataSource
 internal object Retention {
     // At most one window per invocation. No scheduling, retries, or caller-owned connection.
     @JvmSynthetic
-    fun reclaim(dataSource: DataSource, topic: Topic): Boolean = dataSource.connection.use { guard ->
+    fun reclaim(dataSource: DataSource, topic: Topic): Boolean = Telemetry.measure("reclaim", topic) { observation ->
+        reclaimWindow(dataSource, topic).also { if (it) observation?.work = 1 }
+    }
+
+    private fun reclaimWindow(dataSource: DataSource, topic: Topic): Boolean = dataSource.connection.use { guard ->
         require(guard.autoCommit) { "Retention requires clean independent auto-commit connections." }
         guard.autoCommit = false
         try {

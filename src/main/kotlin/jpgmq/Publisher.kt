@@ -12,7 +12,18 @@ public class Publisher(private val dataSource: DataSource, private val topic: To
 
     public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record)).single()
 
-    public fun publish(records: List<PublishRecord>): List<PublishedRecord> {
+    public fun publish(records: List<PublishRecord>): List<PublishedRecord> = publishObserved(records, false)
+
+    @JvmSynthetic
+    internal fun publishCaptured(records: List<PublishRecord>, propagateRoots: Boolean): List<PublishedRecord> = publishObserved(records, true, propagateRoots)
+
+    private fun publishObserved(records: List<PublishRecord>, captured: Boolean, propagateRoots: Boolean = true): List<PublishedRecord> =
+        Telemetry.measure("publish", topic, kind = io.opentelemetry.api.trace.SpanKind.PRODUCER, root = captured) { observation ->
+            observation?.records = records.size
+            publishTransaction(records, observation, captured, propagateRoots)
+        }
+
+    private fun publishTransaction(records: List<PublishRecord>, observation: Telemetry.Observation?, captured: Boolean, propagateRoots: Boolean): List<PublishedRecord> {
         if (records.isEmpty()) return emptyList()
         val groups = sortedMapOf<Int, MutableList<PreparedRecord>>()
         records.forEachIndexed { index, record ->
@@ -25,13 +36,20 @@ public class Publisher(private val dataSource: DataSource, private val topic: To
                 Integer.remainderUnsigned(murmur3(record.key), topic.config.partitionCount)
             }
             require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
-            groups.getOrPut(partition) { ArrayList() }.add(PreparedRecord(index, partition, record, encodeHeaders(record.headers)))
+            val traced = if (captured && !propagateRoots) record else observation?.propagate(record, !captured) ?: Telemetry.captured(record)
+            val headers = encodeHeaders(traced.headers)
+            observation?.let {
+                it.bytes += (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0) + headers.size
+                it.link(traced.headers)
+            }
+            groups.getOrPut(partition) { ArrayList() }.add(PreparedRecord(index, partition, traced, headers))
         }
 
         val connection = try {
             dataSource.connection
-        } catch (error: SQLException) {
-            throw PublicationException(PublicationOutcome.NOT_COMMITTED, emptyList(), error)
+        } catch (error: Exception) {
+            val cause = if (error is SQLException) error else SQLException("Could not borrow a publishing connection.", "08001", error)
+            throw PublicationException(PublicationOutcome.NOT_COMMITTED, emptyList(), cause)
         }
         var outcome = PublicationOutcome.NOT_COMMITTED
         var published: List<PublishedRecord> = emptyList()

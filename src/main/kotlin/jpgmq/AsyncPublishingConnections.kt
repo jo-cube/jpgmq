@@ -19,10 +19,7 @@ internal class AsyncPublishingConnections(
 
     override fun getConnection(): Connection {
         checkNotAborted()
-        val raw = try { delegate.connection } catch (error: Exception) {
-            if (error is SQLException) throw error
-            throw SQLException("Could not borrow an asynchronous publishing connection.", "08001", error)
-        }
+        val raw = delegate.connection
         connection.set(raw)
         try { checkNotAborted() } catch (error: Throwable) {
             try { closeBorrowed(raw) } catch (close: Throwable) { error.addSuppressed(close) }

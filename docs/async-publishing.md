@@ -34,6 +34,10 @@ rejected before admission. Count limits also bound queue/receipt metadata. New
 arrivals do not restart the oldest record's timer. Database waits and earlier batches
 can delay completion beyond `linger`; it is not a delivery deadline.
 
+With OpenTelemetry configured, propagation metadata counts toward these limits.
+Contextless submissions reserve 84 bytes for the batch's traceparent header; a
+no-op provider can leave that reservation unused. See [propagation details](observability.md).
+
 `submit` suspends for capacity and returns a `PendingPublication` once accepted.
 Admission is queue insertion; there is no cancellation point between acceptance
 and returning the receipt. Cancellation while waiting for capacity rejects the

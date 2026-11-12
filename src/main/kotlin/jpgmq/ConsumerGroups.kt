@@ -57,7 +57,11 @@ internal object ConsumerGroups {
     }
 
     @JvmSynthetic
-    fun join(connection: Connection, group: ConsumerGroup): GroupMember {
+    fun join(connection: Connection, group: ConsumerGroup): GroupMember = Telemetry.measure("join", group.topic, group.config.name) {
+        joinMember(connection, group)
+    }
+
+    private fun joinMember(connection: Connection, group: ConsumerGroup): GroupMember {
         requireTransaction(connection)
         val partitions = lockGroup(connection, group.id)
         val members = lockMembers(connection, group.id)
@@ -88,13 +92,19 @@ internal object ConsumerGroups {
 
     @JvmSynthetic
     fun reconcile(connection: Connection, group: ConsumerGroup) {
-        requireTransaction(connection)
-        val partitions = lockGroup(connection, group.id)
-        rebalance(connection, group.id, partitions, lockMembers(connection, group.id))
+        Telemetry.measure("reconcile", group.topic, group.config.name) {
+            requireTransaction(connection)
+            val partitions = lockGroup(connection, group.id)
+            rebalance(connection, group.id, partitions, lockMembers(connection, group.id))
+        }
     }
 
     @JvmSynthetic
-    fun leave(connection: Connection, member: GroupMember): Boolean {
+    fun leave(connection: Connection, member: GroupMember): Boolean = Telemetry.measure("leave") {
+        leaveMember(connection, member)
+    }
+
+    private fun leaveMember(connection: Connection, member: GroupMember): Boolean {
         requireTransaction(connection)
         val partitions = lockGroup(connection, member.groupId)
         val members = lockMembers(connection, member.groupId)
@@ -253,6 +263,10 @@ internal object ConsumerGroups {
         }
 
     private fun rebalance(connection: Connection, groupId: Long, partitions: Int, members: List<MemberLease>, leaving: UUID? = null) {
+        Telemetry.measure("rebalance") { rebalanceAssignments(connection, groupId, partitions, members, leaving) }
+    }
+
+    private fun rebalanceAssignments(connection: Connection, groupId: Long, partitions: Int, members: List<MemberLease>, leaving: UUID?) {
         // Read time only after acquiring every member lock; heartbeats cannot race expiry classification.
         val now = connection.createStatement().use { statement ->
             statement.executeQuery("SELECT clock_timestamp()").use { rows -> check(rows.next()); rows.getTimestamp(1).toInstant() }
@@ -273,6 +287,7 @@ internal object ConsumerGroups {
         val next = stickyOwners(owners, active)
         val changed = owners.indices.filter { owners[it] != next[it] }
         if (changed.isNotEmpty()) transfer(connection, groupId, changed, next)
+        Telemetry.assignments(next.count { it != null }, changed.size)
         if (members.any { it.until <= now || it.id == leaving }) {
             connection.prepareStatement("""
                 DELETE FROM jpgmq.group_members WHERE group_id = ? AND (lease_until <= ? OR member_id = ?)

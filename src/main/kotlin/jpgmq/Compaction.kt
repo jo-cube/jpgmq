@@ -20,6 +20,14 @@ internal data class CompactionJob(
 internal object Compaction {
     @JvmSynthetic
     fun compact(dataSource: DataSource, topic: Topic): CompactionJob? {
+        return Telemetry.measure("compact", topic) { observation ->
+            compactRange(dataSource, topic).also { job ->
+                if (job != null) observation?.let { it.records = job.sourceRecords; it.bytes = job.sourceBytes; it.work = job.keys.toLong() }
+            }
+        }
+    }
+
+    private fun compactRange(dataSource: DataSource, topic: Topic): CompactionJob? {
         val job = prepare(dataSource, topic) ?: return null
         return transaction(dataSource) { if (publish(it, topic, job)) job else null }
     }

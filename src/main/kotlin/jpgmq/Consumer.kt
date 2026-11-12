@@ -136,7 +136,11 @@ public class Consumer private constructor(
         maxRecords: Int = 256,
         maxBytes: Long = 1024 * 1024,
         wait: Duration = Duration.ofMillis(100),
-    ): ConsumerBatch = foreground {
+    ): ConsumerBatch = Telemetry.measure("poll", topic, definition.config.name, io.opentelemetry.api.trace.SpanKind.CLIENT) { observation ->
+        pollBatch(maxRecords, maxBytes, wait).also { observation?.received(it.records, it.bytes) }
+    }
+
+    private fun pollBatch(maxRecords: Int, maxBytes: Long, wait: Duration): ConsumerBatch = foreground {
         val limits = ReadLimits(maxRecords, maxBytes)
         require(!wait.isNegative) { "Wait must not be negative." }
         val waitNanos = wait.toNanos()
@@ -190,7 +194,12 @@ public class Consumer private constructor(
         error("Unreachable")
     }
 
-    public fun commit(batch: ConsumerBatch): Unit = foreground {
+    public fun commit(batch: ConsumerBatch): Unit = Telemetry.measure("commit", topic, definition.config.name, io.opentelemetry.api.trace.SpanKind.CLIENT) { observation ->
+        observation?.records = batch.records.size
+        commitBatch(batch)
+    }
+
+    private fun commitBatch(batch: ConsumerBatch): Unit = foreground {
         require(batch.origin === origin) { "Batch belongs to a different consumer." }
         if (batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()) return@foreground
         check(batch.committed || pending === batch) { "Batch is no longer outstanding." }
@@ -272,7 +281,7 @@ public class Consumer private constructor(
         val commits = delivered.associateWith { partition ->
             OffsetCommit(current.getValue(partition), result.nextOffsets.getValue(partition))
         }
-        return ConsumerBatch(result.records, origin, commits, result.bootstrapCompletions)
+        return ConsumerBatch(result.records, origin, commits, result.bootstrapCompletions, result.bytes)
     }
 
     private fun validateTopic(connection: Connection) {

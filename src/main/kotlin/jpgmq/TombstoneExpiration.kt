@@ -5,7 +5,12 @@ import javax.sql.DataSource
 
 internal object TombstoneExpiration {
     @JvmSynthetic
-    fun expire(dataSource: DataSource, topic: Topic, partition: Int, maxRecords: Int = 1000): Int = dataSource.connection.use { connection ->
+    fun expire(dataSource: DataSource, topic: Topic, partition: Int, maxRecords: Int = 1000): Int =
+        Telemetry.measure("expire_tombstones", topic) { observation ->
+            expireOwned(dataSource, topic, partition, maxRecords).also { observation?.work = it.toLong() }
+        }
+
+    private fun expireOwned(dataSource: DataSource, topic: Topic, partition: Int, maxRecords: Int): Int = dataSource.connection.use { connection ->
         require(connection.autoCommit) { "Expiration requires clean auto-commit connections." }
         connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
         connection.autoCommit = false

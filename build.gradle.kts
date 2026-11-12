@@ -23,11 +23,13 @@ kotlin {
 }
 
 val flywayVersion = "13.12.1"
+val telemetryVersion = "1.68.0"
 
 dependencies {
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
+    implementation("io.opentelemetry:opentelemetry-api:$telemetryVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
     runtimeOnly("org.postgresql:postgresql:42.7.14")
 }
@@ -43,6 +45,7 @@ testing {
                 implementation(project())
                 implementation("org.postgresql:postgresql:42.7.14")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
+                implementation("io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
             }
             targets.all {
                 testTask.configure {
@@ -74,6 +77,7 @@ configurations[benchmark.implementationConfigurationName].extendsFrom(configurat
 configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
 dependencies {
     add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
+    add(benchmark.implementationConfigurationName, "io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
 }
 
 kotlin.target.compilations.named("benchmark") {
@@ -94,6 +98,15 @@ tasks.register<JavaExec>("asyncPublishBenchmark") {
     description = "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."
     classpath = benchmark.runtimeClasspath
     mainClass = "jpgmq.AsyncPublishingBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
+}
+
+tasks.register<JavaExec>("telemetryBenchmark") {
+    group = "verification"
+    description = "Measures bounded PostgreSQL telemetry overhead without external exporters."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "jpgmq.TelemetryBenchmark"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }

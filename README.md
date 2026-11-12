@@ -11,6 +11,8 @@ window-based retention/replay floors for non-compacted topics, explicit group
 offset reset, and internal bounded compaction with ordered base/log replay and
 compacted-window reclamation, explicit compacted consumer bootstrap, and bounded
 tombstone expiration with deletion-history validity enforcement, and embedded storage maintenance.
+OpenTelemetry API instrumentation records batch operations and propagates trace context
+without installing an SDK or exporter; see [observability and API contracts](docs/observability.md).
 
 [Compaction behavior](docs/compaction.md) covers bounded jobs, atomic publication,
 and keyed-state replay. Fully folded source windows can be reclaimed; finite-retention
@@ -623,7 +625,8 @@ superuser privileges. Applications supply their connection pools and logging set
 
 Install JDK 25 and Docker with Compose. The checksum-verified wrapper pins Gradle
 9.7.1; Kotlin 2.4.21 targets JVM 25 for library and test code. Runtime dependencies
-are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, SLF4J API 2.0.20, and Kotlin's standard
+are Flyway 13.12.1 (core/PostgreSQL module), pgJDBC 42.7.14, SLF4J API 2.0.20,
+OpenTelemetry API 1.68.0 (including its context API), and Kotlin's standard
 library. Tests use JUnit Jupiter 6.1.3. JDBC directly serves the publishing hot path;
 there is no JDBI, bundled pool, or logging binding. Kotlin coroutines 1.11.0 serves
 consumer, maintenance, and async publisher lifecycles, and is exposed transitively for scope integration.
@@ -655,6 +658,8 @@ See [benchmark instructions and results](benchmarks/README.md). The separate Gra
 connections, several batch sizes, and contended/independent partition workloads.
 `asyncPublishBenchmark` compares individual calls, explicit batches, and async batching
 using bounded inputs; see [methodology and measurements](benchmarks/async-publishing.md).
+`telemetryBenchmark` compares absent, no-op, unsampled, and recording instrumentation
+with bounded fixtures and in-memory test providers; see [overhead measurements](benchmarks/telemetry.md).
 The `readBenchmark` task measures internal sequential polling, including a concurrent
 publisher case. The benchmark Compose override uses a disk-backed volume rather
 than tmpfs.
