@@ -1,6 +1,7 @@
 # Storage and transaction architecture
 
-The [initial schema](../src/main/resources/jpgmq/db/migration/V1__initial_schema.sql)
+The [initial schema](../src/main/resources/jpgmq/db/migration/V1__initial_schema.sql), with
+the [bounded job-check update](../src/main/resources/jpgmq/db/migration/V2__bounded_compaction_batches.sql),
 is managed exclusively by jpgmq. Applications provide a `DataSource`; PostgreSQL
 supplies durability, time, locks and coordination. Direct writes to managed objects
 can bypass the protocol and are unsupported. All runtime functions are invoker-rights
@@ -56,7 +57,7 @@ fail rather than wrap, and transport failures never trigger blind retries.
 Window provisioning commits separately from activation. A standalone table with
 matching constraints/indexes is attached with `ATTACH PARTITION`; the matching range
 check avoids scanning existing records. Metadata insertion serializes provisioners,
-and DDL/metadata roll back together. Activation locks the topic `FOR UPDATE`, waits
+and DDL/metadata roll back together. Activation locks the topic `FOR NO KEY UPDATE`, waits
 for its publishers, locks every head in partition order, records committed ends,
 seals the predecessor and activates the successor atomically. Explicit target IDs
 make repeated attempts idempotent. Readers do not consult the active write pointer.
@@ -140,8 +141,8 @@ CONCURRENTLY` on a separate auto-commit connection. Interrupted detach leaves
 `inhdetachpending`; recovery uses `FINALIZE` on the guard connection itself to avoid
 self-blocking on its older snapshot. A detached or already missing child is recoverable.
 DROP and `reclaimed` metadata commit together. Failures can be ambiguous; reinvocation
-inspects durable state. Completed identities/sealing ends remain for recovery and
-boundary calculation; safe metadata pruning is not implemented.
+inspects durable state. Required completed identities/sealing ends remain for recovery and boundary
+calculation; [bounded pruning](maintenance.md#metadata-lifecycle) removes obsolete ones.
 
 Compacted reclamation uses the same physical protocol but requires complete published
 F coverage and no unfinished source job. It changes neither D nor C. Physical removal

@@ -2,8 +2,8 @@ package jpgmq
 
 import java.sql.Connection
 
-internal data class MaintenancePlan(val topic: Topic, val window: Long?, val compact: Boolean, val reclaim: Boolean, val expirePartition: Int?, val nextPartition: Int) {
-    val needed: Boolean get() = window!=null || compact || reclaim || expirePartition!=null
+internal data class MaintenancePlan(val topic: Topic, val window: Long?, val compact: Boolean, val reclaim: Boolean, val expirePartition: Int?, val prune: Boolean, val nextPartition: Int) {
+    val needed: Boolean get() = window!=null || compact || reclaim || expirePartition!=null || prune
 }
 
 // Discovery is a bounded hint. Existing storage entry points recheck every invariant.
@@ -43,7 +43,8 @@ internal fun maintenancePlan(connection: Connection, topic: Topic, partition: In
             coalesce($tombstone,false) AND NOT EXISTS(
                 SELECT 1 FROM jpgmq.group_assignments g WHERE g.topic_id=t.id AND g.partition_id=?
                     AND g.bootstrap_target IS NOT NULL AND NOT g.bootstrap_complete AND g.bootstrap_valid_until IS NOT NULL
-            ) AS expire
+            ) AS expire,
+            EXISTS(SELECT 1 FROM jpgmq.storage_windows obsolete WHERE ${WindowMetadata.eligibleSql}) AS prune
         FROM jpgmq.topics t JOIN jpgmq.storage_windows a ON a.topic_id=t.id AND a.window_id=t.active_window
         LEFT JOIN LATERAL(SELECT * FROM jpgmq.storage_windows WHERE topic_id=t.id AND state IN ('sealed','reclaiming') ORDER BY window_id LIMIT 1)w ON true
         WHERE t.id=?
@@ -54,7 +55,7 @@ internal fun maintenancePlan(connection: Connection, topic: Topic, partition: In
         statement.executeQuery().use { rows ->
             check(rows.next())
             MaintenancePlan(topic,if(rows.getBoolean(2))Math.incrementExact(rows.getLong(1)) else null,rows.getBoolean(3),rows.getBoolean(4),
-                if(rows.getBoolean(5))partition else null,(partition+1)%topic.config.partitionCount)
+                if(rows.getBoolean(5))partition else null,rows.getBoolean(6),(partition+1)%topic.config.partitionCount)
         }
     }
 }

@@ -27,12 +27,19 @@ internal object SustainedBenchmark {
     private data class Case(val name: String,val bytes: Int=256,val async: Boolean=false,
         val batch: Int=256,val poll: Int=256,val byteBudget: Long=1024*1024,val lingerMillis: Long=10,
         val coalesceMillis: Long=0,val workers: Int=2,val warmup: Int=2,val seconds: Int=8,
-        val maxRecords: Int=1200000,val maintenance: Boolean=false,val rate: Int=0,val budgetMiB: Int=2048)
+        val maxRecords: Int=1200000,val maintenance: Boolean=false,val rate: Int=0,val keys: Int=1024,val budgetMiB: Int=2048)
     private val directory=Path.of("build/sustained")
     private const val partitions=8
 
     suspend fun run(args: List<String>) {
-        val cases=when(args.singleOrNull()?:"calibrate") {
+        val cases=if(args.firstOrNull()=="capacity") {
+            require(args.size in 2..4) { "Use steady capacity <20000..80000 records/s> [15..90 seconds] [1024..65536 keys]." }
+            val rate=args[1].toInt();val seconds=args.getOrNull(2)?.toInt()?:30;val keys=args.getOrNull(3)?.toInt()?:1024
+            require(keys in 1024..65536 && keys%partitions==0)
+            require(rate in 20000..80000 && seconds in 15..90 && rate.toLong()*(seconds+15)<=5000000)
+            listOf(Case("capacity-$rate-$seconds-k$keys",async=true,batch=1024,poll=8192,byteBudget=8L*1024*1024,
+                lingerMillis=250,warmup=15,seconds=seconds,maxRecords=rate*(seconds+15)+8192,maintenance=true,rate=rate,keys=keys,budgetMiB=4096))
+        } else when(args.singleOrNull()?:"calibrate") {
             "calibrate" -> listOf(Case("cal-default",warmup=1,seconds=3,maxRecords=500000),
                 Case("cal-batched",batch=1024,poll=8192,byteBudget=8L*1024*1024,warmup=1,seconds=3,maxRecords=1000000))
             "batched" -> listOf(Case("cal-batched",batch=1024,poll=8192,byteBudget=8L*1024*1024,warmup=1,seconds=3,maxRecords=1000000))
@@ -156,8 +163,8 @@ internal object SustainedBenchmark {
                                 val ids=IntArray(count)
                                 repeat(count) { index ->
                                     val id=writer*maxPerWriter+sequence
-                                    val key=if(case.maintenance)sequence%1024 else id
-                                    val tombstone=case.maintenance && sequence/1024%4==1 && key%4==0
+                                    val key=if(case.maintenance)sequence%case.keys else id
+                                    val tombstone=case.maintenance && sequence/case.keys%4==1 && key%4==0
                                     submitted[id]=System.nanoTime()
                                     val value=if(tombstone)null else template.copyOf().also { ByteBuffer.wrap(it).putLong(id.toLong()) }
                                     input.add(PublishRecord(value,ByteBuffer.allocate(8).putLong(key.toLong()).array(),
@@ -195,9 +202,9 @@ internal object SustainedBenchmark {
                                 check(id in 0 until capacity && submitted[id]>0)
                                 check(record.partition==partition(case,id,maxPerWriter) && record.offset>last[record.partition])
                                 last[record.partition]=record.offset
-                                check(ByteBuffer.wrap(record.key!!).long==(if(case.maintenance)id%maxPerWriter%1024 else id).toLong())
+                                check(ByteBuffer.wrap(record.key!!).long==(if(case.maintenance)id%maxPerWriter%case.keys else id).toLong())
                                 val sequence=id%maxPerWriter
-                                val expectedTombstone=case.maintenance && sequence/1024%4==1 && sequence%1024%4==0
+                                val expectedTombstone=case.maintenance && sequence/case.keys%4==1 && sequence%case.keys%4==0
                                 check((record.value==null)==expectedTombstone)
                                 record.value?.let { value ->
                                     check(value.size==case.bytes && ByteBuffer.wrap(value).long==id.toLong())
@@ -236,7 +243,7 @@ internal object SustainedBenchmark {
                                 "received" to received.get(),"acknowledged" to acknowledged.get(),"progressed" to (0 until partitions).sumOf(progress::get),
                                 "positions" to positions,"backlog" to positions.sumOf { it[1]-it[2] },"active" to pool.hikariPoolMXBean.activeConnections,
                                 "waiters" to pool.hikariPoolMXBean.threadsAwaitingConnection,"heap" to ManagementFactory.getMemoryMXBean().heapMemoryUsage.used,
-                                "threads" to ManagementFactory.getThreadMXBean().threadCount,"storage" to storage,"wal_bytes" to walBytes,"passes" to maintainers.sumOf { it.completedTasks }))
+                                "threads" to ManagementFactory.getThreadMXBean().threadCount,"maintenance_metrics" to metrics(reader),"storage" to storage,"wal_bytes" to walBytes,"passes" to maintainers.sumOf { it.completedTasks }))
                             delay(1000)
                         }
                     }.also(jobs::add)
@@ -280,7 +287,21 @@ internal object SustainedBenchmark {
                     consumers.forEach(Consumer::close)
                     if(case.maintenance)delay(2000)
                     val allPositions=b.positions(pool,topic);check(allPositions.all { it[1]==it[2] })
-                    if(case.maintenance)verifyKeyedState(pool,topic,pubOffsets,maxPerWriter)
+                    if(case.maintenance)verifyKeyedState(pool,topic,pubOffsets,maxPerWriter,case.keys)
+                    val candidatePlan: List<String>?=if(case.maintenance) {
+                        maintainers.forEach(Maintenance::close)
+                        storageSource.compactionInputSql?.let { sql ->
+                            val active=b.scalar(pool,"SELECT active_window FROM jpgmq.topics WHERE id=${topic.id}")
+                            val diagnostic=sql.replace(Regex("topic_[0-9]+_w[0-9]+"),"topic_${topic.id}_w$active")
+                            pool.connection.use { connection ->
+                                connection.prepareStatement("EXPLAIN (ANALYZE,BUFFERS,TIMING OFF) $diagnostic").use { statement ->
+                                    statement.setInt(1,0);statement.setLong(2,0);statement.setLong(3,Long.MAX_VALUE)
+                                    statement.setInt(4,0);statement.setLong(5,Long.MAX_VALUE)
+                                    statement.executeQuery().use { rows -> buildList<String> { while(rows.next())add(rows.getString(1)) } }
+                                }
+                            }
+                        }
+                    } else null
                     val latency=LongArray(ackAt.count { it in first..end })
                     var latencyIndex=0
                     ackAt.indices.forEach { if(ackAt[it] in first..end)latency[latencyIndex++]=ackAt[it]-submitted[it] }
@@ -288,7 +309,7 @@ internal object SustainedBenchmark {
                     fun percentile(fraction: Double)=if(latency.isEmpty())0.0 else latency[((latency.size-1)*fraction).toInt()]/1e6
                     val delta=finalCounts.zip(firstCounts) { a,z -> a-z }
                     val result=linkedMapOf<String,Any?>("case" to case.name,"jdk" to System.getProperty("java.version"),"postgresql" to databaseVersion,"durability" to durability,"value_bytes" to case.bytes,"async" to case.async,
-                        "workers" to case.workers,"partitions" to partitions,"producer_batch" to case.batch,"poll_records" to case.poll,
+                        "workers" to case.workers,"keyspace" to case.keys,"partitions" to partitions,"producer_batch" to case.batch,"poll_records" to case.poll,
                         "byte_budget" to case.byteBudget,"linger_ms" to case.lingerMillis,"coalesce_ms" to case.coalesceMillis,
                         "credit_records" to window,"configured_rate" to case.rate,"warmup_seconds" to case.warmup,"measurement_seconds" to elapsed,
                         "window_counts" to delta,"window_offered_per_s" to delta[0]/elapsed,"window_published_per_s" to delta[1]/elapsed,
@@ -300,7 +321,7 @@ internal object SustainedBenchmark {
                         "peak_borrowed" to measured.peak.get(),"window_wal_bytes" to phaseWal,"start_storage" to firstStorage,"end_storage" to finalStorage,
                         "after_drain_storage" to b.storage(pool),"producer_batch_shapes" to producer.shapes.toMap(),"ack_batch_shapes" to pollShapes.toMap(),
                         "phase_producer_shapes" to phaseShapes,"phase_ack_shapes" to phasePollShapes,"phase_metrics" to phaseMetrics,
-                        "maintenance_passes" to maintainers.sumOf { it.completedTasks },"maintenance_failure" to maintainers.mapNotNull { it.lastFailure?.toString() })
+                        "candidate_plan" to candidatePlan,"maintenance_passes" to maintainers.sumOf { it.completedTasks },"maintenance_failure" to maintainers.mapNotNull { it.lastFailure?.toString() })
                     Files.writeString(directory.resolve("${case.name}-timeline.json"),b.json(samples)+"\n")
                     result
                 } finally { withContext(NonCancellable) {
@@ -310,11 +331,11 @@ internal object SustainedBenchmark {
             }
         }
     }
-    private fun verifyKeyedState(source: javax.sql.DataSource,topic: Topic,published: LongArray,perWriter: Int) {
+    private fun verifyKeyedState(source: javax.sql.DataSource,topic: Topic,published: LongArray,perWriter: Int,keys: Int) {
         val expected=HashMap<Int,Pair<Long,Long?>>()
         published.forEachIndexed { id,offset -> if(offset>=0) {
-            val sequence=id%perWriter;val key=sequence%1024
-            if(offset>(expected[key]?.first ?: -1))expected[key]=offset to if(sequence/1024%4==1 && key%4==0)null else id.toLong()
+            val sequence=id%perWriter;val key=sequence%keys
+            if(offset>(expected[key]?.first ?: -1))expected[key]=offset to if(sequence/keys%4==1 && key%4==0)null else id.toLong()
         } }
         val actual=HashMap<Int,Pair<Long,Long?>>()
         Consumer.bootstrap(source,topic,GroupConfig("verification",InitialOffset.EARLIEST)).use { consumer ->
@@ -338,13 +359,19 @@ internal object SustainedBenchmark {
                     put("buffered_records",metric.histogramData.points.sumOf { it.sum })
                     put("buffered_batches",metric.histogramData.points.sumOf { it.count }.toDouble())
                 }
+                "jpgmq.operation.duration" -> metric.histogramData.points.forEach {
+                    val operation=it.attributes.get(io.opentelemetry.api.common.AttributeKey.stringKey("messaging.operation.name"))
+                    if(operation in listOf("compact","reclaim","provision","rotate")) {
+                        put("seconds:$operation",it.sum);put("calls:$operation",it.count.toDouble())
+                    }
+                }
                 "jpgmq.maintenance.work" -> metric.longSumData.points.forEach {
                     put("work:"+it.attributes,it.value.toDouble())
                 }
             }
         }
     }
-    private fun partition(case: Case,id: Int,perWriter: Int)=if(case.maintenance)(id%perWriter%1024)%partitions
+    private fun partition(case: Case,id: Int,perWriter: Int)=if(case.maintenance)(id%perWriter%case.keys)%partitions
         else (id/perWriter)*(partitions/case.workers)+(id%perWriter)%(partitions/case.workers)
     private fun cpuNanos()=(ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).processCpuTime
 }

@@ -194,7 +194,8 @@ and Compose. Test credentials are `postgres`/`jpgmq-test`. Fixtures create/drop 
 databases and non-superuser owners; administrator credentials only manage fixtures
 and inject faults. Tests fail rather than skip if PostgreSQL is unavailable.
 
-The initial migration is `jpgmq/db/migration/V1__initial_schema.sql`. Recreate obsolete
+Flyway resources are under `jpgmq/db/migration/`, starting with `V1__initial_schema.sql`.
+Apply pending migrations before starting workers; no mixed-version upgrade is supported. Recreate obsolete
 unpublished development databases explicitly; no baseline, repair or mixed-version
 upgrade is supported. Future schema changes need new versioned migrations rather
 than editing an applied migration. Keep all application instances on the same library

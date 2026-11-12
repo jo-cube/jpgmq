@@ -36,25 +36,25 @@ class CompactionIntegrationTest {
     fun `bounded ranges retain the last exact key and original metadata`() {
         val publisher = Publisher(source, topic)
         val headers = listOf(Header("x\u0000", byteArrayOf(-1, 0)), Header("x\u0000", byteArrayOf()))
-        publisher.publish(List(1205) { PublishRecord(byteArrayOf(it.toByte()), byteArrayOf(0, -1), headers, 0) })
-        val expected = read(0).last()
+        publisher.publish(List(10205) { PublishRecord(byteArrayOf(it.toByte()), byteArrayOf(0, -1), headers, 0) })
+        val expected = PartitionReader(source,topic).use { it.read(0,10000).records.last() }
         seal(1)
         val first = Compaction.compact(source, topic)!!
-        assertEquals(1000, first.sourceRecords)
-        assertEquals(1000L, first.targetOffset)
+        assertEquals(10000, first.sourceRecords)
+        assertEquals(10000L, first.targetOffset)
         assertEquals(1, first.keys)
-        assertEquals(listOf(999L) + (1000L..1204L), offsets(0))
+        assertEquals(listOf(9999L) + (10000L..10204L), offsets(0))
         val second = Compaction.compact(source, topic)!!
         assertEquals(205, second.sourceRecords)
-        assertEquals(1205L, second.targetOffset)
-        assertEquals(listOf(1204L), offsets(0))
+        assertEquals(10205L, second.targetOffset)
+        assertEquals(listOf(10204L), offsets(0))
         val actual = read(0).single()
         assertArrayEquals(expected.key, actual.key)
         assertArrayEquals(expected.value, actual.value)
         assertEquals(headers, actual.headers)
         assertEquals(expected.appendedAt, actual.appendedAt)
-        assertEquals(listOf("0:1205", "1:0"), frontiers())
-        assertEquals(listOf("1205"), database.query("SELECT count(*) FROM jpgmq.topic_${topic.id}"))
+        assertEquals(listOf("0:10205", "1:0"), frontiers())
+        assertEquals(listOf("10205"), database.query("SELECT count(*) FROM jpgmq.topic_${topic.id}"))
         assertEquals(listOf("0", "0"), database.query("SELECT next_offset FROM jpgmq.replay_floors ORDER BY partition_id"))
         assertNull(Compaction.compact(source, topic))
         assertFalse(transaction { Compaction.publish(it, topic, first) })
@@ -309,7 +309,7 @@ class CompactionIntegrationTest {
 
     @Test
     fun `stale preparation cannot replace a later durable job`() {
-        Publisher(source, topic).publish(List(1100) { PublishRecord(byteArrayOf(1), byteArrayOf(1), partition=0) })
+        Publisher(source, topic).publish(List(10100) { PublishRecord(byteArrayOf(1), byteArrayOf(1), partition=0) })
         seal(1)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -332,7 +332,7 @@ class CompactionIntegrationTest {
                 release.countDown()
                 assertNull(old.get(10, TimeUnit.SECONDS))
                 transaction { Compaction.publish(it, topic, next) }
-                assertEquals(listOf(1099L), offsets(0))
+                assertEquals(listOf(10099L), offsets(0))
             } finally { release.countDown() }
         }
     }

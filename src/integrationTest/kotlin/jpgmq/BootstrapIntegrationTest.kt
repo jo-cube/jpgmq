@@ -111,22 +111,22 @@ class BootstrapIntegrationTest {
 
     @Test
     fun `compaction can publish between polls and reclaim already covered sources during bootstrap`() {
-        Publisher(source,topic).publish(List(1100) { PublishRecord(it.toString().toByteArray(),"hot".toByteArray(),partition=0) })
+        Publisher(source,topic).publish(List(10100) { PublishRecord(it.toString().toByteArray(),"hot".toByteArray(),partition=0) })
         rotate(1)
         val consumer=start()
         val state=mutableMapOf<String,String>()
         val first=consumer.poll(maxRecords=1,wait=Duration.ZERO)
         assertEquals(0L,first.records.single().offset);apply(state,first.records);consumer.commit(first)
-        assertEquals(1000L,Compaction.compact(source,topic)!!.targetOffset)
+        assertEquals(10000L,Compaction.compact(source,topic)!!.targetOffset)
         val middle=consumer.poll(maxRecords=1,wait=Duration.ZERO)
         // Fair polling may acknowledge the empty partition in the same batch.
-        assertEquals(999L,middle.records.single().offset);apply(state,middle.records);consumer.commit(middle)
-        assertEquals(1100L,Compaction.compact(source,topic)!!.targetOffset)
+        assertEquals(9999L,middle.records.single().offset);apply(state,middle.records);consumer.commit(middle)
+        assertEquals(10100L,Compaction.compact(source,topic)!!.targetOffset)
         assertTrue(Retention.reclaim(source,topic))
         assertFalse(consumer.bootstrapProgress().getValue(0).complete)
         finish(consumer,1) { apply(state,it) }
-        assertEquals(mapOf("hot" to "1099"),state)
-        assertEquals(listOf("0:1100","1:0"),positions())
+        assertEquals(mapOf("hot" to "10099"),state)
+        assertEquals(listOf("0:10100","1:0"),positions())
         assertEquals(listOf("0","0"),database.query("SELECT next_offset FROM jpgmq.replay_floors ORDER BY partition_id"))
     }
 

@@ -356,6 +356,7 @@ object AcceptanceBenchmark {
     internal class CountedSource(private val delegate: DataSource): DataSource by delegate {
         val statements=AtomicLong();val commits=AtomicLong();val committedRecords=AtomicLong()
         val shapes=java.util.concurrent.ConcurrentHashMap<Int,Long>()
+        @Volatile var compactionInputSql: String?=null
         private val timers=java.util.concurrent.ConcurrentHashMap<String,Timings>()
         fun clearTimings() { timers.values.forEach(Timings::clear) }
         fun timingSummary()=timers.toSortedMap().mapValues { it.value.summary() }
@@ -373,12 +374,23 @@ object AcceptanceBenchmark {
                     statements.incrementAndGet()
                     if(sql.startsWith("INSERT INTO jpgmq.topic_"))records+=sql.count { it=='?' }/6
                     val statement=timed("prepare") { raw.prepareStatement(sql) }
+                    val text=sql.trimStart()
                     val category=when {
-                        sql.startsWith("INSERT INTO jpgmq.topic_") -> "insert"
+                        text.startsWith("WITH prefix AS MATERIALIZED") -> "candidate_prepare"
+                        text.startsWith("DELETE FROM jpgmq.compacted_") -> "base_delete"
+                        text.startsWith("INSERT INTO jpgmq.compacted_") -> "base_insert"
+                        text.startsWith("INSERT INTO jpgmq.compaction_candidates") -> "candidate_insert"
+                        text.startsWith("DELETE FROM jpgmq.compaction_candidates") -> "candidate_clear"
+                        sql.contains("FROM jpgmq.compaction_state s JOIN") -> "controller_lock"
+                        text.startsWith("SELECT window_id,partition_id,start_offset,end_offset FROM") -> "range_selection"
+                        text.startsWith("UPDATE jpgmq.compaction_state SET status='ready'") -> "ready"
+                        text.startsWith("UPDATE jpgmq.compaction_state SET status='published'") -> "publication"
+                        text.startsWith("UPDATE jpgmq.compaction_frontiers") -> "frontier"
+                        text.startsWith("INSERT INTO jpgmq.topic_") -> "insert"
                         sql.contains("ORDER BY topic_id, partition_id FOR NO KEY UPDATE") -> "head_lock"
-                        sql.startsWith("UPDATE jpgmq.partition_offsets") -> "head_update"
+                        text.startsWith("UPDATE jpgmq.partition_offsets") -> "head_update"
                         sql.contains("SELECT active_window FROM") -> "window_lock"
-                        sql.contains("SELECT r.record_offset") || sql.startsWith("WITH frontier") -> "read"
+                        sql.contains("SELECT r.record_offset") || text.startsWith("WITH frontier") -> "read"
                         sql.contains("bound_group_transaction") -> "ownership_timeout"
                         sql.contains("FROM jpgmq.replay_floors") -> "replay_validity"
                         sql.contains("UPDATE jpgmq.group_assignments") -> "progress_update"
@@ -386,6 +398,7 @@ object AcceptanceBenchmark {
                         sql.contains("jpgmq.group_assignments") -> "assignments_progress"
                         else -> "other"
                     }
+                    if(category=="candidate_prepare")compactionInputSql=sql
                     return object : PreparedStatement by statement {
                         override fun executeQuery()=timed(category) { statement.executeQuery() }
                         override fun executeUpdate()=timed(category) { statement.executeUpdate() }

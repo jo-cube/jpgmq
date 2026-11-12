@@ -117,6 +117,9 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
                 }
                 if(plan.reclaim)step { changed=Retention.reclaim(work,plan.topic) || changed }
                 plan.expirePartition?.let { partition -> step { changed=TombstoneExpiration.expire(work,plan.topic,partition)>0 || changed } }
+                if(plan.prune)step { changed=Telemetry.measure("prune",plan.topic) {
+                    transaction(work) { WindowMetadata.prune(it,plan.topic) }.also { count -> it?.work=count.toLong() }
+                }>0 || changed }
                 progress=progress || changed
                 completedTasks++
             } catch(error: Throwable) {

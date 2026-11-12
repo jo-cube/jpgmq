@@ -43,7 +43,7 @@ frontier row. This bounds staging and locking without a separate range table. An
 can cap a job's end inside its sealed source; full physical-window coverage is still
 checked against the separate `window_partition_ends` metadata before reclamation.
 
-Each job selects at most **1,000 source records / 8 MiB** of raw key, value and encoded
+Each job selects at most **10,000 source records / 8 MiB** of raw key, value and encoded
 header bytes. One oversized first record is allowed for progress. The byte prefix is
 chosen before full keys are fetched/sorted; the latest original offset per exact key
 wins within that prefix. A nonempty prefix ends at its last included offset + 1.
@@ -113,7 +113,8 @@ connection**; a separate guard transaction would itself be an older snapshot blo
 FINALIZE. A detached or already missing table is also recoverable. Rollback restores
 DROP/completion metadata together; a lost commit response requires inspecting durable
 state or reinvoking the idempotent operation. There are no automatic SQL retries.
-Completed window identities/partition ends remain, not physical tables or record rows.
+Completed window identities/partition ends remain only while needed for boundary or
+job recovery, then [bounded metadata pruning](maintenance.md#metadata-lifecycle) removes them.
 
 Readers with a prepublication snapshot finish before concurrent detach drains their
 old parent-table use. New statement snapshots see published base/F and need no records

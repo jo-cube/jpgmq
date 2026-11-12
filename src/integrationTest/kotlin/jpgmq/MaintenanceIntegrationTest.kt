@@ -35,7 +35,7 @@ class MaintenanceIntegrationTest {
     }
 
     @Test fun `one claimed pass bounds compaction work and yields with uncovered input remaining`() {
-        val topic=compactionInput()
+        val topic=compactionInput(90000)
         val reached=CountDownLatch(1);val release=CountDownLatch(1);val first=AtomicBoolean(true)
         val gated=faultSource { connection,method,args ->
             val result=invoke(connection,method,args)
@@ -53,11 +53,11 @@ class MaintenanceIntegrationTest {
         try {
             assertTrue(reached.await(10,TimeUnit.SECONDS))
             val folded=scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}")!!.toLong()
-            assertTrue(folded in 1000L..8000L,"A pass must publish work and yield within its job and time budgets: $folded")
-            assertTrue(folded<12000)
+            assertTrue(folded in 10000L..80000L,"A pass must publish work and yield within its job and time budgets: $folded")
+            assertTrue(folded<90000)
             assertEquals(folded.toString(),scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
             // Finishing a claim does not retain publisher partition or window locks.
-            assertEquals(12000L,Publisher(source,topic).publish(PublishRecord(byteArrayOf(1),byteArrayOf(-1))).offset)
+            assertEquals(90000L,Publisher(source,topic).publish(PublishRecord(byteArrayOf(1),byteArrayOf(-1))).offset)
         } finally { release.countDown() }
         worker.close()
     }
@@ -80,8 +80,8 @@ class MaintenanceIntegrationTest {
         val first=start(fault)
         await { first.lastFailure!=null }
         first.close()
-        assertEquals("1000",scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}"))
-        assertEquals("1000",scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
+        assertEquals("10000",scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}"))
+        assertEquals("10000",scalar("SELECT count(*) FROM jpgmq.compacted_${topic.id}"))
         database.execute("UPDATE jpgmq.maintenance_topics SET next_run=clock_timestamp()")
         val replacement=start()
         await { scalar("SELECT next_offset FROM jpgmq.compaction_frontiers WHERE topic_id=${topic.id}")=="12000" }
@@ -490,9 +490,9 @@ class MaintenanceIntegrationTest {
         } finally { raw.close() }
     }
 
-    private fun compactionInput(): Topic {
+    private fun compactionInput(records: Int=12000): Topic {
         val topic=topic("bounded-compaction",true)
-        Publisher(source,topic).publish(List(12000) { PublishRecord(byteArrayOf(1),java.nio.ByteBuffer.allocate(4).putInt(it).array(),partition=0) })
+        Publisher(source,topic).publish(List(records) { PublishRecord(byteArrayOf(1),java.nio.ByteBuffer.allocate(4).putInt(it).array(),partition=0) })
         seal(topic)
         return topic
     }

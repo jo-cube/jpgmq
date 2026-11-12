@@ -243,7 +243,7 @@ private fun prepareSql(topic: Long, window: Long): String = """
     WITH prefix AS MATERIALIZED (
         SELECT record_offset, coalesce(octet_length(key),0)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
         FROM jpgmq.topic_${topic}_w$window WHERE partition_id=? AND record_offset>=? AND record_offset<?
-        ORDER BY record_offset LIMIT 1000
+        ORDER BY record_offset LIMIT 10000
     ), sized AS (
         SELECT *,sum(bytes) OVER (ORDER BY record_offset) AS total,row_number() OVER (ORDER BY record_offset) AS ordinal FROM prefix
     ), included AS MATERIALIZED (
@@ -253,7 +253,7 @@ private fun prepareSql(topic: Long, window: Long): String = """
         FROM included i JOIN jpgmq.topic_${topic}_w$window r USING(record_offset)
         WHERE r.partition_id=? ORDER BY r.key,r.record_offset DESC
     )
-    SELECT CASE WHEN (SELECT count(*) FROM included)=(SELECT count(*) FROM prefix) AND (SELECT count(*) FROM prefix)<1000
+    SELECT CASE WHEN (SELECT count(*) FROM included)=(SELECT count(*) FROM prefix) AND (SELECT count(*) FROM prefix)<10000
                 THEN ? ELSE (SELECT max(record_offset)+1 FROM included) END,
            (SELECT count(*) FROM included),coalesce((SELECT sum(bytes) FROM included),0),
            ARRAY(SELECT record_offset FROM winners ORDER BY record_offset)

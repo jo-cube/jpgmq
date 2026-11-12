@@ -8,6 +8,7 @@ numbers are preserved and are not relabeled as new measurements.
 
 | Command / test | Focus | Report |
 | --- | --- | --- |
+| `acceptanceBenchmark --args='steady capacity 40000 90 16384'` | Maintained capacity, stage costs and bounded metadata | [Maintenance capacity](maintenance-capacity.md) |
 | `acceptanceBenchmark --args='steady durable'` | Common-window saturation and throughput batching | [Sustained throughput](sustained.md) |
 | `acceptanceBenchmark` / `acceptanceExample` | Pool-backed end-to-end acknowledgement and public lifecycle | [Acceptance](acceptance.md) |
 | `publishBenchmark` / `readBenchmark` | Batch publishing / sequential scans | Below |

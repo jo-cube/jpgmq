@@ -25,7 +25,9 @@ Each cycle discovers at most eight due topics by keyset pagination, probes metad
 and one tombstone-index prefix per compacted topic, and claims at most two topic passes.
 Discovery is advisory: existing storage methods still recheck all eligibility/invariants.
 One pass can provision/activate one successor, publish up to eight bounded compaction
-jobs, reclaim one oldest window, and expire at most 1,000 tombstones in one partition.
+jobs, reclaim one oldest window, expire at most 1,000 tombstones in one partition,
+and prune one obsolete window with at most 1,000 of its boundary rows. Each compaction
+job covers at most 10,000 source records / 8 MiB, retaining oversized-record progress.
 Compaction yields between jobs after 250 ms or 32 MiB of source input, whichever
 comes first; a single job may exceed these soft budgets. Each job retains its own
 short transactions and renews the claim before starting. This amortizes scheduler
@@ -122,3 +124,52 @@ the established no-mixed-version policy remains unchanged. See [deletion-history
 Relevant PostgreSQL contracts: [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),
 [timeouts](https://www.postgresql.org/docs/18/runtime-config-client.html), and
 [concurrent detach/FINALIZE](https://www.postgresql.org/docs/18/sql-altertable.html).
+
+
+## Metadata lifecycle
+
+An internal `WindowMetadata.prune(connection, topic)` operation runs through the same
+claimed, fenced maintenance transaction. It selects one **reclaimed** window with
+`FOR UPDATE SKIP LOCKED`, deletes at most 1,000 sealing-end rows, and deletes the window
+row only when no ends remain. It can commit partial cleanup and resume after rollback,
+backend loss or a lost commit response. Existing primary keys bound ordered selection;
+no cascade, new index, table or separate claim protocol is needed.
+
+Pruning retains:
+
+- Active/prepared/sealed/reclaiming rows and their ends for operation and DDL recovery.
+- The active window's immediate predecessor and its ends, used to distinguish an idle
+  active window from one containing new records.
+- Any window referenced by the current compaction header or candidates, including the
+  latest published job used to classify ambiguous publication outcomes.
+
+The monotonic `topics.active_window` and `compaction_state.job_id` identities are
+never reset or pruned. They already make old rotation retries no-ops and old publication
+tokens return false **before** source access. A stale preparer must revalidate its job
+before storing candidates; a completed reclaimed source cannot become new job input.
+An old reclaimer rechecks its explicit selected identity before DDL, so it cannot
+mistake the next pending window for a completed target whose row has been pruned.
+There is no additional pruning watermark and no loss of current recovery authority.
+
+Replay floors, deletion-history boundaries, durable group progress and bootstrap
+qualification live separately and are untouched. Readers do not need historical
+window rows. Last-job staging is bounded per topic; application-created topics/groups
+remain durable objects. Under continuing maintenance, obsolete history is drained,
+leaving at most the predecessor and one older referenced job window in addition to
+actual work. This is not an audit-history retention contract or a bound on legitimate
+sealed backlog, physical base bloat, or the number of application-created entities.
+
+`jpgmq.maintenance.work` with operation `prune` counts **metadata rows removed**;
+operation `reclaim` counts physical windows completed. A SQL count of retained
+`reclaimed` rows is now a lifecycle gauge, not cumulative reclamation progress.
+See [capacity and storage observations](../benchmarks/maintenance-capacity.md).
+
+`V2__bounded_compaction_batches.sql` relaxes only the job row-count check, without
+scanning or rebuilding bases/logs. It takes PostgreSQL's ordinary exclusive DDL lock
+and validates the small per-topic control table. Apply migrations with all jpgmq
+workers stopped; the no-mixed-version policy remains. Failure rolls the migration
+back transactionally and startup can retry. Ordinary object ownership suffices.
+PostgreSQL documents [DDL locks](https://www.postgresql.org/docs/18/sql-altertable.html)
+and [row locking](https://www.postgresql.org/docs/18/explicit-locking.html); Flyway's
+[transaction protocol](https://documentation.red-gate.com/fd/migration-transaction-handling-273973399.html)
+applies to this migration.
