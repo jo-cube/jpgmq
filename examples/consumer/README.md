@@ -1,6 +1,6 @@
 # Independent Kotlin application
 
-This is a separate Gradle build. It resolves `io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT`
+Public imports use `io.github.jocube.jpgmq`. This is a separate Gradle build. It resolves `io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT`
 from a local Maven repository, without project dependencies, source directories,
 friend paths or library test fixtures. HikariCP and the logging backend are
 application choices; coroutines, pgJDBC and Flyway arrive through jpgmq.

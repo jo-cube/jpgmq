@@ -141,7 +141,7 @@ tasks.register<JavaExec>("agentValidation") {
     description = "Runs an isolated PostgreSQL application with a real OpenTelemetry agent."
     // Deliberately exclude the benchmark SDK/testing dependencies from this application.
     classpath = sourceSets.main.get().output + benchmark.output + configurations.runtimeClasspath.get()
-    mainClass = "jpgmq.AgentValidation"
+    mainClass = "io.github.jocube.jpgmq.AgentValidation"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "256m"
     val mode = providers.gradleProperty("agentMode").getOrElse("sampled")
@@ -160,24 +160,11 @@ tasks.register<JavaExec>("agentValidation") {
     systemProperty("otel.instrumentation.runtime-telemetry.enabled", "false")
 }
 
-listOf(
-    Triple("acceptanceBenchmark", "AcceptanceBenchmark", "Runs fixed, write-capped pool-backed acceptance profiles; see benchmarks/acceptance.md."),
-    Triple("acceptanceExample", "AcceptanceExample", "Runs public lifecycle, publishing, restart, reset and bootstrap examples."),
-    Triple("publishBenchmark", "PublishingBenchmark", "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."),
-    Triple("asyncPublishBenchmark", "AsyncPublishingBenchmark", "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."),
-    Triple("telemetryBenchmark", "TelemetryBenchmark", "Measures bounded PostgreSQL telemetry overhead without external exporters."),
-    Triple("readBenchmark", "ReadingBenchmark", "Runs the PostgreSQL-backed sequential reading baseline (seconds/trial, trials)."),
-    Triple("windowBenchmark", "StorageWindowBenchmark", "Measures PostgreSQL window provisioning/activation and publishing before/after rotation (seconds, trials, rotations)."),
-    Triple("retentionBenchmark", "RetentionBenchmark", "Measures replay validation, floor publication, detach/drop, and retained-window I/O (seconds, trials)."),
-    Triple("compactionBenchmark", "CompactionBenchmark", "Measures bounded compaction, ordered replay, and concurrent appends (base keys, trials)."),
-    Triple("compactedReclamationBenchmark", "CompactedReclamationBenchmark", "Measures compacted-window storage reclamation, replay, and publishing during detach (seconds, trials)."),
-).forEach { (name, entryPoint, purpose) ->
-    tasks.register<JavaExec>(name) {
-        group = "verification"
-        description = purpose
-        classpath = benchmark.runtimeClasspath
-        mainClass = "jpgmq.$entryPoint"
-        javaLauncher = javaToolchains.launcherFor(java.toolchain)
-        maxHeapSize = "512m"
-    }
+tasks.register<JavaExec>("benchmark") {
+    group = "verification"
+    description = "Runs bounded PostgreSQL delivery, maintenance and storage profiles; defaults to quick."
+    classpath = benchmark.runtimeClasspath
+    mainClass = "io.github.jocube.jpgmq.DeliveryBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "512m"
 }

@@ -1,7 +1,0 @@
-partitions,windows,value_bytes,phase,batches,messages_per_sec,p50_ms,p95_ms,parent_locks
-4,4,256,idle,777,49696.797,1.194,1.646,
-4,4,256,pending-detach,738,47198.379,1.276,1.688,
-4,12,256,idle,748,47798.746,1.223,1.669,
-4,12,256,pending-detach,770,49277.304,1.241,1.553,
-4,4,8192,idle,206,13146.246,4.337,7.052,
-4,4,8192,pending-detach,168,10685.481,4.534,9.029,

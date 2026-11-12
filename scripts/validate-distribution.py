@@ -55,11 +55,12 @@ for variant in module["variants"]:
 migrations = list((root / "src/main/resources/jpgmq/db/migration").glob("*.sql"))
 with zipfile.ZipFile(artifact) as jar:
     classes = [name for name in jar.namelist() if name.endswith(".class")]
-    assert classes and all(name.startswith("jpgmq/") for name in classes), "Expected an unshaded library."
+    assert classes and all(name.startswith("io/github/jocube/jpgmq/") for name in classes), "Expected an unshaded library."
     assert all(struct.unpack(">H", jar.read(name)[6:8])[0] == 69 for name in classes)
-    assert not any(any(word in name for word in ["Benchmark", "Experiment", "IntegrationTest", "AcceptanceExample", "AgentValidation"]) for name in classes)
+    assert not any(any(word in name for word in ["Benchmark", "Experiment", "IntegrationTest", "AgentValidation"]) for name in classes)
     assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
-    assert {name for name in jar.namelist() if name.endswith(".sql")} == {f"jpgmq/db/migration/{p.name}" for p in migrations}
+    assert [p.name for p in migrations] == ["V1__initial_schema.sql"]
+    assert {name for name in jar.namelist() if name.endswith(".sql")} == {"jpgmq/db/migration/V1__initial_schema.sql"}
     for path in migrations:
         assert jar.read(f"jpgmq/db/migration/{path.name}") == path.read_bytes()
 with zipfile.ZipFile(sources) as jar:

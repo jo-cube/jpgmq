@@ -4,12 +4,14 @@
 materialized state.** A durable cursor alone proves neither that local state exists
 nor that an arbitrary cursor can reconstruct it. Bootstrap is available only for
 compacted topics; finite-retention tombstones may expire under the protected
-[deletion-history protocol](tombstone-expiration.md). Materialized keys are scoped
+[deletion-history protocol](internals/storage.md#deletion-history). Materialized keys are scoped
 to (topic, logical partition, binary key), with no cross-partition key ordering.
 
 ## Lifecycle
 
 ```kotlin
+import io.github.jocube.jpgmq.Consumer
+
 // Stop all existing group members and clear/rebuild this group's external state first.
 Consumer.bootstrap(dataSource, topic, group).use { consumer ->
     while (running) {
@@ -56,31 +58,13 @@ well as every completion flag before interpreting whole-group initial readiness;
 `all` on an empty/incomplete map is insufficient. Status queries open/close a short
 transaction and are optional; callers can request them at their chosen cadence.
 
-## Why a captured offset alone is insufficient
+## Completion boundary
 
-Suppose the base has `a@0,b@1`, and B=2. Before the next poll, publishing and compaction
-replace them with `a@2,b@3`. A count-one poll returns `a@2`, advancing to 3>=B, although
-empty application state still lacks b. Reading only offsets below B would omit both.
-Waiting for ordinary empty polls can instead chase an indefinitely growing end.
-An existing valid materialization can continue through this movement; a finite
-bootstrap-completion claim needs a stronger contract.
-
-Assignment rows persist `bootstrap_target`, `bootstrap_complete`,
-`bootstrap_valid_until`, and the captured deletion-history boundary. The partial
-bootstrap index contains protected unfinished targets. Such a target B **caps
-compaction of that partition at B**,
-taking the minimum across protected groups. Compaction can still fold/reclaim covered prefixes and work on
-other partitions/topics. Publishers never consult the cap and continue allocating
-and inserting normally. No base copies, per-key bootstrap tables, MVCC generations,
-retained snapshots, or transactions across application processing are introduced.
-
-Initiation locks the same topic compaction-controller row used by claim/publication
-**before** the existing inactive-reset/group/progress locks. Heads are sampled in
-a **new statement after that lock**. Thus F<=B, and every already prepared job's input
-end is <=B. New claims see the committed cap and choose an upper end no greater than
-it. Completing/aborting a bootstrap only relaxes caps. No active job needs cancellation
-or a second ownership/locking protocol. The controller is never held while application
-code runs; capture does not lock producer counters or the publisher's topic-row gate.
+A captured end alone is not completion: compaction could move surviving keys beyond
+an ordinary cursor between polls. An unfinished valid bootstrap protects a fixed
+prefix, preserving representatives needed for reconstruction without holding an MVCC
+snapshot across processing. The [storage protocol](internals/storage.md#bootstrap-protection)
+explains the publication/cap proof.
 
 ## Reads, commits, and completion
 
@@ -165,32 +149,12 @@ fails; a valid unrelated partition is not invalidated. Stop all affected group m
 clear/rebuild application state, and call `Consumer.bootstrap(...)` for a new whole-group
 boundary. Never resume expired progress, even if its source records still happen to exist.
 
-Every compaction claim invalidates up to 1,000 expired protections under its topic
-controller, using assignment-row `FOR NO KEY UPDATE SKIP LOCKED`, and durably clears
-their deadlines. Pending target plus NULL deadline means permanently invalid, not complete.
-The cap query ignores only these durably invalidated entries: a wall-clock filter alone
-would release a prefix while an already validated operation was using it. No external
-scheduler or cleanup script is required; the [embedded lifecycle](maintenance.md)
-invokes compaction/expiration for expired protections, or internal tools may do so explicitly.
-One call returning no job need not mean no future work: another bounded pass may still
-need to release expired caps, or a transaction may currently pin one.
-
-Reads, commits, and renewal lock requested assignment rows in partition order, then
-validate server time in a **new statement after all lock waits**, never using a stale
-time expression evaluated before waiting. Their short transaction pins the cap until
-commit/rollback. An operation validated before its deadline may finish after it;
-invalidation skips its locked rows and retains their caps. If expiry/invalidation wins,
-the new operation fails. Renewal cannot resurrect an expired or cleared deadline.
-Completion clears validity atomically with C/completion and permanently releases its cap.
-No transaction/lock is held across application processing. Caller-held or stalled
-in-flight transactions can delay release, just as they can delay ownership transfer;
-this is distinct from abandoned durable intent and requires ending the transaction.
-
-Rollback restores the old deadline/cap. Lost start, renewal, invalidation, or completion
-commit replies require inspecting durable state from a fresh connection and an explicit
-recovery decision; no automatic retry or assumption about external state is made.
-Renewal errors fail the consumer, even if the extension may have committed. A fresh
-explicit resume remains possible only if the required state exists and validity remains.
+Expiration and in-flight operations coordinate through short assignment-locking
+transactions. An operation validated before its deadline can finish after it; its
+protection remains until the transaction ends. Expiry that wins first rejects the
+operation. Renewal cannot resurrect expired protection. No lock spans application
+processing. Rollback preserves prior state; lost commit replies require explicit
+inspection rather than assumptions about application state.
 
 Initiation captures the distinct deletion-history boundary H on each unfinished bootstrap.
 A fresh empty-state rebuild may read below H with that qualification; valid unfinished
@@ -200,26 +164,10 @@ when H advances. B/completion alone cannot qualify lost deletion history, and an
 ordinary EARLIEST reset grants no bootstrap authority. See the expiration protocol for
 continuation failures, explicit rebuild recovery, and deliberately lossy LATEST resets.
 
-## Privileges and measured overhead
+## Operational cost
 
-Core operations need ordinary ownership/privileges on jpgmq's schema objects, not
-superuser, extensions, monitoring privileges, server tuning, or services. The integration
-suite initializes and exercises bootstrap/publishing/compaction/rotation/reclamation as
-a non-superuser with no CREATE DATABASE/ROLE, replication, or bypass-RLS privileges,
-with database CREATE revoked after precreating its owned schema. Only built-in plpgsql
-is installed. Administrative fixture database/role creation and fault injection are
-not runtime requirements.
-
-Pending bootstrap polls and commits validate validity once per short transaction;
-ordinary continuation gains no bootstrap-specific queries. Renewal is explicit,
-not part of membership heartbeats. Compaction adds bounded invalidation and an
-indexed minimum-target lookup. Protection stores assignment metadata rather than
-copying the retained keyspace. Validity bounds protection lifetime, not retained bytes.
-See [bootstrap query/connection diagnostics](../benchmarks/bootstrap-overhead.txt)
-and the [cap query plan](../benchmarks/bootstrap-cap-plan.txt); they are dated
-observations rather than throughput or current query-count guarantees.
-
-The locking/time protocol follows PostgreSQL 18's
-[row locks](https://www.postgresql.org/docs/18/explicit-locking.html),
-[READ COMMITTED statement snapshots](https://www.postgresql.org/docs/18/transaction-iso.html),
-and [server wall-clock semantics](https://www.postgresql.org/docs/18/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT).
+Ordinary schema-object ownership is sufficient. Pending bootstrap polls/commits
+validate validity once per short transaction; continuation gains no bootstrap-specific
+queries. Renewal is explicit, never a heartbeat side effect. Protection stores
+assignment metadata instead of copying the keyspace. It bounds lifetime, not retained
+bytes. See [storage](internals/storage.md) for locking and invalidation details.

@@ -40,7 +40,7 @@ record instead uses that batch's context, with traceparent only. Its fixed 84-by
 encoded-header overhead is reserved during admission when a provider is registered
 at publisher construction; a no-op provider can leave that reservation unused.
 Injected metadata counts toward byte limits. Larger trace state on an ambient
-submission is sized exactly before admission. Borrowed-payload lifetime is unchanged.
+submission is sized exactly before admission. Buffers follow the [publishing ownership contract](publishing.md).
 The application/agent remains responsible for context propagation across its own
 coroutine suspensions; do not hold a thread-local `makeCurrent()` scope across a
 suspending application operation. jpgmq's trace scopes enclose only synchronous work.
@@ -76,7 +76,7 @@ and a fixed `error.type` on failures. **No topic, group, member, key, or offset 
 | `jpgmq.producer.unattempted.messages` | Accepted async records rejected without attempting JDBC after stop/failure |
 | `jpgmq.group.assigned_partitions`, `.assignment_changes` | Assigned count and ownership transfers computed during rebalance |
 | `jpgmq.maintenance.pending_topics` | Needed topics in each bounded discovery page, not a global backlog gauge |
-| `jpgmq.maintenance.work` | Applied keys, reclaimed windows, or expired tombstones, distinguished by operation |
+| `jpgmq.maintenance.work` | Applied keys, reclaimed windows, expired tombstones or pruned metadata rows, by operation |
 | `jpgmq.maintenance.failures` | Failures reported by the embedded scheduler |
 
 Byte metrics reuse encoded headers during publishing and the reader's existing
@@ -96,26 +96,14 @@ the original application exception and transaction outcome are preserved.
 
 Duration histograms supply second-based bucket advice resolving 5-ms operations,
 rather than the SDK's unit-independent defaults starting at five seconds. An
-application's SDK Views can override that advice. The [real-agent check](../benchmarks/resilience.md)
-verifies exported spans, links, coroutine contexts, metric attributes, and buckets.
+application's SDK Views can override that advice. The [real-agent validation](development.md#build-and-test) verifies exported spans,
+links, coroutine contexts, metric attributes and buckets.
 
-## API boundaries
+## Ownership
 
-The public lifecycle remains unchanged: `initialize` only migrates, while `start`
-returns a closeable maintenance handle. Both borrow connections and leave the
-DataSource caller-owned. Sync publishing owns its short transaction; async publishing
-borrows buffers through receipt completion and owns bounded worker jobs. Caller
-scopes parent only library jobs. `Consumer` permits one outstanding batch, explicit
-fenced commits, and no automatic application progress.
+Instrumentation follows the application's existing lifecycle and transaction outcomes;
+it grants no commit or recovery authority. See [publishing](publishing.md),
+[consuming](consuming.md) and [bootstrap](bootstrap.md). SDK and exporter shutdown
+remain the application's responsibility.
 
-Bootstrap remains an explicit rebuild from empty state; resume confirms surviving
-materialized state, renewal extends only valid protection, and reset requires
-inactive selected partitions. Telemetry grants no recovery authority. Unknown
-commit outcomes still require application-directed inspection and recovery.
-
-Connection acquisition failure before synchronous or asynchronous publication
-reports `PublicationException(NOT_COMMITTED)`; runtime pool rejection uses SQLSTATE
-`08001` and preserves its cause. Input validation remains separate.
-
-See [focused PostgreSQL overhead measurements](../benchmarks/telemetry.md) and the
-[Java API contract](https://opentelemetry.io/docs/languages/java/api/).
+See the [Java API contract](https://opentelemetry.io/docs/languages/java/api/).

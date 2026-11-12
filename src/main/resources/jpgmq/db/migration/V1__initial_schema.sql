@@ -162,7 +162,7 @@ CREATE TABLE jpgmq.compaction_state (
                 AND source_bytes IS NULL AND winner_count IS NULL) OR
              (status IN ('ready', 'published') AND target_offset IS NOT NULL
                 AND target_offset > start_offset AND target_offset <= end_offset
-                AND source_records IS NOT NULL AND source_records BETWEEN 0 AND 1000
+                AND source_records IS NOT NULL AND source_records BETWEEN 0 AND 10000
                 AND source_bytes IS NOT NULL AND source_bytes >= 0
                 AND winner_count IS NOT NULL AND winner_count BETWEEN 0 AND source_records)))
     )
