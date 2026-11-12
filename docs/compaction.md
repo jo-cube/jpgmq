@@ -180,3 +180,6 @@ The [implemented validity protocol](tombstone-expiration.md) distinguishes those
 
 See [measurements](../benchmarks/compaction-baseline.md) and
 [PostgreSQL statement snapshots](https://www.postgresql.org/docs/18/transaction-iso.html).
+The [storage amplification study](../benchmarks/storage-amplification.md) separates
+live keyspace, MVCC/TOAST churn and normal vacuum reuse; physical files need not
+shrink after compaction.

@@ -35,6 +35,7 @@ object AcceptanceBenchmark {
     private val directory = Path.of("build/acceptance")
 
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
+        if(args.firstOrNull()=="storage") { StorageAmplificationBenchmark.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="steady") { SustainedBenchmark.run(args.drop(1)); return@runBlocking }
         val profile = args.singleOrNull() ?: "calibrate"
         val cases = when (profile) {
@@ -379,6 +380,7 @@ object AcceptanceBenchmark {
                         text.startsWith("WITH prefix AS MATERIALIZED") -> "candidate_prepare"
                         text.startsWith("DELETE FROM jpgmq.compacted_") -> "base_delete"
                         text.startsWith("INSERT INTO jpgmq.compacted_") -> "base_insert"
+                        text.startsWith("MERGE INTO jpgmq.compacted_") -> "base_merge"
                         text.startsWith("INSERT INTO jpgmq.compaction_candidates") -> "candidate_insert"
                         text.startsWith("DELETE FROM jpgmq.compaction_candidates") -> "candidate_clear"
                         sql.contains("FROM jpgmq.compaction_state s JOIN") -> "controller_lock"

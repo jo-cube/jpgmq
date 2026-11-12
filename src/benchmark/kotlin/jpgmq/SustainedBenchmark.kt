@@ -27,7 +27,7 @@ internal object SustainedBenchmark {
     private data class Case(val name: String,val bytes: Int=256,val async: Boolean=false,
         val batch: Int=256,val poll: Int=256,val byteBudget: Long=1024*1024,val lingerMillis: Long=10,
         val coalesceMillis: Long=0,val workers: Int=2,val warmup: Int=2,val seconds: Int=8,
-        val maxRecords: Int=1200000,val maintenance: Boolean=false,val rate: Int=0,val keys: Int=1024,val budgetMiB: Int=2048)
+        val maxRecords: Int=1200000,val maintenance: Boolean=false,val rate: Int=0,val keys: Int=1024,val budgetMiB: Int=2048,val relationBudgetMiB: Int=budgetMiB,val baseDiagnostics: Boolean=false)
     private val directory=Path.of("build/sustained")
     private const val partitions=8
 
@@ -40,6 +40,9 @@ internal object SustainedBenchmark {
             listOf(Case("capacity-$rate-$seconds-k$keys",async=true,batch=1024,poll=8192,byteBudget=8L*1024*1024,
                 lingerMillis=250,warmup=15,seconds=seconds,maxRecords=rate*(seconds+15)+8192,maintenance=true,rate=rate,keys=keys,budgetMiB=4096))
         } else when(args.singleOrNull()?:"calibrate") {
+            "amplification" -> listOf(Case("amplification-default",async=true,batch=1024,poll=8192,byteBudget=8L*1024*1024,
+                lingerMillis=250,warmup=15,seconds=180,maxRecords=4000000,maintenance=true,rate=20000,keys=16384,
+                budgetMiB=4096,relationBudgetMiB=1024,baseDiagnostics=true))
             "calibrate" -> listOf(Case("cal-default",warmup=1,seconds=3,maxRecords=500000),
                 Case("cal-batched",batch=1024,poll=8192,byteBudget=8L*1024*1024,warmup=1,seconds=3,maxRecords=1000000))
             "batched" -> listOf(Case("cal-batched",batch=1024,poll=8192,byteBudget=8L*1024*1024,warmup=1,seconds=3,maxRecords=1000000))
@@ -232,13 +235,26 @@ internal object SustainedBenchmark {
                     } }.also(jobs::addAll)
                     val publisherCompletion=async { writers.awaitAll() }.also(jobs::add)
                     val samples=ArrayList<Map<String,Any?>>()
+                    val diagnostics=ArrayList<Map<String,Any?>>()
+                    var previousBaseOffsets: Map<Int,Long>?=null
+                    var previousBaseBlocks=0L
+                    var diagnosticNanos=0L
                     val monitoring=launch(Dispatchers.IO) {
                         gate.await()
                         while(!leave.get()) {
                             val positions=b.positions(pool,topic)
                             val storage=b.storage(pool)
+                            if(case.baseDiagnostics && samples.size%10==0) {
+                                val began=System.nanoTime()
+                                val snapshot=StorageAmplificationBenchmark.base(pool,topic,previousBaseBlocks,previousBaseOffsets)
+                                @Suppress("UNCHECKED_CAST")
+                                val offsets=snapshot["partition_offsets"] as Map<Int,Long>
+                                previousBaseOffsets=offsets;previousBaseBlocks=(snapshot["heap_bytes"] as Long)/8192
+                                diagnosticNanos+=System.nanoTime()-began
+                                diagnostics.add(snapshot+mapOf("seconds" to (System.nanoTime()-start)/1e9))
+                            }
                             val walBytes=b.scalar(pool,"SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'$budgetWal'::pg_lsn)::bigint").toLong()
-                            check(walBytes<case.budgetMiB.toLong()*1024*1024 && (storage["total_bytes"] as Long)<case.budgetMiB.toLong()*1024*1024) { "Write/storage budget exceeded" }
+                            check(walBytes<case.budgetMiB.toLong()*1024*1024 && (storage["total_bytes"] as Long)<case.relationBudgetMiB.toLong()*1024*1024) { "Write/storage budget exceeded" }
                             samples.add(mapOf("seconds" to (System.nanoTime()-start)/1e9,"published" to producer.committedRecords.get(),
                                 "received" to received.get(),"acknowledged" to acknowledged.get(),"progressed" to (0 until partitions).sumOf(progress::get),
                                 "positions" to positions,"backlog" to positions.sumOf { it[1]-it[2] },"active" to pool.hikariPoolMXBean.activeConnections,
@@ -274,7 +290,7 @@ internal object SustainedBenchmark {
                     val finalStorage=b.storage(pool)
                     val phaseWal=b.scalar(pool,"SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'$wal'::pg_lsn)::bigint").toLong()
                     check(!capped.get()) { "Record budget exhausted before the fixed measurement interval ended; do not report this as sustained capacity." }
-                    check(phaseWal<case.budgetMiB.toLong()*1024*1024 && (finalStorage["total_bytes"] as Long)<case.budgetMiB.toLong()*1024*1024) { "Write budget exceeded" }
+                    check(phaseWal<case.budgetMiB.toLong()*1024*1024 && (finalStorage["total_bytes"] as Long)<case.relationBudgetMiB.toLong()*1024*1024) { "Write budget exceeded" }
                     withTimeout(30000) { publisherCompletion.await()
                         while((0 until partitions).sumOf(progress::get)<offered.get())delay(10)
                     }
@@ -321,7 +337,7 @@ internal object SustainedBenchmark {
                         "peak_borrowed" to measured.peak.get(),"window_wal_bytes" to phaseWal,"start_storage" to firstStorage,"end_storage" to finalStorage,
                         "after_drain_storage" to b.storage(pool),"producer_batch_shapes" to producer.shapes.toMap(),"ack_batch_shapes" to pollShapes.toMap(),
                         "phase_producer_shapes" to phaseShapes,"phase_ack_shapes" to phasePollShapes,"phase_metrics" to phaseMetrics,
-                        "candidate_plan" to candidatePlan,"maintenance_passes" to maintainers.sumOf { it.completedTasks },"maintenance_failure" to maintainers.mapNotNull { it.lastFailure?.toString() })
+                        "base_diagnostics" to diagnostics,"base_diagnostic_seconds" to diagnosticNanos/1e9,"candidate_plan" to candidatePlan,"maintenance_passes" to maintainers.sumOf { it.completedTasks },"maintenance_failure" to maintainers.mapNotNull { it.lastFailure?.toString() })
                     Files.writeString(directory.resolve("${case.name}-timeline.json"),b.json(samples)+"\n")
                     result
                 } finally { withContext(NonCancellable) {
