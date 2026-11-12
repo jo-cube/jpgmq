@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.management.ManagementFactory
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -9,7 +8,6 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
@@ -28,11 +26,8 @@ object ReadingBenchmark {
         val seconds = args.getOrNull(0)?.toInt() ?: 2
         val trials = args.getOrNull(1)?.toInt() ?: 3
         require(seconds > 0 && trials > 0)
-        val name = "jpgmq_read_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres")
-        admin.connection.use { it.createStatement().use { sql -> sql.execute("CREATE DATABASE $name") } }
-        try {
-            val source = source(name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             source.connection.use { observer ->
                 println("JVM ${System.getProperty("java.version")}; PostgreSQL ${text(observer, "SHOW server_version")}")
@@ -66,8 +61,6 @@ object ReadingBenchmark {
                     }
                 }
             }
-        } finally {
-            admin.connection.use { it.createStatement().use { sql -> sql.execute("DROP DATABASE $name WITH (FORCE)") } }
         }
     }
 
@@ -211,15 +204,6 @@ object ReadingBenchmark {
         throw failure.cause!!
     }
 
-    private fun source(database: String): PGSimpleDataSource = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1"))
-        setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database
-        user = "postgres"
-        password = "jpgmq-test"
-        connectTimeout = 5
-        socketTimeout = 30
-    }
 
     private fun writePlan(observer: Connection, topic: Topic, directory: Path) {
         observer.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT TEXT) " + readSql(topic.id)).use { statement ->

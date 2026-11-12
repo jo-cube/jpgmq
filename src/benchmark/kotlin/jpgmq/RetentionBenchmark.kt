@@ -9,10 +9,8 @@ import java.sql.PreparedStatement
 import java.sql.Statement
 import java.time.Duration
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
-import org.postgresql.ds.PGSimpleDataSource
 
 object RetentionBenchmark {
     @JvmStatic
@@ -20,11 +18,8 @@ object RetentionBenchmark {
         val seconds = args.getOrNull(0)?.toInt() ?: 2
         val trials = args.getOrNull(1)?.toInt() ?: 3
         require(seconds > 0 && trials > 0)
-        val name = "jpgmq_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres")
-        admin.connection.use { sql(it, "CREATE DATABASE $name TEMPLATE template0") }
-        try {
-            val ds = source(name)
+        BenchmarkDatabase().use { database ->
+            val ds = database.source
             Jpgmq.initialize(ds)
             val directory = Path.of("build/benchmarks/retention")
             Files.createDirectories(directory)
@@ -140,7 +135,7 @@ object RetentionBenchmark {
                     }
                 }
             }
-        } finally { admin.connection.use { sql(it, "DROP DATABASE $name WITH (FORCE)") } }
+        }
     }
 
     private fun measured(ds: DataSource, record: (String, Long) -> Unit): DataSource = object : DataSource by ds {
@@ -174,9 +169,4 @@ object RetentionBenchmark {
     }
     private fun sql(connection: Connection, sql: String) { connection.createStatement().use { it.execute(sql) } }
     private fun query(connection: Connection, sql: String) = connection.createStatement().use { statement -> statement.executeQuery(sql).use { rows -> check(rows.next()); rows.getString(1) } }
-    private fun source(database: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1")); setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database; user = "postgres"; password = "jpgmq-test"; connectTimeout = 5; socketTimeout = 30
-        applicationName = "jpgmq-retention-benchmark"
-    }
 }

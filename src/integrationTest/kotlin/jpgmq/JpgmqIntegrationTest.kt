@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.FlywayException
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -40,12 +39,74 @@ class JpgmqIntegrationTest {
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
         ))
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
+        assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         assertEquals(listOf(database.name), database.query(
             "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'jpgmq'",
         ))
+        source.assertReleased()
+    }
+
+    @Test
+    fun `topic creation establishes final storage indexes and coordination metadata as an ordinary owner`() {
+        val source = database.dataSource()
+        Jpgmq.initialize(source)
+        assertEquals(listOf("false:false:false:false:false"), database.query("""
+            SELECT rolsuper||':'||rolcreatedb||':'||rolcreaterole||':'||rolreplication||':'||rolbypassrls
+            FROM pg_roles WHERE rolname=current_user
+        """.trimIndent()))
+        assertEquals(listOf("plpgsql"), database.query("SELECT extname FROM pg_extension ORDER BY extname"))
+        val topics = source.connection.use { connection ->
+            connection.autoCommit = false
+            listOf(false, true).map { compacted ->
+                Jpgmq.createTopic(connection, TopicConfig("topic-$compacted", 2, compacted))
+            }.also { connection.commit() }
+        }
+        assertEquals(listOf("0:0:0", "0:0:1", "0:0:0", "0:0:1"), database.query("""
+            SELECT p.next_offset||':'||f.deletion_offset||':'||p.partition_id
+            FROM jpgmq.partition_offsets p JOIN jpgmq.replay_floors f USING(topic_id,partition_id)
+            ORDER BY p.topic_id,p.partition_id
+        """.trimIndent()))
+        assertEquals(listOf("2"), database.query("SELECT count(*) FROM jpgmq.compaction_frontiers"))
+        assertEquals(listOf("idle:0"), database.query("SELECT status||':'||job_id FROM jpgmq.compaction_state"))
+        assertEquals(listOf("0:true:0", "0:true:0"), database.query("""
+            SELECT generation||':'||(owner_id IS NULL)||':'||partition_cursor FROM jpgmq.maintenance_topics ORDER BY topic_id
+        """.trimIndent()))
+        assertEquals(listOf("active:true:true", "active:true:true"), database.query("""
+            SELECT state||':'||(activated_at IS NOT NULL)||':'||(sealed_at IS NULL)
+            FROM jpgmq.storage_windows ORDER BY topic_id
+        """.trimIndent()))
+        assertEquals(listOf("true:true"), database.query("""
+            SELECT condeferrable||':'||condeferred FROM pg_constraint
+            WHERE conrelid='jpgmq.topics'::regclass AND conname='topics_active_window_fkey'
+        """.trimIndent()))
+        val compacted = topics.last()
+        assertEquals(listOf("3"), database.query("SELECT count(*) FROM pg_indexes WHERE schemaname='jpgmq' AND tablename='compacted_${compacted.id}'"))
+        assertTrue(database.query("SELECT indexdef FROM pg_indexes WHERE schemaname='jpgmq' AND indexname='compacted_${compacted.id}_tombstones'")
+            .single().contains("(partition_id, appended_at, record_offset) WHERE (value IS NULL)"))
+        assertEquals(listOf("0"), database.query("""
+            SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='jpgmq' AND pg_get_userbyid(c.relowner)<>current_user
+        """.trimIndent()))
+        // Bootstrap validity must be finite and belong only to unfinished partitions.
+        source.connection.use { connection ->
+            connection.autoCommit = false
+            ConsumerGroups.create(connection, compacted, GroupConfig("constraints"))
+            connection.commit()
+        }
+        database.execute("UPDATE jpgmq.group_assignments SET next_offset=0,bootstrap_target=0")
+        assertEquals("23514", assertThrows(SQLException::class.java) {
+            database.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until='infinity'")
+        }.sqlState)
+        database.execute("UPDATE jpgmq.group_assignments SET bootstrap_complete=true")
+        assertEquals("23514", assertThrows(SQLException::class.java) {
+            database.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until=clock_timestamp()")
+        }.sqlState)
+        topics.forEach { topic ->
+            assertEquals(0L, Publisher(source, topic).publish(PublishRecord(byteArrayOf(1), byteArrayOf(2), partition = 0)).offset)
+            PartitionReader(source, topic).use { assertEquals(0L, it.read(0, 0).records.single().offset) }
+        }
         source.assertReleased()
     }
 
@@ -69,7 +130,7 @@ class JpgmqIntegrationTest {
     @RepeatedTest(3)
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
+        assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
         val history = history()
@@ -102,7 +163,7 @@ class JpgmqIntegrationTest {
                 }
             }
         }
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
+        assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }
@@ -115,43 +176,9 @@ class JpgmqIntegrationTest {
             "SELECT has_database_privilege(current_user, current_database(), 'CREATE')::text",
         ))
         Jpgmq.initialize(database.dataSource())
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
+        assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
-    }
-
-    @Test
-    fun `upgrading an initialized V1 database preserves its history`() {
-        Flyway.configure().dataSource(database.dataSource()).defaultSchema("jpgmq").schemas("jpgmq")
-            .locations("classpath:jpgmq/db/migration").target("1").load().migrate()
-        val before = history().filter { it.contains("V1__initialize_schema.sql") }
-        assertEquals(1, before.size)
-
-        Jpgmq.initialize(database.dataSource())
-
-        assertEquals(before, history().filter { it.contains("V1__initialize_schema.sql") })
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
-            "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
-        ))
-    }
-
-    @Test
-    fun `V3 provisions storage for an existing V2 topic without resetting offsets`() {
-        val source = database.dataSource()
-        Flyway.configure().dataSource(source).defaultSchema("jpgmq").schemas("jpgmq")
-            .locations("classpath:jpgmq/db/migration").target("2").load().migrate()
-        val topic = source.connection.use { connection ->
-            connection.autoCommit = false
-            Jpgmq.createTopic(connection, TopicConfig("legacy", 2, compacted = true)).also {
-                Jpgmq.reserveOffsets(connection, mapOf(TopicPartition(it.id, 0) to 2))
-                connection.commit()
-            }
-        }
-        val oldHistory = history()
-        Jpgmq.initialize(source)
-        assertEquals(oldHistory, history().take(oldHistory.size))
-        assertEquals(2L, Publisher(source, topic).publish(PublishRecord(null, byteArrayOf(), partition = 0)).offset)
-        assertEquals(listOf("2"), database.query("SELECT record_offset FROM jpgmq.topic_${topic.id}"))
     }
 
     @Test
@@ -200,14 +227,14 @@ class JpgmqIntegrationTest {
     fun `a failed SQL migration rolls back and can be retried`() {
         database.executeAsAdmin(
             """
-            CREATE FUNCTION public.reject_comment() RETURNS event_trigger
+            CREATE FUNCTION public.reject_schema() RETURNS event_trigger
             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test migration failure'; END $$
             """.trimIndent(),
         )
         database.executeAsAdmin(
             """
-            CREATE EVENT TRIGGER reject_comment ON ddl_command_end
-            WHEN TAG IN ('COMMENT') EXECUTE FUNCTION public.reject_comment()
+            CREATE EVENT TRIGGER reject_schema ON ddl_command_end
+            WHEN TAG IN ('CREATE TRIGGER') EXECUTE FUNCTION public.reject_schema()
             """.trimIndent(),
         )
         val source = database.dataSource()
@@ -217,6 +244,9 @@ class JpgmqIntegrationTest {
         assertEquals(listOf("0"), database.query(
             "SELECT count(*) FROM jpgmq.flyway_schema_history WHERE version = '1'",
         ))
+        assertEquals(listOf("flyway_schema_history"), database.query(
+            "SELECT tablename FROM pg_tables WHERE schemaname='jpgmq' ORDER BY tablename",
+        ))
         assertEquals(listOf("0"), database.query(
             """
             SELECT count(*) FROM pg_namespace
@@ -225,10 +255,10 @@ class JpgmqIntegrationTest {
         ))
         source.assertReleased()
 
-        database.executeAsAdmin("DROP EVENT TRIGGER reject_comment")
-        database.executeAsAdmin("DROP FUNCTION public.reject_comment()")
+        database.executeAsAdmin("DROP EVENT TRIGGER reject_schema")
+        database.executeAsAdmin("DROP FUNCTION public.reject_schema()")
         Jpgmq.initialize(source)
-        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"), database.query(
+        assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
     }

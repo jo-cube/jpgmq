@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -614,24 +613,6 @@ class ConsumerGroupsIntegrationTest {
         Files.createDirectories(Path.of("build/coordination"))
         Files.writeString(Path.of("build/coordination/costs.txt"), report)
         assertEquals(10_000, transaction { ConsumerGroups.assignments(it, large) }.size)
-    }
-
-    @Test
-    fun `V4 upgrade preserves published records and topic counters`() {
-        TestDatabase().use { legacy ->
-            val ds = legacy.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("3").load().migrate()
-            val oldTopic = ds.connection.use { connection ->
-                connection.autoCommit = false
-                Jpgmq.createTopic(connection, TopicConfig("old", 1)).also { connection.commit() }
-            }
-            Publisher(ds, oldTopic).publish(PublishRecord(byteArrayOf(1), partition = 0))
-            Jpgmq.initialize(ds)
-            PartitionReader(ds, oldTopic).use { assertEquals(0L, it.read(0, 0).records.single().offset) }
-            assertEquals(1L, Publisher(ds, oldTopic).publish(PublishRecord(null, partition = 0)).offset)
-            assertEquals(listOf("0"), legacy.query("SELECT count(*) FROM jpgmq.consumer_groups"))
-        }
     }
 
     private fun newGroup(name: String, partitions: Int): ConsumerGroup = transaction { connection ->

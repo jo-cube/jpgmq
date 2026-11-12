@@ -44,8 +44,9 @@ by keyspace size. There is no whole-base copy.
 WAL is cluster insert-LSN movement across **all** compaction phases, including
 candidate/state writes, checkpoints/FPI/background activity; source appends are
 excluded. Heap+index+TOAST sizes are `pg_total_relation_size`; TOAST is also reported
-separately (do not add it again). Statistics are flushed/reset around measured base
-changes, before diagnostic plan queries. Dead tuples are estimates; enabled
+separately (do not add it again). The recorded run flushed/reset statistics around measured base changes, before
+diagnostic plan queries. The current ordinary-role harness instead takes counter
+deltas, avoiding privileged statistics reset; dead tuples remain an absolute estimate. Dead tuples are estimates; enabled
 background vacuum and cache/host activity can affect results. No claim of steady-state
 bloat, exact per-record WAL, worst-case latency, or production capacity is made.
 
@@ -123,6 +124,5 @@ catalog scaling test, or physical-space reclamation benchmark was performed.
 
 Raw [costs](compaction-costs.csv), [reads](compaction-reads.csv),
 [interference](compaction-interference.csv), and [plans](compaction-plans.txt).
-Outputs regenerate under `build/benchmarks/compaction/`. Earlier publishing, reading,
-rotation, retention, and design-experiment baselines are unchanged and directly
-comparing different corpus/protocol versions would be misleading.
+Outputs regenerate under `build/benchmarks/compaction/`. Results are dated observations; directly comparing different corpus/protocol
+versions would be misleading.

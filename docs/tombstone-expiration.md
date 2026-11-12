@@ -40,8 +40,8 @@ can have original offsets far below H.
 5. Publish the maximum removed offset + 1 monotonically into H; commit removal and H
    together. F, D, producer heads, group progress, and historical raw rows are unchanged.
 
-V11 adds a partial base index `(partition_id,appended_at,record_offset) WHERE value IS NULL`
-for existing and future compacted topics. Selection bounds scanning as well as deletions;
+Each compacted base has a partial index `(partition_id,appended_at,record_offset) WHERE value IS NULL`
+created with the topic. Selection bounds scanning as well as deletions;
 no payload copying or unrelated-key rewriting occurs. A large key/header or lock wait
 can still make a bounded operation expensive. Metadata locks and compaction publication
 serialize per topic; publishers do not take these locks. Unrelated topics are independent.
@@ -92,20 +92,10 @@ permits continuation, deliberately skipping history; it does not repair external
 Neither completed bootstrap metadata nor a valid cursor proves an application's local
 state exists. No exactly-once or external-side-effect guarantee is added.
 
-Enable expiration only after upgrading all consumer/maintenance processes to this
-protocol. Older readers/committers do not validate H; mixed-version expiration is
-unsafe. V11 builds each partial index once over its existing base at migration time;
-allow for ordinary index-build locks and work on large deployments.
-Each build reads the populated base once and creates entries only for tombstones;
-it does not rewrite live tuples. Ordinary CREATE INDEX takes SHARE on the base,
-blocking base writers but permitting direct base SELECTs. V11's earlier metadata
-ALTERs retain ACCESS EXCLUSIVE locks until **all** base indexes finish, so library
-polling/commits and maintenance can wait across topics throughout migration. Existing
-topic append publishing uses different tables; topic creation may also wait. Treat
-this as a coordinated startup upgrade, with runtime consumers/maintenance stopped.
-Failure rolls back the new columns, function replacement, earlier indexes, and V11
-history together; fix the cause and rerun initialization, without repair or partial-index
-cleanup. Larger retained bases increase startup scan time and index/WAL space needs.
+Run consumer and maintenance processes at the same library version. Mixed-version
+access is unsupported: a reader that does not validate H cannot safely continue
+after deletion history expires. Initial schema creation and per-topic base/index
+creation are transactional; no populated-base upgrade scan is required.
 
 The tests use ordinary schema-owner privileges, no extensions or privileged monitoring.
 See the [small disk-backed diagnostic](../benchmarks/tombstone-expiration.md).

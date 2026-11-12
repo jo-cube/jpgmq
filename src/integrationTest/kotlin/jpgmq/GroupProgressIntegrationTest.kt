@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -544,7 +543,7 @@ class GroupProgressIntegrationTest {
         assertEquals(0L, init().getValue(0))
         assertEquals(1, commit(mapOf(0 to 2L)))
         PartitionReader(source, topic).use { assertEquals(4L, it.read(0, positions().getValue(0)).records.single().offset) }
-        // Sparse legacy history fixture at the last allocatable offset; counters still match the end.
+        // Sparse history fixture at the last allocatable offset; counters still match the end.
         database.execute("""
             INSERT INTO jpgmq.topic_${topic.id}(window_id,partition_id,record_offset) VALUES (0,1,${Long.MAX_VALUE - 1});
             UPDATE jpgmq.partition_offsets SET next_offset=${Long.MAX_VALUE} WHERE topic_id=${topic.id} AND partition_id=1
@@ -605,37 +604,6 @@ class GroupProgressIntegrationTest {
                 assertEquals(mapOf(0 to 0L, 1 to 0L, 2 to 0L), workers.submit<Map<Int, Long>> { init() }.get(5, TimeUnit.SECONDS))
             }
             connection.rollback()
-        }
-    }
-
-    @Test
-    fun `V5 upgrade leaves existing group partitions uninitialized and retains ownership and records`() {
-        TestDatabase().use { legacy ->
-            val ds = legacy.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("4").load().migrate()
-            lateinit var oldTopic: Topic
-            lateinit var oldGroup: ConsumerGroup
-            lateinit var oldMember: GroupMember
-            lateinit var oldTokens: Map<Int, Long>
-            ds.connection.use { connection ->
-                connection.autoCommit = false
-                oldTopic = Jpgmq.createTopic(connection, TopicConfig("old-progress", 2))
-                oldGroup = ConsumerGroups.create(connection, oldTopic, GroupConfig("old-progress"))
-                oldMember = ConsumerGroups.join(connection, oldGroup)
-                oldTokens = ConsumerGroups.assignments(connection, oldGroup).associate { it.partition to it.generation }
-                connection.commit()
-            }
-            Publisher(ds, oldTopic).publish(PublishRecord(byteArrayOf(1), partition = 0))
-            Jpgmq.initialize(ds)
-            ds.connection.use { connection ->
-                connection.autoCommit = false
-                assertTrue(GroupProgress.read(connection, oldGroup, setOf(0, 1)).isEmpty())
-                assertEquals(oldTokens, ConsumerGroups.assignments(connection, oldGroup).associate { it.partition to it.generation })
-                assertEquals(mapOf(0 to 1L, 1 to 0L), GroupProgress.initialize(connection, oldMember, oldTokens))
-                connection.commit()
-            }
-            PartitionReader(ds, oldTopic).use { assertEquals(0L, it.read(0, 0).records.single().offset) }
         }
     }
 

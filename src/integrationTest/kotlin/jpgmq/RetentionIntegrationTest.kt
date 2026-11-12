@@ -9,7 +9,6 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -519,30 +518,6 @@ class RetentionIntegrationTest {
         assertEquals("23514", assertThrows(SQLException::class.java) { database.execute("UPDATE jpgmq.replay_floors SET next_offset=-1 WHERE topic_id=${topic.id}") }.sqlState)
         assertEquals("23503", assertThrows(SQLException::class.java) { database.execute("INSERT INTO jpgmq.replay_floors VALUES (${topic.id},99,0)") }.sqlState)
         source.assertReleased()
-    }
-
-    @Test
-    fun `V6 upgrade adds zero floors without changing stored progress records or window boundaries`() {
-        TestDatabase().use { old ->
-            val ds = old.dataSource()
-            Flyway.configure().dataSource(ds).schemas("jpgmq").defaultSchema("jpgmq").locations("classpath:jpgmq/db/migration").target("6").load().migrate()
-            val t = transaction(ds) { Jpgmq.createTopic(it, TopicConfig("upgraded", 2, retention = Duration.ofHours(1))) }
-            Publisher(ds, t).publish(List(3) { PublishRecord(byteArrayOf(1), partition = 0) })
-            transaction(ds) { StorageWindows.provision(it, t, 1) }
-            transaction(ds) { StorageWindows.activate(it, t, 1) }
-            val legacy = transaction(ds) { connection ->
-                ConsumerGroups.create(connection, t, GroupConfig("legacy", InitialOffset.EARLIEST)).also { group ->
-                    sql(connection, "UPDATE jpgmq.group_assignments SET next_offset=1 WHERE group_id=${group.id} AND partition_id=0")
-                }
-            }
-            old.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '2 hours' WHERE state='sealed'")
-            Jpgmq.initialize(ds)
-            assertEquals(listOf("0", "0"), old.query("SELECT next_offset FROM jpgmq.replay_floors ORDER BY partition_id"))
-            assertEquals(listOf("3"), old.query("SELECT count(*) FROM jpgmq.topic_${t.id}"))
-            assertTrue(Retention.reclaim(ds, t))
-            assertEquals(listOf("3", "0"), old.query("SELECT next_offset FROM jpgmq.replay_floors ORDER BY partition_id"))
-            assertEquals(listOf("1"), old.query("SELECT next_offset FROM jpgmq.group_assignments WHERE group_id=${legacy.id} AND partition_id=0"))
-        }
     }
 
     @ParameterizedTest

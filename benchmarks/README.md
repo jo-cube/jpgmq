@@ -1,4 +1,26 @@
-# PostgreSQL publishing baseline
+# PostgreSQL measurements
+
+These are dated, reproducible workload observations, not API contracts or sustained
+capacity guarantees. Run only the harness relevant to a changed path. All harnesses
+now share one disposable database fixture: administrators create/drop databases and
+roles; measured library work uses an ordinary schema owner. Previously recorded
+numbers are preserved and are not relabeled as new measurements.
+
+| Command / test | Focus | Report |
+| --- | --- | --- |
+| `publishBenchmark` / `readBenchmark` | Batch publishing / sequential scans | Below |
+| `asyncPublishBenchmark` | Sync/async occupancy, bounded connections | [Async](async-publishing.md) |
+| `windowBenchmark` | Provision/activation and multi-window writes | [Windows](window-baseline.md) |
+| `retentionBenchmark` | Floor validation and detach/drop | [Retention](retention-baseline.md) |
+| `compactionBenchmark` | Incremental apply, TOAST/WAL and replay | [Compaction](compaction-baseline.md) |
+| `compactedReclamationBenchmark` | Physical space removal | [Reclamation](compacted-reclamation-baseline.md) |
+| `telemetryBenchmark` | Disabled/recording API overhead | [Telemetry](telemetry.md) |
+| `MixedWorkloadIntegrationTest` / `scripts/validate-agent.py` | Interaction faults and real agent | [Resilience](resilience.md) |
+| `ConsumerGroupsIntegrationTest` | Assignment query/lock costs | [Coordination](coordination-baseline.md) |
+| `MaintenanceIntegrationTest` | Idle and active maintenance costs | [Maintenance](maintenance.md) |
+| `TombstoneExpirationIntegrationTest` | Bounded expiration/index/WAL | [Tombstones](tombstone-expiration.md) |
+
+## Publishing
 
 Run with JDK 25 and Docker Compose, from the repository root. The reserved test
 project must not be in use by another run.
@@ -174,8 +196,7 @@ introduced. The original publishing baseline is unchanged and was not rerun.
 `./gradlew compactionBenchmark --args='10000 3' --warning-mode fail` uses the same
 disk-backed Compose setup. It measures complete bounded preparation/publication,
 TOAST/base/WAL growth, ordered replay, and simultaneous newer-window appends.
-See [methodology and results](compaction-baseline.md); raw design-experiment and
-previous production baselines remain separate and unchanged.
+See [methodology and results](compaction-baseline.md).
 
 ## Compacted-window reclamation
 

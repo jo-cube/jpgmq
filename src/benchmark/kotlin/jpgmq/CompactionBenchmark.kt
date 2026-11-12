@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
@@ -10,7 +9,6 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.time.Duration
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -24,13 +22,10 @@ object CompactionBenchmark {
         val keys = args.getOrNull(0)?.toInt() ?: 10000
         val trials = args.getOrNull(1)?.toInt() ?: 3
         require(keys >= 10000 && keys % 4 == 0 && trials > 0)
-        val name = "jpgmq_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres")
-        admin.connection.use { sql(it,"CREATE DATABASE $name TEMPLATE template0") }
         val directory = Path.of("build/benchmarks/compaction")
         Files.createDirectories(directory)
-        try {
-            val ds = source(name)
+        BenchmarkDatabase().use { database ->
+            val ds = database.source
             Jpgmq.initialize(ds)
             ds.connection.use { management -> ds.connection.use { physical ->
                 val statements = AtomicInteger()
@@ -72,7 +67,9 @@ object CompactionBenchmark {
                                 sql(management,"ANALYZE jpgmq.compacted_${topic.id};ANALYZE jpgmq.topic_${topic.id};ANALYZE jpgmq.compaction_candidates")
                                 val beforeSize = query(management,"SELECT pg_total_relation_size('jpgmq.compacted_${topic.id}')")
                                 sql(physical,"SELECT pg_stat_force_next_flush()")
-                                sql(management,"SELECT pg_stat_reset_single_table_counters('jpgmq.compacted_${topic.id}'::regclass)")
+                                sql(management,"SELECT pg_stat_clear_snapshot()")
+                                val statsSql = "SELECT n_tup_ins||','||n_tup_upd||','||n_tup_hot_upd||','||n_tup_del||','||n_dead_tup FROM pg_stat_user_tables WHERE relid='jpgmq.compacted_${topic.id}'::regclass"
+                                val beforeStats = query(management,statsSql).split(',').map(String::toLong)
                                 val walBefore = query(management,"SELECT pg_current_wal_insert_lsn()::text")
                                 statements.set(0)
                                 var preparation = 0L
@@ -102,7 +99,8 @@ object CompactionBenchmark {
                                 sql(management,"SELECT pg_stat_clear_snapshot()")
                                 val size = query(management,"SELECT pg_total_relation_size('jpgmq.compacted_${topic.id}')")
                                 val toast = query(management,"SELECT pg_total_relation_size(reltoastrelid) FROM pg_class WHERE oid='jpgmq.compacted_${topic.id}'::regclass")
-                                val stats = query(management,"SELECT n_tup_ins||','||n_tup_upd||','||n_tup_hot_upd||','||n_tup_del||','||n_dead_tup FROM pg_stat_user_tables WHERE relid='jpgmq.compacted_${topic.id}'::regclass")
+                                val afterStats = query(management,statsSql).split(',').map(String::toLong)
+                                val stats = (afterStats.take(4).mapIndexed { i, count -> count-beforeStats[i] } + afterStats.last()).joinToString(",")
                                 val row = "$keys,$oldBytes,$newBytes,$changes,$trial,$jobs,$records,$changed,${ms(preparation)},${ms(application)},${ms(elapsed)},$queryCount,$wal,$beforeSize,$size,$toast,$stats"
                                 costs.appendLine(row);costs.flush();println("compact,$row")
                                 sql(management,"ANALYZE jpgmq.compacted_${topic.id}")
@@ -194,7 +192,7 @@ object CompactionBenchmark {
                 }
                 Files.writeString(directory.resolve("plans.txt"),plans.toString())
             } }
-        } finally { admin.connection.use { sql(it,"DROP DATABASE $name WITH (FORCE)") } }
+        }
     }
 
     private fun record(key: Int,value: ByteArray?) = PublishRecord(value,ByteBuffer.allocate(8).putLong(key.toLong()).array(),partition=key%4)
@@ -224,10 +222,6 @@ object CompactionBenchmark {
                 try { method.invoke(physical,*(args?:emptyArray())) } catch(error: InvocationTargetException) { throw error.targetException }
             }
         } as Connection
-    }
-    private fun source(database: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1"));setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt()?:55432))
-        databaseName=database;user="postgres";password="jpgmq-test";connectTimeout=5;socketTimeout=30
     }
     private fun sql(connection: Connection,sql: String) { connection.createStatement().use { it.execute(sql) } }
     private fun query(connection: Connection,sql: String): String = connection.createStatement().use { it.executeQuery(sql).use { rows -> check(rows.next());rows.getString(1) } }

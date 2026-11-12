@@ -8,23 +8,14 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
-import org.postgresql.ds.PGSimpleDataSource
 import java.time.Duration
-import java.util.UUID
 
 // A separate JVM with only main runtime dependencies; the agent owns the SDK/exporters.
 object AgentValidation {
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
         val enabled = args.single() != "disabled"
-        val name = "jpgmq_agent_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres", "postgres")
-        admin.connection.use { it.createStatement().use { statement ->
-            statement.execute("CREATE ROLE $name LOGIN PASSWORD 'jpgmq-test'")
-            try { statement.execute("CREATE DATABASE $name OWNER $name TEMPLATE template0") }
-            catch (error: Throwable) { statement.execute("DROP ROLE $name"); throw error }
-        } }
-        try {
-            val source = source(name, name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             val topic = source.connection.use { connection ->
                 connection.autoCommit = false
@@ -66,14 +57,6 @@ object AgentValidation {
             processing.end(); origins.forEach { it.end() }
             val contextJson = captured.joinToString(",") { it?.let { context -> "\"$context\"" } ?: "null" }
             println("AGENT_RESULT {\"mode\":\"${args.single()}\",\"contexts\":[$contextJson],\"processing\":\"${processing.spanContext.spanId}\"}")
-        } finally {
-            admin.connection.use { it.createStatement().use { statement ->
-                try { statement.execute("DROP DATABASE $name WITH (FORCE)") } finally { statement.execute("DROP ROLE $name") }
-            } }
         }
-    }
-    private fun source(database: String, userName: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1")); setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database; user = userName; password = "jpgmq-test"; connectTimeout = 5; socketTimeout = 15
     }
 }

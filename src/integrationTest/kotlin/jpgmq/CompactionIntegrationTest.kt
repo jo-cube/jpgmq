@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -132,7 +131,7 @@ class CompactionIntegrationTest {
         seal(1)
         assertNull(Compaction.compact(source, topic))
         publish(0, "a", "A"); publish(0, "a", "new"); publish(0, "b", "B"); publish(0, "b", null)
-        // A legacy committed gap is legal input; no record is fabricated to fill it.
+        // A sparse offset fixture is legal input; no record is fabricated to fill its gap.
         database.execute("UPDATE jpgmq.partition_offsets SET next_offset=9223372036854775807 WHERE topic_id=${topic.id} AND partition_id=0")
         seal(2); drain()
         assertEquals(listOf(1L, 3L), offsets(0))
@@ -398,25 +397,6 @@ class CompactionIntegrationTest {
                 assertEquals(setOf(0 to 1L,1 to 0L),(replay.records+other.records).map { it.partition to it.offset }.toSet())
                 a.commit(replay); b.commit(other)
             }
-        }
-    }
-
-    @Test
-    fun `V8 upgrades existing compacted topics without resetting offsets or history`() {
-        TestDatabase().use { legacy ->
-            val ds = legacy.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("7").load().migrate()
-            val existing = transaction(ds) { Jpgmq.createTopic(it, TopicConfig("existing", 1, true, Duration.ofHours(1))) }
-            Publisher(ds, existing).publish(PublishRecord(byteArrayOf(1), byteArrayOf(2)))
-            Jpgmq.initialize(ds)
-            assertEquals(listOf("0"), legacy.query("SELECT next_offset FROM jpgmq.compaction_frontiers"))
-            assertEquals(1L, Publisher(ds, existing).publish(PublishRecord(null, byteArrayOf(2))).offset)
-            transaction(ds) { StorageWindows.provision(it, existing, 1) }
-            transaction(ds) { StorageWindows.activate(it, existing, 1) }
-            legacy.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '2 hours' WHERE state='sealed'")
-            Compaction.compact(ds, existing)
-            PartitionReader(ds, existing).use { reader -> assertNull(reader.read(0,0).records.single().value) }
         }
     }
 

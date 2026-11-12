@@ -65,10 +65,10 @@ Waiting for ordinary empty polls can instead chase an indefinitely growing end.
 An existing valid materialization can continue through this movement; a finite
 bootstrap-completion claim needs a stronger contract.
 
-V9 adds `bootstrap_target` and `bootstrap_complete` on existing assignment/progress
-rows; V10 adds nullable `bootstrap_valid_until` and indexes protected unfinished
-targets. Existing V9 unfinished prefixes receive one hour at upgrade without changing
-their progress. An unfinished protected B **caps compaction of that partition at B**,
+Assignment rows persist `bootstrap_target`, `bootstrap_complete`,
+`bootstrap_valid_until`, and the captured deletion-history boundary. The partial
+bootstrap index contains protected unfinished targets. Such a target B **caps
+compaction of that partition at B**,
 taking the minimum across protected groups. Compaction can still fold/reclaim covered prefixes and work on
 other partitions/topics. Publishers never consult the cap and continue allocating
 and inserting normally. No base copies, per-key bootstrap tables, MVCC generations,
@@ -192,7 +192,7 @@ recovery decision; no automatic retry or assumption about external state is made
 Renewal errors fail the consumer, even if the extension may have committed. A fresh
 explicit resume remains possible only if the required state exists and validity remains.
 
-V11 captures the distinct deletion-history boundary H on each unfinished bootstrap.
+Initiation captures the distinct deletion-history boundary H on each unfinished bootstrap.
 A fresh empty-state rebuild may read below H with that qualification; valid unfinished
 protection defers tombstone expiration for the partition. Completion clears qualification
 atomically with C=B>=H. Physical replay floors on compacted topics remain zero, even
@@ -210,28 +210,14 @@ with database CREATE revoked after precreating its owned schema. Only built-in p
 is installed. Administrative fixture database/role creation and fault injection are
 not runtime requirements.
 
-The focused two-partition diagnostic (PostgreSQL 18.6 Alpine 3.24, JDK 25.0.4,
-Compose tmpfs) uses one connection at a time and retains **zero**
-between foreground calls. Heartbeats were not due during this short measurement;
-normal concurrent membership maintenance can still require a second connection.
-Explicit SQL-statement counts are recorded in the diagnostic below. Driver/transaction-control
-messages are additional. Inspection adds its SELECT plus the existing transaction setup;
-there is no per-record ownership query. Pending bootstrap polls acquire assignment rows
-and validate validity once per transaction; initialization already locks those rows.
-Pending bootstrap commits validate lifetime before checking deletion-history validity;
-this adds one statement to the earlier diagnostic's commit counts. Ordinary continuation
-polls and commits gain no round trips. Explicit renewal uses a short transaction; it is
-not part of automatic membership maintenance. No producer SQL changed. Compaction adds
-one bounded invalidation statement per claim plus the indexed minimum-target lookup.
-
-Among 1,000 ordinary groups plus one bootstrap, the cap query used an index-only scan
-of `group_assignments_bootstrap`; a recorded warm diagnostic was about 0.05 ms.
-[Raw plan](../benchmarks/bootstrap-cap-plan.txt) and
-[statement/connection counts](../benchmarks/bootstrap-overhead.txt) are diagnostics,
-not throughput/capacity estimates. Bootstrap target/completion add two columns per assignment and index
-entries only for protected unfinished partitions; no retained-keyspace copy occurs.
-Validity adds one nullable timestamp per assignment. Retained-log growth within the
-validity interval is workload-dependent; expiration bounds protection lifetime, not bytes.
+Pending bootstrap polls and commits validate validity once per short transaction;
+ordinary continuation gains no bootstrap-specific queries. Renewal is explicit,
+not part of membership heartbeats. Compaction adds bounded invalidation and an
+indexed minimum-target lookup. Protection stores assignment metadata rather than
+copying the retained keyspace. Validity bounds protection lifetime, not retained bytes.
+See [bootstrap query/connection diagnostics](../benchmarks/bootstrap-overhead.txt)
+and the [cap query plan](../benchmarks/bootstrap-cap-plan.txt); they are dated
+observations rather than throughput or current query-count guarantees.
 
 The locking/time protocol follows PostgreSQL 18's
 [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),

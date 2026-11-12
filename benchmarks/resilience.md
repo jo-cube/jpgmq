@@ -131,4 +131,5 @@ sampled/unsampled/disabled checks passed separately. These checks do not quantif
 real collector/exporter costs, exhaustively validate other agent versions, or replace
 a longer, application-pool-backed soak with normal vacuum/checkpoint behavior.
 
-See the [concrete pre-release cleanup assessment](../docs/prerelease-cleanup.md).
+Longer operational validation is still needed for sustained vacuum behavior,
+connection-pool sizing, and safe maintenance-metadata pruning.

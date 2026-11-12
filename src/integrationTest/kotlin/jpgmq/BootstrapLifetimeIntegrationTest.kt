@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -386,30 +385,6 @@ class BootstrapLifetimeIntegrationTest {
         }
         consumer.commit(consumer.poll(wait = Duration.ZERO))
         drain()
-    }
-
-    @Test
-    fun `V10 grants protected V9 prefixes a bounded lifetime without changing their state`() {
-        TestDatabase().use { old ->
-            val ds = old.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("9").load().migrate()
-            val t = transaction(ds) { Jpgmq.createTopic(it, TopicConfig("legacy", 3, true)) }
-            transaction(ds) { ConsumerGroups.create(it, t, GroupConfig("legacy")) }
-            old.execute("""
-                UPDATE jpgmq.group_assignments SET next_offset=0,bootstrap_target=0,bootstrap_complete=(partition_id=1)
-                WHERE partition_id IN (0,1)
-            """.trimIndent())
-            Jpgmq.initialize(ds)
-            assertEquals(listOf("0:false:false:true", "1:false:true:false", "2:true:false:false"), old.query("""
-                SELECT partition_id||':'||(bootstrap_target IS NULL)||':'||bootstrap_complete||':'||
-                    coalesce(bootstrap_valid_until BETWEEN clock_timestamp()+interval '59 minutes' AND clock_timestamp()+interval '61 minutes',false)
-                FROM jpgmq.group_assignments ORDER BY partition_id
-            """.trimIndent()))
-            assertEquals(listOf("0", "0"), old.query("SELECT next_offset::text FROM jpgmq.group_assignments WHERE partition_id<2 ORDER BY partition_id"))
-            assertThrows(SQLException::class.java) { old.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until='infinity' WHERE partition_id=0") }
-            assertThrows(SQLException::class.java) { old.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until=clock_timestamp() WHERE partition_id=1") }
-        }
     }
 
     private fun protectedBase(): Consumer {

@@ -1,13 +1,11 @@
 package jpgmq
 
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 
@@ -18,11 +16,8 @@ object StorageWindowBenchmark {
         val trials = args.getOrNull(1)?.toInt() ?: 3
         val rotations = args.getOrNull(2)?.toInt() ?: 8
         require(seconds > 0 && trials > 0 && rotations in 1..100)
-        val name = "jpgmq_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres")
-        admin.connection.use { execute(it, "CREATE DATABASE $name TEMPLATE template0") }
-        try {
-            val source = source(name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             val directory = Path.of("build/benchmarks/windows")
             Files.createDirectories(directory)
@@ -85,8 +80,6 @@ object StorageWindowBenchmark {
                     }
                 }
             }
-        } finally {
-            admin.connection.use { execute(it, "DROP DATABASE $name WITH (FORCE)") }
         }
     }
 
@@ -107,15 +100,6 @@ object StorageWindowBenchmark {
         } as Connection
     }
 
-    private fun source(database: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1"))
-        setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database
-        user = "postgres"
-        password = "jpgmq-test"
-        connectTimeout = 5
-        socketTimeout = 30
-    }
 
     private fun execute(connection: Connection, sql: String) { connection.createStatement().use { it.execute(sql) } }
     private fun query(connection: Connection, sql: String): String = connection.createStatement().use { statement ->

@@ -434,24 +434,6 @@ class MaintenanceIntegrationTest {
         } finally { raw.close() }
     }
 
-    @Test fun `V12 backfills existing topics and registers new topics without changing storage`() {
-        TestDatabase().use { old ->
-            val ds=old.dataSource()
-            org.flywaydb.core.Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("11").load().migrate()
-            ds.connection.use { connection ->
-                connection.autoCommit=false
-                val topic=Jpgmq.createTopic(connection,TopicConfig("legacy",1)); connection.commit()
-                Publisher(ds,topic).publish(PublishRecord(byteArrayOf(1)))
-            }
-            Jpgmq.initialize(ds)
-            assertEquals(listOf("0:true:0"),old.query("SELECT generation||':'||(owner_id IS NULL)||':'||partition_cursor FROM jpgmq.maintenance_topics"))
-            assertEquals(listOf("1"),old.query("SELECT next_offset FROM jpgmq.partition_offsets"))
-            ds.connection.use { connection -> connection.autoCommit=false; Jpgmq.createTopic(connection,TopicConfig("new",1)); connection.commit() }
-            assertEquals(listOf("2"),old.query("SELECT count(*) FROM jpgmq.maintenance_topics"))
-        }
-    }
-
     private fun topic(name: String, compacted: Boolean=false, retention: Duration=Duration.ofDays(1)) = transaction { Jpgmq.createTopic(it,TopicConfig(name,1,compacted,retention)) }
     private fun publish(topic: Topic,key: String="key",value: String?="value") = Publisher(source,topic).publish(PublishRecord(value?.toByteArray(),key.toByteArray()))
     private fun oldActive(topic: Topic) = database.execute("UPDATE jpgmq.storage_windows SET activated_at=clock_timestamp()-interval '2 hours' WHERE topic_id=${topic.id} AND state='active'")

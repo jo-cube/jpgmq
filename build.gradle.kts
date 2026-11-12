@@ -91,33 +91,6 @@ kotlin.target.compilations.named("benchmark") {
     associateWith(kotlin.target.compilations.getByName("main"))
 }
 
-tasks.register<JavaExec>("publishBenchmark") {
-    group = "verification"
-    description = "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.PublishingBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("asyncPublishBenchmark") {
-    group = "verification"
-    description = "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.AsyncPublishingBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("telemetryBenchmark") {
-    group = "verification"
-    description = "Measures bounded PostgreSQL telemetry overhead without external exporters."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.TelemetryBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
 tasks.register<JavaExec>("agentValidation") {
     group = "verification"
     description = "Runs an isolated PostgreSQL application with a real OpenTelemetry agent."
@@ -142,47 +115,22 @@ tasks.register<JavaExec>("agentValidation") {
     systemProperty("otel.instrumentation.runtime-telemetry.enabled", "false")
 }
 
-tasks.register<JavaExec>("readBenchmark") {
-    group = "verification"
-    description = "Runs the PostgreSQL-backed sequential reading baseline (seconds/trial, trials)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.ReadingBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("windowBenchmark") {
-    group = "verification"
-    description = "Measures PostgreSQL window provisioning/activation and publishing before/after rotation (seconds, trials, rotations)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.StorageWindowBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("retentionBenchmark") {
-    group = "verification"
-    description = "Measures replay validation, floor publication, detach/drop, and retained-window I/O (seconds, trials)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.RetentionBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("compactionBenchmark") {
-    group = "verification"
-    description = "Measures bounded compaction, ordered replay, and concurrent appends (base keys, trials)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.CompactionBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
-}
-
-tasks.register<JavaExec>("compactedReclamationBenchmark") {
-    group = "verification"
-    description = "Measures compacted-window storage reclamation, replay, and publishing during detach (seconds, trials)."
-    classpath = benchmark.runtimeClasspath
-    mainClass = "jpgmq.CompactedReclamationBenchmark"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "512m"
+listOf(
+    Triple("publishBenchmark", "PublishingBenchmark", "Runs the PostgreSQL-backed synchronous publishing baseline (seconds/trial, trials)."),
+    Triple("asyncPublishBenchmark", "AsyncPublishingBenchmark", "Compares bounded synchronous and asynchronous PostgreSQL publishing (records per writer)."),
+    Triple("telemetryBenchmark", "TelemetryBenchmark", "Measures bounded PostgreSQL telemetry overhead without external exporters."),
+    Triple("readBenchmark", "ReadingBenchmark", "Runs the PostgreSQL-backed sequential reading baseline (seconds/trial, trials)."),
+    Triple("windowBenchmark", "StorageWindowBenchmark", "Measures PostgreSQL window provisioning/activation and publishing before/after rotation (seconds, trials, rotations)."),
+    Triple("retentionBenchmark", "RetentionBenchmark", "Measures replay validation, floor publication, detach/drop, and retained-window I/O (seconds, trials)."),
+    Triple("compactionBenchmark", "CompactionBenchmark", "Measures bounded compaction, ordered replay, and concurrent appends (base keys, trials)."),
+    Triple("compactedReclamationBenchmark", "CompactedReclamationBenchmark", "Measures compacted-window storage reclamation, replay, and publishing during detach (seconds, trials)."),
+).forEach { (name, entryPoint, purpose) ->
+    tasks.register<JavaExec>(name) {
+        group = "verification"
+        description = purpose
+        classpath = benchmark.runtimeClasspath
+        mainClass = "jpgmq.$entryPoint"
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        maxHeapSize = "512m"
+    }
 }

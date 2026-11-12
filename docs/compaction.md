@@ -23,21 +23,21 @@ windows. Active and prepared windows are never input. Publishing is unchanged.
 
 ## Storage and bounded jobs
 
-V8 creates a logged `jpgmq.compacted_<topic-id>` table for each compacted topic,
-including existing topics. It stores the original partition, offset, non-null binary
+Topic creation establishes a logged `jpgmq.compacted_<topic-id>` table for each compacted topic.
+It stores the original partition, offset, non-null binary
 key, nullable value, encoded headers, and append timestamp. A primary key on
 `(partition_id,record_offset)` supports ordered replay. The nonunique index on
 `(partition_id,sha256(key))` narrows replacement lookups, followed by **complete bytea
 key equality**. Hashes are not identities; arbitrary binary/wide keys remain supported.
 No large payloads are included in indexes. Null values are tombstones; finite-retention
 latest tombstones can expire through the separate [expiration protocol](tombstone-expiration.md).
-V11 adds a small partial age-ordered index for this bounded operation.
+A partial age-ordered index supports this bounded operation.
 
 `compaction_frontiers` stores one exclusive folded end F per logical partition.
 `compaction_state` holds one monotonic job identity per topic, with
 `idle -> building -> ready -> published` states and fixed source/range metadata.
 `compaction_candidates` stores only original-record references, not payload copies.
-Unlike the broader design proposal, a job selects just **one logical partition**;
+A job selects just **one logical partition**;
 its start/end/target therefore live on the job rather than pending targets on every
 frontier row. This bounds staging and locking without a separate range table. An unfinished bootstrap
 can cap a job's end inside its sealed source; full physical-window coverage is still

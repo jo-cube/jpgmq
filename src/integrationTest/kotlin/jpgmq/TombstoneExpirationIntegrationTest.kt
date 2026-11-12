@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -410,21 +409,6 @@ class TombstoneExpirationIntegrationTest {
         source.connection.use { connection ->
             connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ; connection.autoCommit = false
             assertThrows(IllegalArgumentException::class.java) { TombstoneExpiration.expire(connection, topic, 0) }; connection.rollback()
-        }
-    }
-
-    @Test
-    fun `V11 upgrades bootstrap qualification and existing bases without changing progress`() {
-        TestDatabase().use { old ->
-            val ds = old.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq").locations("classpath:jpgmq/db/migration").target("10").load().migrate()
-            val t = transaction(ds) { Jpgmq.createTopic(it, TopicConfig("legacy", 1, true)) }
-            transaction(ds) { ConsumerGroups.create(it, t, group) }
-            old.execute("UPDATE jpgmq.group_assignments SET next_offset=0,bootstrap_target=0,bootstrap_valid_until=clock_timestamp()+interval '1 hour'")
-            Jpgmq.initialize(ds)
-            assertEquals(listOf("0:0:0:false:0"), old.query("SELECT next_offset||':'||bootstrap_target||':'||bootstrap_deletion_offset||':'||bootstrap_complete||':'||generation FROM jpgmq.group_assignments"))
-            assertEquals(listOf("0:0"), old.query("SELECT next_offset||':'||deletion_offset FROM jpgmq.replay_floors"))
-            assertEquals(listOf("1"), old.query("SELECT count(*) FROM pg_indexes WHERE schemaname='jpgmq' AND indexname='compacted_${t.id}_tombstones'"))
         }
     }
 

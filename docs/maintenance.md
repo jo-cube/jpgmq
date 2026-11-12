@@ -54,9 +54,9 @@ instances can maintain unrelated topics concurrently.
 
 ## PostgreSQL authority and recovery
 
-V12 adds one `maintenance_topics` row per topic: owner UUID, monotonic generation,
+Each topic has one `maintenance_topics` row: owner UUID, monotonic generation,
 database-time lease/deadline, next-run time, partition cursor, failure count/message.
-Existing topics are backfilled; new-topic creation registers the row transactionally.
+Topic creation registers the row transactionally.
 There are no generic tasks, payloads, queue tables, or session advisory locks.
 
 Claims lock the selected row `FOR UPDATE SKIP LOCKED`, then use a fresh statement to
@@ -112,8 +112,8 @@ can still delay partition DDL; timeouts/backoff keep the worker from waiting for
 in one attempt. Continuous backlog, very large partition counts, and slow storage can
 outpace this modest budget. Unlimited retention grows storage/catalogs intentionally.
 Upgrade all consumer/maintenance processes together before enabling tombstone expiration;
-the established no-mixed-version policy remains unchanged. See
-[V11 upgrade limitations](tombstone-expiration.md) and [measurements](../benchmarks/maintenance.md).
+the established no-mixed-version policy remains unchanged. See [deletion-history validity](tombstone-expiration.md) and
+[measurements](../benchmarks/maintenance.md).
 
 Relevant PostgreSQL contracts: [row locks](https://www.postgresql.org/docs/18/explicit-locking.html),
 [timeouts](https://www.postgresql.org/docs/18/runtime-config-client.html), and

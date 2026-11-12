@@ -113,10 +113,9 @@ materialized state, renewal extends only valid protection, and reset requires
 inactive selected partitions. Telemetry grants no recovery authority. Unknown
 commit outcomes still require application-directed inspection and recovery.
 
-One error inconsistency was corrected: runtime connection-pool rejection before a
-synchronous transaction now reports `PublicationException(NOT_COMMITTED)`, SQLSTATE
-`08001`, matching async behavior and retaining the original pool cause. Input
-validation remains separate. No public method signatures were changed.
+Connection acquisition failure before synchronous or asynchronous publication
+reports `PublicationException(NOT_COMMITTED)`; runtime pool rejection uses SQLSTATE
+`08001` and preserves its cause. Input validation remains separate.
 
 See [focused PostgreSQL overhead measurements](../benchmarks/telemetry.md) and the
 [Java API contract](https://opentelemetry.io/docs/languages/java/api/).

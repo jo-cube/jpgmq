@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
@@ -10,7 +9,6 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.time.Duration
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
@@ -31,11 +29,8 @@ object CompactedReclamationBenchmark {
                     reads.appendLine("partitions,windows,value_bytes,trial,phase,batch,records,records_per_sec,p50_ms,p95_ms")
                     writes.appendLine("partitions,windows,value_bytes,phase,batches,messages_per_sec,p50_ms,p95_ms,parent_locks")
                     for ((partitions,windows,bytes) in listOf(Triple(4,4,256),Triple(4,12,256),Triple(4,4,8192),Triple(64,12,256))) for (trial in 1..trials) {
-                        val name="jpgmq_bench_${UUID.randomUUID().toString().replace("-","")}"
-                        val admin=source("postgres")
-                        admin.connection.use { sql(it,"CREATE DATABASE $name TEMPLATE template0") }
-                        try {
-                            val ds=source(name)
+                        BenchmarkDatabase().use { database ->
+                            val ds = database.source
                             Jpgmq.initialize(ds)
                             ds.connection.use { monitor -> ds.connection.use { physical ->
                                 val leased=lease(ds,physical)
@@ -167,7 +162,7 @@ object CompactedReclamationBenchmark {
                                     }
                                 }
                             } }
-                        } finally { admin.connection.use { sql(it,"DROP DATABASE $name WITH (FORCE)") } }
+                        }
                     }
                 }
             }
@@ -193,10 +188,6 @@ object CompactedReclamationBenchmark {
             if(method.name=="close") { if(!physical.autoCommit) { physical.rollback();physical.autoCommit=true };null }
             else try { method.invoke(physical,*(args?:emptyArray())) } catch(error: InvocationTargetException) { throw error.targetException }
         } as Connection
-    }
-    private fun source(database: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1"));setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt()?:55432));databaseName=database
-        user="postgres";password="jpgmq-test";connectTimeout=5;socketTimeout=30
     }
     private fun sql(connection: Connection,sql: String) { connection.createStatement().use { it.execute(sql) } }
     private fun query(connection: Connection,sql: String) = queryLines(connection,sql).single()

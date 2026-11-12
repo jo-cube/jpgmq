@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.management.ManagementFactory
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -8,7 +7,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
@@ -26,11 +24,8 @@ object PublishingBenchmark {
         val seconds = args.getOrNull(0)?.toInt() ?: 2
         val trials = args.getOrNull(1)?.toInt() ?: 3
         require(seconds > 0 && trials > 0)
-        val name = "jpgmq_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres")
-        admin.connection.use { it.createStatement().use { statement -> statement.execute("CREATE DATABASE $name") } }
-        try {
-            val source = source(name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             source.connection.use { monitor ->
                 println("JVM ${System.getProperty("java.version")}, max heap ${Runtime.getRuntime().maxMemory()}")
@@ -75,8 +70,6 @@ object PublishingBenchmark {
                     }
                 }
             }
-        } finally {
-            admin.connection.use { it.createStatement().use { statement -> statement.execute("DROP DATABASE $name WITH (FORCE)") } }
         }
     }
 
@@ -177,15 +170,6 @@ object PublishingBenchmark {
         } as Connection
     }
 
-    private fun source(database: String): PGSimpleDataSource = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1"))
-        setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database
-        user = "postgres"
-        password = "jpgmq-test"
-        connectTimeout = 5
-        socketTimeout = 30
-    }
 
     private fun createTopic(source: DataSource, name: String, partitions: Int): Topic = source.connection.use { connection ->
         connection.autoCommit = false

@@ -6,14 +6,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.time.Duration
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
@@ -27,15 +25,8 @@ object AsyncPublishingBenchmark {
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
         val records=args.getOrNull(0)?.toInt()?:1024
         require(records in 256..4096) { "Use 256..4096 records per writer to bound database writes." }
-        val name="jpgmq_async_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin=source("postgres","postgres")
-        admin.connection.use { it.createStatement().use { statement ->
-            statement.execute("CREATE ROLE $name LOGIN PASSWORD 'jpgmq-test'")
-            try { statement.execute("CREATE DATABASE $name OWNER $name TEMPLATE template0") }
-            catch (error: Throwable) { statement.execute("DROP ROLE $name"); throw error }
-        } }
-        try {
-            val source=source(name,name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             source.connection.use { monitor ->
                 println("JDK ${System.getProperty("java.version")}; PostgreSQL ${scalar(monitor,"SHOW server_version")}; records/writer=$records")
@@ -109,10 +100,6 @@ object AsyncPublishingBenchmark {
                 val output=Path.of("build/benchmarks/async-publishing.csv")
                 Files.createDirectories(output.parent); Files.write(output,lines)
             }
-        } finally {
-            admin.connection.use { it.createStatement().use { statement ->
-                try { statement.execute("DROP DATABASE $name WITH (FORCE)") } finally { statement.execute("DROP ROLE $name") }
-            } }
         }
     }
 
@@ -146,9 +133,5 @@ object AsyncPublishingBenchmark {
         val bean=ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean ?: return 0
         if(!bean.isThreadAllocatedMemorySupported || !bean.isThreadAllocatedMemoryEnabled)return 0
         return bean.getThreadAllocatedBytes(bean.allThreadIds).sumOf { maxOf(0,it) }
-    }
-    private fun source(database: String,userName: String)=PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1")); setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt()?:55432))
-        databaseName=database; user=userName; password="jpgmq-test"; connectTimeout=5; socketTimeout=15
     }
 }

@@ -10,14 +10,12 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import io.opentelemetry.sdk.trace.samplers.Sampler
 import kotlinx.coroutines.runBlocking
-import org.postgresql.ds.PGSimpleDataSource
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.time.Duration
-import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
@@ -26,15 +24,8 @@ import javax.sql.DataSource
 object TelemetryBenchmark {
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
         require(args.isEmpty()) { "This experiment deliberately uses fixed bounded inputs." }
-        val name = "jpgmq_otel_bench_${UUID.randomUUID().toString().replace("-", "")}"
-        val admin = source("postgres", "postgres")
-        admin.connection.use { it.createStatement().use { statement ->
-            statement.execute("CREATE ROLE $name LOGIN PASSWORD 'jpgmq-test'")
-            try { statement.execute("CREATE DATABASE $name OWNER $name TEMPLATE template0") }
-            catch (error: Throwable) { statement.execute("DROP ROLE $name"); throw error }
-        } }
-        try {
-            val source = source(name, name)
+        BenchmarkDatabase().use { database ->
+            val source = database.source
             Jpgmq.initialize(source)
             Pool(source).use { pool ->
                 val lines = mutableListOf("trial,mode,operation,records,ms,records_per_sec,prepared_statements,commits,records_per_commit,wal_bytes,allocated_bytes")
@@ -98,10 +89,6 @@ object TelemetryBenchmark {
                 Files.createDirectories(output.parent); Files.write(output, lines)
                 println("Peak producer/consumer connections: ${pool.peak.get()} of 2 pre-opened; all returned.")
             }
-        } finally {
-            admin.connection.use { it.createStatement().use { statement ->
-                try { statement.execute("DROP DATABASE $name WITH (FORCE)") } finally { statement.execute("DROP ROLE $name") }
-            } }
         }
     }
 
@@ -138,9 +125,5 @@ object TelemetryBenchmark {
         val bean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean ?: return 0
         if (!bean.isThreadAllocatedMemorySupported || !bean.isThreadAllocatedMemoryEnabled) return 0
         return bean.getThreadAllocatedBytes(bean.allThreadIds).sumOf { maxOf(0, it) }
-    }
-    private fun source(database: String, userName: String) = PGSimpleDataSource().apply {
-        setServerNames(arrayOf("127.0.0.1")); setPortNumbers(intArrayOf(System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432))
-        databaseName = database; user = userName; password = "jpgmq-test"; connectTimeout = 5; socketTimeout = 15
     }
 }

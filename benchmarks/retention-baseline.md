@@ -93,17 +93,6 @@ No record DELETE or log vacuum is issued. Metadata/boundaries remain; cumulative
 metadata grows with the historical window count. WAL rates and CPU/allocation profiles
 were not collected.
 
-The [integration diagnostics](retention-progress-costs.txt) use tmpfs, unpooled
-connections and should not be compared directly with disk-backed timing cells.
-Public steady polling of three partitions uses seven explicit statements per call,
-batch commit seven; repeating an older committed batch uses five. The diagnostic
-observed one peak foreground connection and none retained during application work.
-For 1,000 partitions, internal initialization uses five statements, advancing progress
-six, and unchanged commit five, regardless of record count. These are one additional
-floor query per operation compared with the preceding protocol; first public polling
-also validates its newly installed poller's cursors. Group inspection remains one
-statement. There is no per-record retention query or new producer query.
-
 Deterministic integration tests inspect real lock waits: floor publication waits on
 in-flight validated reads/commits, then rejects waiting stale readers/committers.
 Concurrent detach holds the reduced parent lock and waits on an intentionally retained

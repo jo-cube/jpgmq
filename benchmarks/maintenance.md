@@ -37,11 +37,3 @@ maintenance row per topic remain durable. Existing record batching and consumer
 fencing tests ran unchanged. There is no new producer-path maintenance query. The
 fixed per-cycle budget can fall behind sustained publishing; these numbers do not
 establish sufficient compaction capacity for every workload.
-
-The Milestone 15 migration review used two populated V10 bases with 80 rows each
-(64 live values, 16 tombstones, 256-byte values). V11 preserved ctid/xmin/content,
-waited for the expected base SHARE lock, and left valid partial indexes. A forced
-failure on the second base rolled back the first index, shared columns, function
-replacement and history; retry succeeded without repair. One warm retry took about
-25 ms. This small-fixture time cannot predict a large-base upgrade: each base must
-be scanned and V11's shared metadata locks remain held through all index builds.

@@ -1,6 +1,5 @@
 package jpgmq
 
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -410,33 +409,6 @@ class StorageWindowsIntegrationTest {
             val batch = latest.poll(wait = Duration.ZERO)
             assertEquals(6L, batch.records.single().offset)
             latest.commit(batch)
-        }
-    }
-
-    @Test
-    fun `upgrade from V5 preserves existing storage timestamps progress and payloads`() {
-        TestDatabase().use { old ->
-            val oldSource = old.dataSource()
-            Flyway.configure().dataSource(oldSource).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("5").load().migrate()
-            val legacy = transaction(oldSource) { Jpgmq.createTopic(it, TopicConfig("legacy", 1)) }
-            Publisher(oldSource, legacy).publish(PublishRecord(byteArrayOf(7), partition = 0))
-            // Seed V5 durable progress with V5 SQL; today's reader requires the replay-floor migration.
-            transaction(oldSource) { connection ->
-                val group = ConsumerGroups.create(connection, legacy, GroupConfig("legacy-group", InitialOffset.EARLIEST))
-                connection.createStatement().use { it.execute("UPDATE jpgmq.group_assignments SET next_offset=1 WHERE group_id=${group.id}") }
-            }
-            val opened = old.query("SELECT opened_at::text FROM jpgmq.storage_windows").single()
-            Jpgmq.initialize(oldSource)
-            assertEquals(listOf(opened), old.query("SELECT activated_at::text FROM jpgmq.storage_windows"))
-            transaction(oldSource) { StorageWindows.provision(it, legacy, 1) }
-            transaction(oldSource) { StorageWindows.activate(it, legacy, 1) }
-            Publisher(oldSource, legacy).publish(PublishRecord(byteArrayOf(8), partition = 0))
-            Consumer(oldSource, legacy, GroupConfig("legacy-group", InitialOffset.EARLIEST)).use { resumed ->
-                val record = resumed.poll(wait = Duration.ZERO).records.single()
-                assertEquals(1L, record.offset)
-                assertArrayEquals(byteArrayOf(8), record.value)
-            }
         }
     }
 

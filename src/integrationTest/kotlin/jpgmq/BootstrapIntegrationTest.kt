@@ -3,7 +3,6 @@ package jpgmq
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -518,31 +517,6 @@ class BootstrapIntegrationTest {
         val recovered=resume()
         assertThrows(IllegalArgumentException::class.java) { recovered.commit(pending) }
         assertEquals(listOf(0L),finish(recovered).map { it.offset })
-    }
-
-    @Test
-    fun `V9 upgrade preserves existing ownership and durable progress without inventing bootstrap completion`() {
-        TestDatabase().use { old ->
-            val ds=old.dataSource()
-            Flyway.configure().dataSource(ds).defaultSchema("jpgmq").schemas("jpgmq")
-                .locations("classpath:jpgmq/db/migration").target("8").load().migrate()
-            val t=transaction(ds) { Jpgmq.createTopic(it,TopicConfig("legacy",1,true)) }
-            Publisher(ds,t).publish(listOf(PublishRecord(byteArrayOf(1),byteArrayOf(1)),PublishRecord(byteArrayOf(2),byteArrayOf(2))))
-            val pair=transaction(ds) { connection ->
-                val g=ConsumerGroups.create(connection,t,GroupConfig("legacy"))
-                g to ConsumerGroups.join(connection,g)
-            }
-            old.execute("UPDATE jpgmq.group_assignments SET next_offset=1")
-            val before=old.query("SELECT member_id||':'||generation||':'||next_offset FROM jpgmq.group_assignments")
-            Jpgmq.initialize(ds)
-            assertEquals(before,old.query("SELECT member_id||':'||generation||':'||next_offset FROM jpgmq.group_assignments"))
-            assertEquals(listOf("true:false"),old.query("SELECT (bootstrap_target IS NULL)::text||':'||bootstrap_complete::text FROM jpgmq.group_assignments"))
-            transaction(ds) { ConsumerGroups.leave(it,pair.second) }
-            Consumer.bootstrap(ds,t,GroupConfig("legacy")).use { c ->
-                val batch=c.poll(wait=Duration.ZERO);assertEquals(listOf(0L,1L),batch.records.map { it.offset });c.commit(batch)
-                assertTrue(c.bootstrapProgress().values.all { it.complete })
-            }
-        }
     }
 
     private fun start(ds: DataSource=source) = Consumer.bootstrap(ds,topic,group).also(consumers::add)
