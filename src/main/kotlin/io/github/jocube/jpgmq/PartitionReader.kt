@@ -48,16 +48,16 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
     fun read(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean = true): ReadBatch {
         require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
         require(offset >= 0) { "Offset must not be negative." }
-        validate(connection, mapOf(partition to offset))
-        return readLocked(connection, partition, offset, limits, allowOversized)
+        val windows = validate(connection, mapOf(partition to offset))
+        return readLocked(connection, partition, offset, windows.getValue(partition), limits, allowOversized)
     }
 
     @JvmSynthetic
-    fun validate(connection: Connection, positions: Map<Int, Long>, bootstrapGroupId: Long? = null) {
+    fun validate(connection: Connection, positions: Map<Int, Long>, bootstrapGroupId: Long? = null): Map<Int, Long> {
         checkCancelled()
         try {
-            if (bootstrapGroupId == null) ReplayFloors.forTopic(connection, topic.id, positions, ::track)
-            else ReplayFloors.forGroup(connection, bootstrapGroupId, positions, ::track)
+            return if (bootstrapGroupId == null) ReplayFloors.forTopic(connection, topic.id, positions, ::track)
+            else ReplayFloors.forGroup(connection, bootstrapGroupId, positions, ::track, readWindows = true)
         }
         catch (error: SQLException) { checkCancelled(); throw error }
     }
@@ -74,17 +74,27 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
 
     // Caller has validated and share-locked this partition's floor in the same transaction.
     @JvmSynthetic
-    fun readLocked(connection: Connection, partition: Int, offset: Long, limits: ReadLimits, allowOversized: Boolean, endOffset: Long? = null): ReadBatch {
+    fun readLocked(connection: Connection, partition: Int, offset: Long, firstWindow: Long, limits: ReadLimits, allowOversized: Boolean, endOffset: Long? = null): ReadBatch {
         checkCancelled()
         return connection.prepareStatement(if (endOffset == null) sql else checkNotNull(bootstrapSql)).use { statement ->
             statement.queryTimeout = 5
             statement.setInt(1, partition)
             statement.setLong(2, offset)
-            statement.setInt(3, limits.maxRecords)
-            statement.setInt(4, partition)
-            statement.setLong(5, limits.maxBytes)
-            statement.setBoolean(6, allowOversized)
-            if (endOffset != null) statement.setLong(7, endOffset)
+            if (topic.config.compacted) {
+                statement.setInt(3, limits.maxRecords)
+                statement.setInt(4, partition)
+                statement.setLong(5, limits.maxBytes)
+                statement.setBoolean(6, allowOversized)
+                statement.setLong(7, firstWindow)
+                if (endOffset != null) statement.setLong(8, endOffset)
+            } else {
+                statement.setLong(3, firstWindow)
+                statement.setInt(4, limits.maxRecords)
+                statement.setInt(5, partition)
+                statement.setLong(6, firstWindow)
+                statement.setLong(7, limits.maxBytes)
+                statement.setBoolean(8, allowOversized)
+            }
             track(statement)
             try {
                 statement.executeQuery().use { rows ->
@@ -137,6 +147,7 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
 
 // Size only the bounded candidate prefix before fetching payloads. Both phases share one snapshot.
 // An otherwise empty poll may return one oversized record; nonempty polls defer its payload fetch.
+// OFFSET 0 prevents the payload LATERAL from flattening into a scan of the whole parent.
 internal fun readSql(topicId: Long, compacted: Boolean = false): String {
     require(topicId > 0)
     if (compacted) return compactedReadSql(topicId)
@@ -145,7 +156,7 @@ internal fun readSql(topicId: Long, compacted: Boolean = false): String {
             SELECT window_id, record_offset,
                    coalesce(octet_length(key), 0)::bigint + coalesce(octet_length(value), 0) + octet_length(headers) AS bytes
             FROM jpgmq.topic_$topicId
-            WHERE partition_id = ? AND record_offset >= ?
+            WHERE partition_id = ? AND record_offset >= ? AND window_id >= ?
             ORDER BY record_offset, window_id
             LIMIT ?
         ), sized AS (
@@ -158,7 +169,8 @@ internal fun readSql(topicId: Long, compacted: Boolean = false): String {
         CROSS JOIN LATERAL (
             SELECT record_offset, key, value, headers, appended_at
             FROM jpgmq.topic_$topicId
-            WHERE partition_id = ? AND record_offset = s.record_offset AND window_id = s.window_id
+            WHERE partition_id = ? AND record_offset = s.record_offset AND window_id = s.window_id AND window_id >= ?
+            OFFSET 0
         ) r
         WHERE s.total <= ? OR (s.ordinal = 1 AND ?)
         ORDER BY r.record_offset, s.window_id
@@ -166,10 +178,12 @@ internal fun readSql(topicId: Long, compacted: Boolean = false): String {
 }
 
 // F and both sources belong to this statement snapshot. Never cache F between queries.
+// Inline parameter aliases so both raw references can prune at planning/startup time.
 private fun compactedReadSql(topic: Long, bounded: Boolean = false): String = """
-    WITH args AS MATERIALIZED (
+    WITH args AS NOT MATERIALIZED (
         SELECT ?::integer AS partition_id, ?::bigint AS cursor, ?::integer AS max_records,
-               ?::integer AS payload_partition, ?::bigint AS max_bytes, ?::boolean AS oversized${if (bounded) ", ?::bigint AS end_offset" else ""}
+               ?::integer AS payload_partition, ?::bigint AS max_bytes, ?::boolean AS oversized,
+               ?::bigint AS first_window${if (bounded) ", ?::bigint AS end_offset" else ""}
     ), frontier AS MATERIALIZED (
         SELECT f.next_offset FROM jpgmq.compaction_frontiers f,args a
         WHERE f.topic_id=$topic AND f.partition_id=a.partition_id
@@ -186,7 +200,8 @@ private fun compactedReadSql(topic: Long, bounded: Boolean = false): String = ""
             SELECT window_id,record_offset,
                    octet_length(key)::bigint+coalesce(octet_length(value),0)+octet_length(headers) AS bytes
             FROM jpgmq.topic_$topic
-            WHERE partition_id=a.partition_id AND record_offset>=greatest(a.cursor,f.next_offset)${if (bounded) " AND record_offset<a.end_offset" else ""}
+            WHERE partition_id=a.partition_id AND record_offset>=greatest(a.cursor,f.next_offset)
+              AND window_id>=a.first_window${if (bounded) " AND record_offset<a.end_offset" else ""}
             ORDER BY record_offset,window_id LIMIT a.max_records
         ) r
     ), candidates AS MATERIALIZED (
@@ -202,7 +217,9 @@ private fun compactedReadSql(topic: Long, bounded: Boolean = false): String = ""
         WHERE s.window_id IS NULL AND partition_id=a.payload_partition AND record_offset=s.record_offset
         UNION ALL
         SELECT record_offset,key,value,headers,appended_at FROM jpgmq.topic_$topic
-        WHERE s.window_id IS NOT NULL AND partition_id=a.payload_partition AND record_offset=s.record_offset AND window_id=s.window_id
+        WHERE s.window_id IS NOT NULL AND partition_id=a.payload_partition AND record_offset=s.record_offset
+          AND window_id=s.window_id AND window_id>=a.first_window
+        OFFSET 0
     ) r
     WHERE s.total<=a.max_bytes OR (s.ordinal=1 AND a.oversized)
     ORDER BY r.record_offset

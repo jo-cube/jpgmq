@@ -33,6 +33,7 @@ object DeliveryBenchmark {
     private val directory = Path.of("build/benchmarks/delivery")
 
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
+        if(args.firstOrNull()=="polling") { PollingBenchmark.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="architecture") { PostgresArchitectureProbe.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="storage") { StorageAmplificationBenchmark.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="sustained") { SustainedBenchmark.run(args.drop(1)); return@runBlocking }

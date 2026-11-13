@@ -74,7 +74,7 @@ internal class PartitionPoller(
 
     private fun sweep(first: Int, limits: ReadLimits, connection: Connection): PollBatch {
         // Lock every cursor in partition order, including partitions omitted by the result budget.
-        reader.validate(connection, cursors, bootstrapGroupId)
+        val windows = reader.validate(connection, cursors, bootstrapGroupId)
         val next = cursors.toMutableMap()
         val records = ArrayList<StoredRecord>()
         var bytes = 0L
@@ -85,7 +85,7 @@ internal class PartitionPoller(
             val remaining = ReadLimits(limits.maxRecords - records.size, limits.maxBytes - bytes)
             val oversized = records.isEmpty()
             val target = targets[partition]
-            val batch = reader.readLocked(connection, partition, next.getValue(partition), remaining, oversized, target)
+            val batch = reader.readLocked(connection, partition, next.getValue(partition), windows.getValue(partition), remaining, oversized, target)
             // An empty byte-deferred read is not EOF. Empty completion proofs require
             // the same oversized-first guarantee as an otherwise empty ordinary poll.
             val complete = target != null && (batch.nextOffset == target || (batch.records.isEmpty() && oversized))

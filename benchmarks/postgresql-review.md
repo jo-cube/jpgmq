@@ -1,5 +1,8 @@
 # PostgreSQL scaling review
 
+The read-path follow-up is implemented and measured in the [polling comparison](polling.md).
+The observations below describe the reviewed reference implementation.
+
 Review of `6c3699d` found no production correctness defect in publication, rotation
 or compaction recovery. It demonstrated read fan-out with attached window count.
 **Recommend focused read-path work before tagging the alpha**, while retaining

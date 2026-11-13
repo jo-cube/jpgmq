@@ -258,6 +258,7 @@ class CompactedReclamationIntegrationTest {
             old.prepareStatement(readSql(topic.id,true)).use { statement ->
                 statement.fetchSize=1
                 statement.setInt(1,0);statement.setLong(2,0);statement.setInt(3,10);statement.setInt(4,0);statement.setLong(5,1024);statement.setBoolean(6,true)
+                statement.setLong(7,0)
                 statement.executeQuery().use { rows ->
                     assertTrue(rows.next());assertEquals(0L,rows.getLong(1))
                     drain()

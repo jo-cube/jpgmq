@@ -97,7 +97,7 @@ internal object PostgresArchitectureProbe {
             source.connection.use { connection ->
                 connection.createStatement().use { it.execute("ANALYZE jpgmq.topic_${topic.id}") }
                 val offset = (target - 1L) * 8
-                val sql = readSql(topic.id, topic.config.compacted)
+                val sql = unprunedReadSql(topic.id, topic.config.compacted)
                 val modes = listOf("auto", "force_generic_plan").associateWith { mode ->
                     connection.createStatement().use { it.execute("SET plan_cache_mode=$mode") }
                     val times = connection.prepareStatement(sql).use { statement ->
@@ -151,7 +151,7 @@ internal object PostgresArchitectureProbe {
         }
         // Same named pgJDBC statement before/after real ATTACH: no altered result columns.
         source.connection.use { connection ->
-            val sql = readSql(topic.id, topic.config.compacted)
+            val sql = unprunedReadSql(topic.id, topic.config.compacted)
             connection.createStatement().use { it.execute("SET plan_cache_mode=force_generic_plan") }
             connection.prepareStatement(sql).use { statement ->
                 val offset = (count - 1L) * 8

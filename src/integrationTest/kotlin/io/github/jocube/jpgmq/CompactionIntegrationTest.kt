@@ -552,6 +552,7 @@ class CompactionIntegrationTest {
     }
     private fun bindRead(statement: PreparedStatement) {
         statement.setInt(1,0);statement.setLong(2,0);statement.setInt(3,10);statement.setInt(4,0);statement.setLong(5,1024);statement.setBoolean(6,true)
+        statement.setLong(7,0)
     }
     private fun publish(partition: Int, key: String, value: String?) = Publisher(source, topic).publish(PublishRecord(value?.toByteArray(),key.toByteArray(),partition=partition))
     private fun seal(window: Long) {

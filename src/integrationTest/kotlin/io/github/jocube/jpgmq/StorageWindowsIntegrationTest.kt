@@ -497,10 +497,12 @@ class StorageWindowsIntegrationTest {
             connection.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + readSql(topic.id)).use { statement ->
                 statement.setInt(1, 0)
                 statement.setLong(2, 590)
-                statement.setInt(3, 25)
-                statement.setInt(4, 0)
-                statement.setLong(5, 1024 * 1024)
-                statement.setBoolean(6, true)
+                statement.setLong(3, 0)
+                statement.setInt(4, 25)
+                statement.setInt(5, 0)
+                statement.setLong(6, 0)
+                statement.setLong(7, 1024 * 1024)
+                statement.setBoolean(8, true)
                 val plan = statement.executeQuery().use { rows -> buildString { while (rows.next()) appendLine(rows.getString(1)) } }
                 Files.createDirectories(Path.of("build/windows"))
                 Files.writeString(Path.of("build/windows/read-plan.txt"), plan)

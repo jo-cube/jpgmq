@@ -421,10 +421,12 @@ class ReadingIntegrationTest {
             connection.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + readSql(topic.id)).use { statement ->
                 statement.setInt(1, 0)
                 statement.setLong(2, 4950)
-                statement.setInt(3, 100)
-                statement.setInt(4, 0)
-                statement.setLong(5, 1024 * 1024)
-                statement.setBoolean(6, true)
+                statement.setLong(3, 0)
+                statement.setInt(4, 100)
+                statement.setInt(5, 0)
+                statement.setLong(6, 0)
+                statement.setLong(7, 1024 * 1024)
+                statement.setBoolean(8, true)
                 val plan = statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) }.joinToString("\n") }
                 java.nio.file.Files.createDirectories(java.nio.file.Path.of("build/reading"))
                 java.nio.file.Files.writeString(java.nio.file.Path.of("build/reading/window-plan.txt"), plan)

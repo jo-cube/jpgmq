@@ -77,6 +77,28 @@ share-locks replay-validity rows in partition order until transaction completion
 An empty poll still validates. No separately sampled end advances an empty cursor.
 Public polling additionally holds the group ownership fence on that same connection.
 
+Replay validation also returns a conservative first raw window per requested partition,
+in the same batched statement. Let C be the cursor and F0 the observed compaction
+frontier (zero on ordinary topics). The highest sealing boundary with end <= max(C,F0)
+proves that window and every predecessor irrelevant to the raw scan; its successor
+is the lower window bound. With no proof the bound is zero. Historical boundary
+pruning can weaken this hint but cannot exclude additional data. No active-window
+arithmetic or upper window limit is used.
+
+The following READ COMMITTED record statement may see later rotation, reclamation or
+compaction. Newly activated windows have higher IDs and remain included. F cannot
+retreat, so a prefix already covered by F0 remains covered by the record statement's
+own F/base snapshot. Surviving base records are never filtered by physical window.
+Floor locks still prevent retention/deletion invalidation during the read. Bounds
+are recomputed for each poll and are not retained over processing, cursor reset or
+reassignment; no extra round trip or topic-row lock is needed.
+
+Both raw-table references bind `window_id >= ?`. Inlined parameter aliases permit
+planning-time pruning for custom plans and startup pruning for generic plans. The
+payload LATERAL includes an optimization barrier (`OFFSET 0`) so it remains a bounded,
+parameterized lookup rather than flattening into a parent-wide join. SQL size and
+parameter counts do not grow with child counts. See the [polling measurements](../../benchmarks/polling.md).
+
 A poll rotates its first partition for fairness and stages cursor changes until the
 whole call succeeds. Each partition statement has its own READ COMMITTED snapshot;
 a poll is not a cross-partition atomic image. No transaction survives application
