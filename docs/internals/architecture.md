@@ -57,7 +57,7 @@ Window provisioning commits separately from activation. A standalone table with
 matching constraints/indexes is attached with `ATTACH PARTITION`; the matching range
 check avoids scanning existing records. Metadata insertion serializes provisioners,
 and DDL/metadata roll back together. Activation locks the topic `FOR NO KEY UPDATE`, waits
-for its publishers, locks every head in partition order, records committed ends,
+for its publishers, then samples committed heads in a fresh statement and records their ends,
 seals the predecessor and activates the successor atomically. Explicit target IDs
 make repeated attempts idempotent. Readers do not consult the active write pointer.
 

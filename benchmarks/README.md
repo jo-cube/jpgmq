@@ -24,6 +24,7 @@ short duration cannot establish capacity. Run only the profile relevant to a que
 | `sustained maintenance RATE SECONDS [KEYS]` | Continuous hot-key publishing with automatic maintenance | 20–80K/s, 15–90 measured seconds, 15-second warmup, at most 5.01M records / 4 GiB WAL and relations |
 | `sustained vacuum` | Several default autovacuum cycles under continuous churn | 20K/s, 15 + 180 seconds; 4M records / 4 GiB WAL / 1 GiB relations |
 | `storage small` / `storage toast` | Production compaction phases, WAL, heap/index/TOAST reuse | 24,576 records, 4,096 keys, 256 B / 8 KiB; 1.5 GiB WAL / 768 MiB relations |
+| `architecture [locks\|memory-candidates\|pruning]` | Focused partition plans, MultiXacts and candidate-protocol experiments | Tiny 256-child fixtures; optional profiles isolate one question; never an application database |
 
 The finite `quick` and `payloads` profiles check every body and report publication
 phase duration separately from complete delivery including drain. Their phase-rate
@@ -51,6 +52,10 @@ disk performance. Keep PostgreSQL's fsync, synchronous commit and full-page writ
 Fixtures create/drop unique databases and ordinary owners; measured work requires
 no extension, monitoring role, server tuning or external service. Caches should be
 preserved. Do not use the reserved Compose project concurrently with another run.
+
+The [PostgreSQL architecture review](postgresql-review.md) records the focused
+probe's methodology, findings and experimental limitations. Its alternative SQL
+and candidate representations are investigation code, not production options.
 
 ## Measurement contract
 

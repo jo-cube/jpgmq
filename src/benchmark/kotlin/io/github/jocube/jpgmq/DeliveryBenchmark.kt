@@ -33,14 +33,15 @@ object DeliveryBenchmark {
     private val directory = Path.of("build/benchmarks/delivery")
 
     @JvmStatic fun main(args: Array<String>) = runBlocking<Unit> {
+        if(args.firstOrNull()=="architecture") { PostgresArchitectureProbe.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="storage") { StorageAmplificationBenchmark.run(args.drop(1)); return@runBlocking }
         if(args.firstOrNull()=="sustained") { SustainedBenchmark.run(args.drop(1)); return@runBlocking }
-        require(args.size <= 1) { "Use quick, payloads, sustained <profile>, or storage <small|toast>." }
+        require(args.size <= 1) { "Use quick, payloads, sustained <profile>, storage <small|toast>, or architecture [locks|memory-candidates|pruning]." }
         val cases = when (args.singleOrNull() ?: "quick") {
             "quick" -> listOf(Case("sync-256",256,false,4096), Case("async-256",256,true,4096))
             "payloads" -> listOf(Case("sync-256",256,false,120000), Case("sync-1024",1024,false,60000),
                 Case("async-1024",1024,true,60000), Case("async-8192",8192,true,10000))
-            else -> error("Use quick, payloads, sustained <profile>, or storage <small|toast>.")
+            else -> error("Use quick, payloads, sustained <profile>, storage <small|toast>, or architecture [locks|memory-candidates|pruning].")
         }
         Files.createDirectories(directory)
         // One bounded JVM warmup, excluded from all case measurements.
