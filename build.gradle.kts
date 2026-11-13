@@ -1,14 +1,18 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
+import java.util.HexFormat
 
 plugins {
     kotlin("jvm") version "2.4.21"
     `java-library`
     `jvm-test-suite`
     `maven-publish`
+    id("com.vanniktech.maven.publish.base") version "0.37.0"
+    id("org.jetbrains.dokka") version "2.3.0"
 }
 
 group = "io.github.jo-cube"
-version = "0.1.0-SNAPSHOT"
+version = providers.gradleProperty("releaseVersion").getOrElse("0.1.0-SNAPSHOT")
 description = "Embedded Kotlin messaging backed by PostgreSQL"
 
 repositories {
@@ -26,6 +30,23 @@ kotlin {
 
 java {
     withSourcesJar()
+    withJavadocJar()
+}
+
+tasks.named<Jar>("javadocJar") {
+    from(tasks.named("dokkaGeneratePublicationHtml"))
+}
+
+dokka {
+    dokkaGeneratorIsolation = ProcessIsolation {
+        maxHeapSize = "512m"
+        jvmArgs.add("-XX:ActiveProcessorCount=2")
+    }
+    dokkaSourceSets.configureEach { suppress = name != "main" }
+    dokkaPublications.html {
+        offlineMode = true
+        failOnWarning = true
+    }
 }
 
 tasks.withType<Jar>().configureEach {
@@ -62,6 +83,50 @@ publishing {
             }
         }
     }
+}
+
+val releaseArtifacts = mapOf(
+    "jpgmq-$version.jar" to "libs/jpgmq-$version.jar",
+    "jpgmq-$version-sources.jar" to "libs/jpgmq-$version-sources.jar",
+    "jpgmq-$version-javadoc.jar" to "libs/jpgmq-$version-javadoc.jar",
+    "jpgmq-$version.pom" to "publications/mavenJava/pom-default.xml",
+    "jpgmq-$version.module" to "publications/mavenJava/module.json",
+)
+
+val verifyReleaseArtifacts = tasks.register("verifyReleaseArtifacts") {
+    group = "verification"
+    description = "Checks all publication bytes against the validated release checksums, without uploading."
+    dependsOn("jar", "sourcesJar", "javadocJar", "generatePomFileForMavenJavaPublication", "generateMetadataFileForMavenJavaPublication")
+    doLast {
+        val manifest = providers.gradleProperty("releaseChecksums").orNull
+            ?: error("Supply -PreleaseChecksums=<validated SHA256SUMS file>.")
+        val actual = releaseArtifacts.toSortedMap().map { (name, path) ->
+            val bytes = layout.buildDirectory.file(path).get().asFile.readBytes()
+            "${HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))}  $name"
+        }
+        check(file(manifest).readLines() == actual) {
+            "Publication differs from the validated release. Do not upload different bytes for the same version."
+        }
+    }
+}
+
+// Local release-shaped verification needs no credentials and configures no upload target.
+if (providers.gradleProperty("publishRelease").orNull == "true") {
+    require(providers.gradleProperty("releaseVersion").isPresent && !version.toString().contains("SNAPSHOT", ignoreCase = true)) {
+        "Remote publication requires an explicit non-SNAPSHOT releaseVersion."
+    }
+    require(!providers.gradleProperty("releaseChecksums").orNull.isNullOrBlank()) {
+        "Remote publication requires the validated releaseChecksums manifest."
+    }
+    listOf("mavenCentralUsername", "mavenCentralPassword", "signingInMemoryKey", "signingInMemoryKeyPassword").forEach { name ->
+        require(!providers.gradleProperty(name).orNull.isNullOrBlank()) { "Remote publication requires $name." }
+    }
+    mavenPublishing {
+        publishToMavenCentral()
+        signAllPublications()
+    }
+    // The plugin registers end-of-build upload work here; reject changed bytes before registration.
+    tasks.named("prepareMavenCentralPublishing") { dependsOn(verifyReleaseArtifacts) }
 }
 
 val flywayVersion = "13.12.1"
@@ -110,6 +175,14 @@ kotlin.target.compilations.named("integrationTest") {
 
 tasks.check {
     dependsOn(testing.suites.named("integrationTest"))
+}
+
+tasks.withType<Test>().configureEach {
+    minHeapSize = "64m"
+    maxHeapSize = "512m"
+    maxParallelForks = 1
+    jvmArgs("-XX:ActiveProcessorCount=2")
+    systemProperty("junit.jupiter.execution.parallel.enabled", "false")
 }
 
 val benchmark = sourceSets.create("benchmark") {

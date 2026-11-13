@@ -18,7 +18,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")
+    implementation("io.github.jo-cube:jpgmq:${providers.gradleProperty("jpgmqVersion").getOrElse("0.1.0-SNAPSHOT")}")
     implementation("com.zaxxer:HikariCP:7.1.0")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.20") // The application chooses its logging backend.
 }

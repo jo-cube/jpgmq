@@ -13,8 +13,17 @@ bench-quick:
 publication-check:
     python3 scripts/validate-distribution.py
 
+# Owns the disposable Compose lifecycle, including startup or validation failure.
+verify:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes' EXIT
+    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+    ./gradlew build compileBenchmarkKotlin --warning-mode=fail
+    python3 scripts/validate-distribution.py
+
 postgres-up:
-    docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait
+    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
 
 postgres-down:
-    docker compose -f compose.yaml -f compose.benchmark.yaml down --volumes
+    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes

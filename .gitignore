@@ -5,6 +5,7 @@ build/
 *.class
 *.log
 *.jar
+__pycache__/
 hs_err_pid*
 replay_pid*
 

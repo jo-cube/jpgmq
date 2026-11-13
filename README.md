@@ -13,8 +13,9 @@ work remain part of application capacity planning.
 
 ## Getting started
 
-Use **JDK 25 and PostgreSQL 18+**. Kotlin 2.4.21 is the tested compiler. The library
-is not yet available from a remote registry; publish a checkout locally:
+Use **JDK 25 and PostgreSQL 18+**. Kotlin 2.4.21 is the tested compiler. The first
+public version is planned as `io.github.jo-cube:jpgmq:0.1.0-alpha.1`. Until it is
+published to Maven Central, use a local snapshot:
 
 ```sh
 ./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"
@@ -115,10 +116,7 @@ exporter or telemetry threads.
 Use the Gradle wrapper; Just provides optional command aliases:
 
 ```sh
-just postgres-up
-just check
-just publication-check
-just postgres-down
+just verify
 ```
 
 See [development and contribution guidance](docs/development.md), the

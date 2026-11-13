@@ -37,7 +37,9 @@ uncommitted work. It also exercises explicit reset and empty-state compacted
 bootstrap, then verifies the caller's pool remains usable after library shutdown.
 The harness uses `-PpomOnly` on the second run to check Maven POM-only resolution;
 normal Gradle consumption uses module metadata. `-PjpgmqRepository=/path/to/repo`
-can select another local repository.
+can select another local repository. To validate the planned alpha coordinate locally,
+run `python3 scripts/validate-distribution.py --version 0.1.0-alpha.1`; it selects that
+version for both application processes. Normal builds use the local snapshot.
 
 Fencing recovery requires idempotent application work: database ownership does not
 undo external effects performed before revocation. A bootstrap explicitly starts

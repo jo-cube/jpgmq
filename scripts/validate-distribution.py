@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Publish locally, inspect the distribution, and run an independent application twice."""
 import hashlib
+import argparse
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -11,6 +14,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--version", default="0.1.0-SNAPSHOT")
+version = parser.parse_args().version
+if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", version):
+    parser.error("Invalid Maven version.")
 output = root / "build/distribution"
 output.mkdir(parents=True, exist_ok=True)
 repository = root / "build/local-maven"
@@ -19,7 +27,7 @@ repository = root / "build/local-maven"
 def gradle(name, arguments, env=None):
     log = output / f"{name}.log"
     with log.open("w") as stream:
-        subprocess.run(["./gradlew", *arguments, "--warning-mode", "fail"], cwd=root,
+        subprocess.run(["./gradlew", *arguments, f"-PreleaseVersion={version}", "--warning-mode", "fail"], cwd=root,
                        env=env, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=180)
     print(f"{name}: passed ({log.relative_to(root)})", flush=True)
 
@@ -30,13 +38,15 @@ runtime = (output / "runtime-dependencies.log").read_text()
 assert "FAILED" not in runtime
 assert not any(module in runtime for module in ["opentelemetry-sdk", "opentelemetry-javaagent", "opentelemetry-exporter",
                                                "slf4j-simple", "logback", "HikariCP", "junit", "testcontainers"]), runtime
-publication = repository / "io/github/jo-cube/jpgmq/0.1.0-SNAPSHOT"
-artifact = publication / "jpgmq-0.1.0-SNAPSHOT.jar"
-sources = publication / "jpgmq-0.1.0-SNAPSHOT-sources.jar"
+publication = repository / "io/github/jo-cube/jpgmq" / version
+artifact = publication / f"jpgmq-{version}.jar"
+sources = publication / f"jpgmq-{version}-sources.jar"
+documentation = publication / f"jpgmq-{version}-javadoc.jar"
 namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
-pom = ET.parse(publication / "jpgmq-0.1.0-SNAPSHOT.pom").getroot()
+pom = ET.parse(publication / f"jpgmq-{version}.pom").getroot()
 assert pom.findtext("m:groupId", namespaces=namespace) == "io.github.jo-cube"
 assert pom.findtext("m:artifactId", namespaces=namespace) == "jpgmq"
+assert pom.findtext("m:version", namespaces=namespace) == version
 assert pom.findtext("m:licenses/m:license/m:name", namespaces=namespace) == "MIT License"
 assert pom.findtext("m:scm/m:url", namespaces=namespace) == "https://github.com/jo-cube/jpgmq"
 dependencies = {
@@ -48,7 +58,8 @@ assert dependencies == {
     "flyway-core": "runtime", "flyway-database-postgresql": "runtime", "postgresql": "runtime",
     "slf4j-api": "runtime", "opentelemetry-api": "runtime",
 }, dependencies
-module = json.loads((publication / "jpgmq-0.1.0-SNAPSHOT.module").read_text())
+module = json.loads((publication / f"jpgmq-{version}.module").read_text())
+assert {variant["name"] for variant in module["variants"]} >= {"apiElements", "runtimeElements", "sourcesElements", "javadocElements"}
 for variant in module["variants"]:
     if variant["name"] in {"apiElements", "runtimeElements"}:
         assert variant["attributes"]["org.gradle.jvm.version"] == 25
@@ -72,12 +83,21 @@ with zipfile.ZipFile(sources) as jar:
         assert jar.read(path.relative_to(root / "src/main/kotlin").as_posix()) == path.read_bytes()
     assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
 
-before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [artifact, sources]}
-gradle("rebuild", ["jar", "sourcesJar", "--rerun-tasks"])
-for name, digest in before.items():
-    assert hashlib.sha256((root / "build/libs" / name).read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
+with zipfile.ZipFile(documentation) as jar:
+    assert "index.html" in jar.namelist()
+    assert any("publisher" in name.lower() and name.endswith(".html") for name in jar.namelist())
+    assert not any(any(part in name for part in ["/-compaction/", "/-delivery-benchmark/", "/-agent-validation/"]) for name in jar.namelist())
 
-compose = ["docker", "compose", "-f", "compose.yaml", "-f", "compose.benchmark.yaml"]
+publication_files = [artifact, sources, documentation, publication / f"jpgmq-{version}.pom", publication / f"jpgmq-{version}.module"]
+before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in publication_files}
+gradle("rebuild", ["jar", "sourcesJar", "javadocJar", "generatePomFileForMavenJavaPublication",
+                   "generateMetadataFileForMavenJavaPublication", "--rerun-tasks"])
+for name, digest in before.items():
+    rebuilt = (root / "build/publications/mavenJava" / ("pom-default.xml" if name.endswith(".pom") else "module.json")) \
+        if name.endswith((".pom", ".module")) else root / "build/libs" / name
+    assert hashlib.sha256(rebuilt.read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
+
+compose = ["docker", "compose", "--project-name", "jpgmq-test", "-f", "compose.yaml", "-f", "compose.benchmark.yaml"]
 
 
 def sql(text):
@@ -96,16 +116,25 @@ try:
     database_created = True
     env = dict(os.environ, JPGMQ_JDBC_URL=f"jdbc:postgresql://127.0.0.1:{os.getenv('JPGMQ_TEST_PORT', '55432')}/{identity}",
                JPGMQ_DB_USER=identity, JPGMQ_DB_PASSWORD="jpgmq-test")
-    gradle("seed", ["-p", "examples/consumer", "run", "--args=seed"], env)
+    gradle("seed", ["-p", "examples/consumer", "run", "--args=seed", f"-PjpgmqVersion={version}"], env)
     # New process, same database; POM-only resolution also checks Maven dependency scopes.
-    gradle("resume", ["-p", "examples/consumer", "run", "--args=resume", "-PpomOnly"], env)
+    gradle("resume", ["-p", "examples/consumer", "run", "--args=resume", "-PpomOnly", f"-PjpgmqVersion={version}"], env)
 finally:
     if database_created:
         sql(f"DROP DATABASE {identity} WITH (FORCE);\n")
     if role_created:
         sql(f"DROP ROLE {identity};\n")
 
-summary = {"coordinates": "io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT", "sha256": before,
+release = output / "release"
+if release.exists():
+    shutil.rmtree(release)
+release.mkdir()
+for path in publication_files:
+    shutil.copy2(path, release / path.name)
+(release / "SHA256SUMS").write_text("".join(f"{before[name]}  {name}\n" for name in sorted(before)))
+gradle("release-artifacts", ["verifyReleaseArtifacts", f"-PreleaseChecksums={release / 'SHA256SUMS'}"])
+
+summary = {"coordinates": f"io.github.jo-cube:jpgmq:{version}", "sha256": before,
            "production_classes": len(classes), "class_major": 69, "migrations": [p.name for p in sorted(migrations)],
            "dependency_scopes": dependencies, "identical_rebuild": True,
            "runtime_dependency_hygiene": "no SDK/exporter/agent/backend/pool/test framework",
