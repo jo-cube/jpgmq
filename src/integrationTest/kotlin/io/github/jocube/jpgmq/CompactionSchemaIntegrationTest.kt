@@ -14,7 +14,7 @@ class CompactionSchemaIntegrationTest {
             Jpgmq.initialize(source)
             val topic=source.connection.use { connection ->
                 connection.autoCommit=false
-                Jpgmq.createTopic(connection,TopicConfig("existing",1,true,Duration.ofMillis(1))).also { connection.commit() }
+                Jpgmq.createTopic(connection,TopicConfig("existing", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))).also { connection.commit() }
             }
             Publisher(source,topic).publish(List(32) { PublishRecord(ByteArray(256) { it.toByte() },byteArrayOf((it%16).toByte())) })
             source.connection.use { connection -> connection.autoCommit=false

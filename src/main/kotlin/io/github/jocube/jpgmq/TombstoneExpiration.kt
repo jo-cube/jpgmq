@@ -29,7 +29,7 @@ internal object TombstoneExpiration {
         require(maxRecords in 1..1000) { "maxRecords must be between 1 and 1000." }
         Compaction.lockController(connection, topic)
         BootstrapValidity.expire(connection, topic.id)
-        val retention = topic.config.retention ?: return 0
+        val retention = topic.config.tombstoneRetention ?: return 0
         val protected = connection.prepareStatement("""
             SELECT EXISTS (SELECT 1 FROM jpgmq.group_assignments WHERE topic_id=? AND partition_id=?
                 AND bootstrap_target IS NOT NULL AND NOT bootstrap_complete AND bootstrap_valid_until IS NOT NULL)

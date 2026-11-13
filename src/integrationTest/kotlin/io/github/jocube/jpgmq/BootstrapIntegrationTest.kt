@@ -30,7 +30,7 @@ class BootstrapIntegrationTest {
     @BeforeEach
     fun initialize() {
         database=TestDatabase();source=database.dataSource();Jpgmq.initialize(source)
-        topic=transaction { Jpgmq.createTopic(it,TopicConfig("state",2,true,Duration.ofHours(1))) }
+        topic=transaction { Jpgmq.createTopic(it,TopicConfig("state", 2, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
     }
 
     @AfterEach
@@ -422,7 +422,7 @@ class BootstrapIntegrationTest {
             assertEquals(listOf("false"),app.query("SELECT has_database_privilege(current_user,current_database(),'CREATE')::text"))
             Jpgmq.initialize(ds)
             assertEquals(listOf("plpgsql"),app.query("SELECT extname FROM pg_extension ORDER BY extname"))
-            val t=transaction(ds) { Jpgmq.createTopic(it,TopicConfig("app",1,true,Duration.ofMillis(1))) }
+            val t=transaction(ds) { Jpgmq.createTopic(it,TopicConfig("app", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
             Publisher(ds,t).publish(PublishRecord("A".toByteArray(),"a".toByteArray()))
             transaction(ds) { StorageWindows.provision(it,t,1) };transaction(ds) { StorageWindows.activate(it,t,1) }
             app.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '1 second' WHERE state='sealed'")

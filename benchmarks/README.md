@@ -15,6 +15,7 @@ short duration cannot establish capacity. Run only the profile relevant to a que
 
 | Command arguments | Purpose | Bounds / cost |
 | --- | --- | --- |
+| `idle LABEL` | Empty-poll XIDs, WAL and pooled JDBC latency; small raw-layout samples | 640 measured empty polls, 8,192 records at 256 B / 1 KiB |
 | `quick` | Transactional sync and async delivery, two writers and two consumer members | 4,096 warmup + 8,192 measured records, 256-byte values |
 | `payloads` | Finite sync/async delivery at 256 B, 1 KiB and 8 KiB | Fixed per-case counts, at most 250K measured records total |
 | `sustained throughput` | Default versus throughput-oriented sync batching | 8 / 20 measured seconds; fixed record/WAL budgets |
@@ -149,8 +150,11 @@ cause. Large-payload transfer, TOAST and decoding need evidence before optimizat
 ## Maintained compacted workloads
 
 These cases use 256-B values, shared hot keys, recurring tombstones/resurrection,
-two-second retention, normal 64-MiB / one-hour rotation and two competing embedded
-maintenance handles. They intentionally offer below foreground capacity.
+a two-second seal delay and tombstone lifetime, 64-MiB / one-hour rotation and two
+competing embedded maintenance handles. They intentionally offer below foreground
+capacity. These are measured configurations, not the current default window policy:
+[rotation and idle-poll evidence](consumer-efficiency.md) explains the current limits.
+The retained rates do not qualify sustained maintenance under the larger windows.
 
 | Medium | Keys | Measured s | Published/s | Ack/s | Folded offsets/s | Sealed deficit start → end | Ack p99 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |

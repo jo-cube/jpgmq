@@ -8,18 +8,18 @@ A competing worker may have completed that job; null is not a permanent EOF sign
 The caller retains the DataSource. Borrowed connections are closed after each phase.
 
 Only compacted topics participate. Input is the oldest sealed window with uncovered
-partition offsets whose **seal age** satisfies the finite configured retention period,
+partition offsets whose **seal age** satisfies `compactionLag` (zero by default),
 using PostgreSQL time. The oldest uncovered input is selected before checking its
 age, so a non-monotonic server clock cannot cause a prefix to be skipped. This
-conservative delay protects superseded tombstones too. Unfinished [bootstrap](../bootstrap.md)
+conservative delay applies to every input record, including superseded versions. Unfinished [bootstrap](../bootstrap.md)
 targets also bound claimed partition ranges, preserving their closed replay prefix.
 Protections expire after one hour unless explicitly renewed by their owner. Each claim
 durably invalidates up to 1,000 expired protections, skipping in-flight locked rows and
 keeping their caps until those transactions finish. Only durable invalidation releases
 a cap; deadlines are not filtered directly in the range query. Expiry never completes
 bootstrap or changes group progress. See the bootstrap lifecycle for fresh-rebuild recovery.
-`retention=null` retains its established unlimited-history meaning and does not fold
-windows. Active and prepared windows are never compaction input. Publishers use their own append transaction.
+`tombstoneRetention=null` retains deletion history indefinitely without disabling folding
+or source reclamation. Active and prepared windows are never compaction input. Publishers use their own append transaction.
 
 ## Storage and bounded jobs
 
@@ -29,7 +29,7 @@ key, nullable value, encoded headers, and append timestamp. A primary key on
 `(partition_id,record_offset)` supports ordered replay. The nonunique index on
 `(partition_id,sha256(key))` narrows replacement lookups, followed by **complete bytea
 key equality**. Hashes are not identities; arbitrary binary/wide keys remain supported.
-No large payloads are included in indexes. Null values are tombstones; finite-retention
+No large payloads are included in indexes. Null values are tombstones; explicitly age-limited
 latest tombstones can expire through the separate [expiration protocol](#deletion-history).
 A partial age-ordered index supports this bounded operation.
 
@@ -82,10 +82,10 @@ claiming its replacement commit together.
 `Retention.reclaim(dataSource, topic)` is the shared internal entry point for both
 window policies; it processes at most one window. For a compacted topic it locks the
 oldest outstanding sealed/reclaiming window using the existing metadata row gate.
-A sealed window must meet its finite seal-age retention period, have complete
-partition-end/frontier metadata, have **every F[p] >= sealed end[p]**, and have no
+A sealed window must have complete partition-end/frontier metadata, have
+**every F[p] >= sealed end[p]**, and have no
 building/ready job requiring that source. Empty partitions/windows use their recorded
-ends too. Unlimited history is not reclaimed. Active/prepared or uncovered windows
+ends too. Source reclamation is independent of tombstone lifetime. Active/prepared or uncovered windows
 remain intact, and a locked oldest window cannot be skipped for a later one.
 
 `Retention.prepareReclamation(connection, topic)` stages eligibility in a caller-owned
@@ -237,7 +237,7 @@ explicit maintenance. It expires at most 1,000 latest base tombstones in one log
 partition. The connection overload stages the same operation in a caller-managed
 READ COMMITTED transaction; the caller must commit or roll back and close its connection.
 The [embedded lifecycle](maintenance.md) schedules it automatically; there is no public
-administration framework. Unlimited retention never expires
+administration framework. `tombstoneRetention=null` never expires
 tombstones. Latest non-null values survive until replaced/deleted.
 
 ## Distinct positions
@@ -267,7 +267,7 @@ can have original offsets far below H.
    through their short transaction, so deletion waits for validated operations. No
    assignment/group locks are acquired after this gate.
 4. In a new statement, select an indexed oldest prefix of at most maxRecords tombstones.
-   Delete only those whose original append age satisfies finite retention, using
+   Delete only those whose original append age satisfies `tombstoneRetention`, using
    PostgreSQL statement time and numeric age arithmetic (safe for huge durations).
 5. Publish the maximum removed offset + 1 monotonically into H; commit removal and H
    together. F, D, producer heads, group progress, and historical raw rows are unchanged.

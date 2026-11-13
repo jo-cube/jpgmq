@@ -7,6 +7,10 @@ CREATE TABLE jpgmq.topics (
     partition_count integer NOT NULL CHECK (partition_count > 0),
     compacted boolean NOT NULL,
     retention_millis bigint CHECK (retention_millis > 0),
+    compaction_lag_millis bigint NOT NULL DEFAULT 0 CHECK (compaction_lag_millis >= 0),
+    tombstone_retention_millis bigint CHECK (tombstone_retention_millis > 0),
+    CHECK ((compacted AND retention_millis IS NULL) OR
+           (NOT compacted AND compaction_lag_millis = 0 AND tombstone_retention_millis IS NULL)),
     active_window bigint NOT NULL DEFAULT 0 CHECK (active_window >= 0),
     -- Referenced below to enforce partition bounds without a trigger.
     UNIQUE (id, partition_count)

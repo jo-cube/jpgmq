@@ -490,9 +490,9 @@ class RetentionIntegrationTest {
     }
 
     @Test
-    fun `compacted unlimited and extremely long retention do not reclaim and invalid calls preserve ownership`() {
+    fun `uncovered compacted history and unexpired plain history remain intact and invalid calls preserve ownership`() {
         for ((index, config) in listOf(
-            TopicConfig("compacted", 1, compacted = true, retention = Duration.ofMillis(1)),
+            TopicConfig("compacted", 1, compacted = true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1)),
             TopicConfig("unlimited", 1),
             TopicConfig("long", 1, retention = Duration.ofMillis(Long.MAX_VALUE)),
         ).withIndex()) {

@@ -99,8 +99,9 @@ of uncertain commits. See [publishing](docs/publishing.md) and
 [consuming and recovery](docs/consuming.md) for ownership and failure contracts.
 
 Compacted topics retain the latest value per binary key, scoped to a logical
-partition. Null values are tombstones; null keys are rejected. Finite retention
-enables compaction, source-window reclamation and eventual tombstone expiration.
+partition. Null values are tombstones; null keys are rejected. `compactionLag` controls
+when sealed history can fold; latest values survive indefinitely. Tombstones also
+survive indefinitely unless `tombstoneRetention` explicitly allows expiration.
 Continuation assumes acknowledged application state still exists. Rebuilding from
 empty state requires [explicit bootstrap](docs/bootstrap.md); a cursor alone cannot
 restore it. Expired history fails explicitly rather than silently resetting progress.

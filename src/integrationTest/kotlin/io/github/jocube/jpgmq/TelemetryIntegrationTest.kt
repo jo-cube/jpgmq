@@ -231,7 +231,7 @@ class TelemetryIntegrationTest {
     }
 
     @Test fun `enabled storage maintenance instruments compaction expiration reclamation and idle backlog`() {
-        val compacted = transaction { Jpgmq.createTopic(it, TopicConfig("compacted", 1, true, Duration.ofMillis(1))) }
+        val compacted = transaction { Jpgmq.createTopic(it, TopicConfig("compacted", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
         Publisher(source, compacted).publish(listOf(PublishRecord(byteArrayOf(1), byteArrayOf(1)), PublishRecord(null, byteArrayOf(2))))
         transaction { StorageWindows.provision(it, compacted, 1); StorageWindows.activate(it, compacted, 1) }
         database.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '1 day' WHERE state='sealed'")

@@ -26,7 +26,7 @@ class TombstoneExpirationIntegrationTest {
     @BeforeEach
     fun initialize() {
         database = TestDatabase(); source = database.dataSource(); Jpgmq.initialize(source)
-        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, Duration.ofHours(1))) }
+        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
     }
 
     @AfterEach
@@ -74,11 +74,11 @@ class TombstoneExpirationIntegrationTest {
     }
 
     @Test
-    fun `unlimited and noncompacted topics keep their established policies`() {
+    fun `unlimited tombstone lifetime permits compaction while plain topics reject expiration`() {
         val unlimited = transaction { Jpgmq.createTopic(it, TopicConfig("forever", 1, true)) }
         Publisher(source, unlimited).publish(PublishRecord(null, byteArrayOf(1)))
         transaction { StorageWindows.provision(it, unlimited, 1) }; transaction { StorageWindows.activate(it, unlimited, 1) }
-        assertNull(Compaction.compact(source, unlimited))
+        assertNotNull(Compaction.compact(source, unlimited))
         assertEquals(0, TombstoneExpiration.expire(source, unlimited, 0))
         assertNull(PartitionReader(source, unlimited).use { it.read(0, 0).records.single().value })
         val plain = transaction { Jpgmq.createTopic(it, TopicConfig("plain", 1)) }
@@ -230,7 +230,7 @@ class TombstoneExpirationIntegrationTest {
         assertEquals(1, expire(1))
         assertEquals(0L, boundary()); assertEquals(1L, boundary(1))
         assertEquals(listOf("1", "0"), positions())
-        val other = transaction { Jpgmq.createTopic(it, TopicConfig("other", 1, true, Duration.ofMillis(1))) }
+        val other = transaction { Jpgmq.createTopic(it, TopicConfig("other", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
         Publisher(source, other).publish(PublishRecord(null, byteArrayOf(1)))
         transaction { StorageWindows.provision(it, other, 1) }; transaction { StorageWindows.activate(it, other, 1) }
         database.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '1 day' WHERE topic_id=${other.id} AND state='sealed'")

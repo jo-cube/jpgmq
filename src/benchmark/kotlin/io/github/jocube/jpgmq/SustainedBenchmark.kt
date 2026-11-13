@@ -81,8 +81,7 @@ internal object SustainedBenchmark {
                 val databaseVersion=b.scalar(pool,"SHOW server_version")
                 List(12) { pool.connection }.forEach(java.sql.Connection::close)
                 val topic=pool.connection.use { c -> c.autoCommit=false
-                    Jpgmq.createTopic(c,TopicConfig("sustained",partitions,case.maintenance,
-                        if(case.maintenance)Duration.ofSeconds(2) else null)).also { c.commit() }
+                    Jpgmq.createTopic(c,TopicConfig("sustained", partitions, case.maintenance, compactionLag = if (case.maintenance) Duration.ofSeconds(2) else Duration.ZERO, tombstoneRetention = if (case.maintenance) Duration.ofSeconds(2) else null)).also { c.commit() }
                 }
                 val reader=InMemoryMetricReader.create()
                 val sdk=OpenTelemetrySdk.builder().setMeterProvider(SdkMeterProvider.builder().registerMetricReader(reader).build())

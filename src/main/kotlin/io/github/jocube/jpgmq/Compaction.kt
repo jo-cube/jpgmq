@@ -153,7 +153,7 @@ internal object Compaction {
         val range = connection.prepareStatement("""
             SELECT window_id,partition_id,start_offset,end_offset FROM (
                 SELECT w.window_id,e.partition_id,f.next_offset AS start_offset,least(e.next_offset,cap.target) AS end_offset,
-                       w.sealed_at,t.retention_millis
+                       w.sealed_at,t.compaction_lag_millis
                 FROM jpgmq.storage_windows w
                 JOIN jpgmq.window_partition_ends e USING(topic_id,window_id)
                 JOIN jpgmq.compaction_frontiers f USING(topic_id,partition_id)
@@ -166,7 +166,7 @@ internal object Compaction {
                 WHERE w.topic_id=? AND w.state='sealed' AND f.next_offset<least(e.next_offset,cap.target)
                 ORDER BY w.window_id,e.partition_id LIMIT 1
             ) oldest
-            WHERE retention_millis IS NOT NULL AND extract(epoch FROM (clock_timestamp()-sealed_at))*1000>=retention_millis
+            WHERE extract(epoch FROM (clock_timestamp()-sealed_at))*1000>=compaction_lag_millis
         """.trimIndent()).use { statement ->
             statement.setLong(1, topic.id)
             statement.executeQuery().use { rows ->
@@ -201,13 +201,16 @@ internal object Compaction {
         return connection.prepareStatement("""
             SELECT s.*,current_setting('transaction_isolation') AS isolation FROM jpgmq.compaction_state s JOIN jpgmq.topics t ON t.id=s.topic_id
             WHERE s.topic_id=? AND t.name=? AND t.partition_count=? AND t.compacted
-              AND t.retention_millis IS NOT DISTINCT FROM ? FOR UPDATE OF s
+              AND t.retention_millis IS NOT DISTINCT FROM ?
+              AND t.compaction_lag_millis=? AND t.tombstone_retention_millis IS NOT DISTINCT FROM ? FOR UPDATE OF s
         """.trimIndent()).use { statement ->
             statement.setLong(1, topic.id)
             statement.setString(2, topic.config.name)
             statement.setInt(3, topic.config.partitionCount)
             val retention = topic.config.retention
             if (retention == null) statement.setNull(4, java.sql.Types.BIGINT) else statement.setLong(4, retention.toMillis())
+            statement.setLong(5, topic.config.compactionLag.toMillis())
+            statement.setObject(6, topic.config.tombstoneRetention?.toMillis(), java.sql.Types.BIGINT)
             statement.executeQuery().use { rows ->
                 require(rows.next()) { "Compacted topic ${topic.id} is absent or its definition does not match." }
                 require(rows.getString("isolation") == "read committed") { "Compaction publication requires READ COMMITTED isolation." }

@@ -91,7 +91,8 @@ internal object StorageWindows {
         return connection.prepareStatement("""
             SELECT active_window, current_setting('transaction_isolation') FROM jpgmq.topics
             WHERE id = ? AND name = ? AND partition_count = ? AND compacted = ?
-                AND retention_millis IS NOT DISTINCT FROM ? ${if (lock) "FOR NO KEY UPDATE" else ""}
+                AND retention_millis IS NOT DISTINCT FROM ?
+                AND compaction_lag_millis = ? AND tombstone_retention_millis IS NOT DISTINCT FROM ? ${if (lock) "FOR NO KEY UPDATE" else ""}
         """.trimIndent()).use { statement ->
             statement.setLong(1, topic.id)
             statement.setString(2, topic.config.name)
@@ -99,6 +100,8 @@ internal object StorageWindows {
             statement.setBoolean(4, topic.config.compacted)
             val retention = topic.config.retention?.toMillis()
             if (retention == null) statement.setNull(5, Types.BIGINT) else statement.setLong(5, retention)
+            statement.setLong(6, topic.config.compactionLag.toMillis())
+            statement.setObject(7, topic.config.tombstoneRetention?.toMillis(), java.sql.Types.BIGINT)
             statement.executeQuery().use { rows ->
                 require(rows.next()) { "Topic ${topic.id} is absent or its definition does not match this database." }
                 require(rows.getString(2) == "read committed") { "Window management requires READ COMMITTED isolation." }

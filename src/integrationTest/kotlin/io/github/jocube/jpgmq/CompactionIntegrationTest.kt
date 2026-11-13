@@ -26,7 +26,7 @@ class CompactionIntegrationTest {
         database = TestDatabase()
         source = database.dataSource()
         Jpgmq.initialize(source)
-        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, Duration.ofHours(1))) }
+        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
     }
 
     @AfterEach
@@ -145,7 +145,7 @@ class CompactionIntegrationTest {
     }
 
     @Test
-    fun `unsealed young unlimited and noncompacted inputs are preserved`() {
+    fun `unsealed young and noncompacted inputs are preserved while unlimited tombstones still compact`() {
         publish(0, "a", "A")
         assertNull(Compaction.compact(source, topic))
         transaction { StorageWindows.provision(it, topic, 1) }
@@ -156,7 +156,7 @@ class CompactionIntegrationTest {
         transaction { StorageWindows.provision(it, unlimited, 1) }
         transaction { StorageWindows.activate(it, unlimited, 1) }
         database.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '100 years' WHERE topic_id=${unlimited.id} AND state='sealed'")
-        assertNull(Compaction.compact(source, unlimited))
+        assertNotNull(Compaction.compact(source, unlimited))
         val plain = transaction { Jpgmq.createTopic(it, TopicConfig("plain", 1)) }
         Publisher(source, plain).publish(PublishRecord(byteArrayOf(3)))
         assertThrows(IllegalArgumentException::class.java) { Compaction.prepare(source, plain) }
@@ -285,7 +285,7 @@ class CompactionIntegrationTest {
                     awaitBlocked("blocked-compaction", pid(first))
                     assertFalse(second.isDone)
                     publish(1, "active", "append")
-                    val other = transaction { Jpgmq.createTopic(it, TopicConfig("other", 1, true, Duration.ofHours(1))) }
+                    val other = transaction { Jpgmq.createTopic(it, TopicConfig("other", 1, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
                     Publisher(source, other).publish(PublishRecord(byteArrayOf(1), byteArrayOf(1)))
                     transaction { StorageWindows.provision(it,other,1) }
                     transaction { StorageWindows.activate(it,other,1) }
@@ -421,8 +421,8 @@ class CompactionIntegrationTest {
     }
 
     @Test
-    fun `readiness failure rolls back candidates and enormous finite retention does not overflow`() {
-        val huge = transaction { Jpgmq.createTopic(it,TopicConfig("huge",1,true,Duration.ofMillis(Long.MAX_VALUE))) }
+    fun `readiness failure rolls back candidates and enormous compaction lag does not overflow`() {
+        val huge = transaction { Jpgmq.createTopic(it,TopicConfig("huge", 1, true, compactionLag = Duration.ofMillis(Long.MAX_VALUE), tombstoneRetention = Duration.ofMillis(Long.MAX_VALUE))) }
         Publisher(source,huge).publish(PublishRecord(byteArrayOf(1),byteArrayOf(1)))
         transaction { StorageWindows.provision(it,huge,1) }
         transaction { StorageWindows.activate(it,huge,1) }

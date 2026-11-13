@@ -42,7 +42,7 @@ class TopicOffsetsIntegrationTest {
 
     @Test
     fun `topics have stable identities complete partitions and exact settings`() {
-        val config = TopicConfig("Events", 3, true, Duration.ofMillis(Long.MAX_VALUE))
+        val config = TopicConfig("Events", 3, true, compactionLag = Duration.ofMillis(Long.MAX_VALUE), tombstoneRetention = Duration.ofMillis(Long.MAX_VALUE))
         val topic = topic(config)
         assertTrue(topic.id > 0)
         assertEquals(config, topic.config)

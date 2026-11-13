@@ -104,7 +104,7 @@ private fun fencingRecovery(source: DataSource, topic: Topic, group: GroupConfig
 }
 
 private fun bootstrap(source: DataSource) {
-    val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("state", 2, true, Duration.ofDays(7))) }
+    val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("state", 2, compacted = true)) }
     Publisher(source, topic).publish(listOf(
         PublishRecord("old".toByteArray(), "a".toByteArray(), partition = 0),
         PublishRecord(null, "a".toByteArray(), partition = 0),

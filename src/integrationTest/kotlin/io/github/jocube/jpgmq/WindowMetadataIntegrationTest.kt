@@ -222,7 +222,7 @@ class WindowMetadataIntegrationTest {
     }
 
     private fun topic(name: String,compacted: Boolean=false,partitions: Int=2)=transaction {
-        Jpgmq.createTopic(it,TopicConfig(name,partitions,compacted,Duration.ofMillis(1)))
+        Jpgmq.createTopic(it,TopicConfig(name,partitions,compacted, retention = if (compacted) null else Duration.ofMillis(1), compactionLag = if (compacted) Duration.ofMillis(1) else Duration.ZERO, tombstoneRetention = if (compacted) Duration.ofMillis(1) else null))
     }
     private fun publish(topic: Topic,key: Int)=Publisher(source,topic).publish(PublishRecord(byteArrayOf(key.toByte()),byteArrayOf(key.toByte()),partition=0))
     private fun rotate(topic: Topic,window: Long) {

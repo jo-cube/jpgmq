@@ -57,7 +57,7 @@ internal object PostgresArchitectureProbe {
                 val wal = lsn(pool)
                 val began = System.nanoTime()
                 val windows = listOf(false, true).associate { compacted ->
-                    val topic = transaction(pool) { Jpgmq.createTopic(it, TopicConfig("windows-$compacted", 2, compacted, Duration.ofMillis(1))) }
+                    val topic = transaction(pool) { Jpgmq.createTopic(it, TopicConfig("windows-$compacted", 2, compacted, retention = if (compacted) null else Duration.ofMillis(1), compactionLag = if (compacted) Duration.ofMillis(1) else Duration.ZERO, tombstoneRetention = if (compacted) Duration.ofMillis(1) else null)) }
                     compacted.toString() to windows(pool, topic)
                 }
                 val topic = transaction(pool) { Jpgmq.createTopic(it, TopicConfig("locking", 8)) }
@@ -265,7 +265,7 @@ internal object PostgresArchitectureProbe {
     }
 
     private fun candidates(source: DataSource): Map<String, Any?> {
-        val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("candidates", 1, true, Duration.ofMillis(1))) }
+        val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("candidates", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
         val counted = DeliveryBenchmark.CountedSource(source)
         val publisher = Publisher(source, topic)
         val records = List(4096) { n -> PublishRecord(ByteArray(256) { 2 }, byteArrayOf((n / 256).toByte(), n.toByte()), partition = 0) }
@@ -315,7 +315,7 @@ internal object PostgresArchitectureProbe {
     }
 
     private fun memoryCandidates(source: DataSource): Map<String, Any?> {
-        val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("memory-candidates", 1, true, Duration.ofMillis(1))) }
+        val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("memory-candidates", 1, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
         val memory = MemoryCandidates(source)
         val counted = DeliveryBenchmark.CountedSource(memory)
         val publisher = Publisher(source, topic)
