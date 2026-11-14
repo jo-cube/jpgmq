@@ -16,7 +16,9 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import io.opentelemetry.sdk.trace.samplers.Sampler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -262,18 +264,53 @@ class TelemetryIntegrationTest {
         assertEquals(4L, counter("jpgmq.maintenance.work")) // two affected keys, one window, one tombstone.
     }
 
-    @Test fun `caller scope cancellation settles receipts without owning SDK or leaving current spans`() = runBlocking<Unit> {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `caller scope cancellation settles active and queued receipts without owning SDK or leaving current spans`(queueSecond: Boolean) = runBlocking<Unit> {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gated = object : DataSource by source {
+            override fun getConnection(): Connection {
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                return source.connection
+            }
+        }
         val parent = Job()
-        val producer = AsyncPublisher(source, topic, AsyncPublisherConfig(linger = Duration.ofSeconds(30)), CoroutineScope(parent))
-        val receipt = producer.submit(PublishRecord(byteArrayOf(1)))
-        parent.cancelAndJoin(); producer.abort()
-        assertTrue(receipt.isCompleted)
-        val failed = assertThrows(PublicationException::class.java) { runBlocking { receipt.await() } }
-        assertEquals(PublicationOutcome.NOT_COMMITTED, failed.outcome)
-        assertEquals(1L, counter("jpgmq.producer.unattempted.messages"))
-        assertFalse(Span.current().spanContext.isValid)
-        val alive = sdk.getTracer("application").spanBuilder("still alive").startSpan(); alive.end()
-        assertTrue(spans.finishedSpanItems.any { it.name == "still alive" })
+        val producer = AsyncPublisher(gated, topic, AsyncPublisherConfig(maxBatchRecords = 1), CoroutineScope(parent))
+        try {
+            val active = producer.submit(PublishRecord(byteArrayOf(1)))
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "Publisher did not select the batch")
+            // The first batch is pinned at acquisition, so the optional second record
+            // must stay queued. Linger alone cannot establish this during cancellation.
+            val queued = if (queueSecond) producer.submit(PublishRecord(byteArrayOf(2))) else null
+            parent.cancel()
+            // Set the abort fence before letting the borrowed connection reach JDBC work.
+            val stopped = async(start = CoroutineStart.UNDISPATCHED) { producer.abort() }
+            release.countDown()
+            stopped.await(); parent.join()
+            for (receipt in listOfNotNull(active, queued)) {
+                assertTrue(receipt.isCompleted)
+                val failed = assertThrows(PublicationException::class.java) { runBlocking { receipt.await() } }
+                assertEquals(PublicationOutcome.NOT_COMMITTED, failed.outcome)
+                if (receipt === queued) assertNull(failed.sqlState)
+            }
+            assertEquals(1L, counter("jpgmq.operation.errors"))
+            if (queueSecond) assertEquals(1L, counter("jpgmq.producer.unattempted.messages"))
+            else assertTrue(metrics.collectAllMetrics().none { it.name == "jpgmq.producer.unattempted.messages" })
+            val send = spans.finishedSpanItems.single { it.name == "publish telemetry" }
+            assertEquals("publication_not_committed", send.attributes.get(AttributeKey.stringKey("error.type")))
+            assertEquals(StatusCode.ERROR, send.status.statusCode)
+            assertFalse(Span.current().spanContext.isValid)
+            assertEquals(listOf("0"), database.query("SELECT count(*) FROM jpgmq.topic_${topic.id}"))
+            source.assertReleased()
+            val alive = sdk.getTracer("application").spanBuilder("still alive").startSpan(); alive.end()
+            assertTrue(spans.finishedSpanItems.any { it.name == "still alive" })
+        } finally {
+            release.countDown()
+            producer.abort()
+            parent.cancelAndJoin()
+        }
     }
 
     private fun consumer() = Consumer(source, topic, GroupConfig("group", InitialOffset.EARLIEST)).also(consumers::add)
