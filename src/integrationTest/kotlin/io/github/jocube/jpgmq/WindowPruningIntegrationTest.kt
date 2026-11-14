@@ -258,7 +258,7 @@ class WindowPruningIntegrationTest {
     }
 
     private fun topic(compacted: Boolean = false, name: String = "pruning") = transaction {
-        Jpgmq.createTopic(it, TopicConfig(name, 2, compacted, Duration.ofMillis(1)))
+        Jpgmq.createTopic(it, TopicConfig(name, 2, compacted, retention = if (compacted) null else Duration.ofMillis(1), compactionLag = if (compacted) Duration.ofMillis(1) else Duration.ZERO, tombstoneRetention = if (compacted) Duration.ofMillis(1) else null))
     }
     private fun publish(topic: Topic, partition: Int, count: Int) = Publisher(source, topic).publish(List(count) { PublishRecord(byteArrayOf(1), partition = partition) })
     private fun keyed(topic: Topic, key: String, value: String?) = Publisher(source, topic).publish(PublishRecord(value?.toByteArray(), key.toByteArray(), partition = 0))

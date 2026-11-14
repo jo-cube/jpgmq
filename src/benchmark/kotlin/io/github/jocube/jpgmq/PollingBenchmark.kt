@@ -32,7 +32,7 @@ internal object PollingBenchmark {
                 Jpgmq.initialize(pool)
                 val head = lsn(pool)
                 val results = if (args.single() == "plans") listOf(false, true).associate { compacted ->
-                    val topic = transaction(pool) { Jpgmq.createTopic(it, TopicConfig("plans-$compacted", 2, compacted, Duration.ofMillis(1))) }
+                    val topic = transaction(pool) { Jpgmq.createTopic(it, TopicConfig("plans-$compacted", 2, compacted, retention = if (compacted) null else Duration.ofMillis(1), compactionLag = if (compacted) Duration.ofMillis(1) else Duration.ZERO, tombstoneRetention = if (compacted) Duration.ofMillis(1) else null)) }
                     compacted.toString() to plans(pool, topic)
                 } else listOf(true, false).associate { legacy -> legacy.toString() to delivery(pool, legacy) }
                 val report = mapOf("profile" to args.single(), "results" to results, "wal_bytes" to wal(pool, head),

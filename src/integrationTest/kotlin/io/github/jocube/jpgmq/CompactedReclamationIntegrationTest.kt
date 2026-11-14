@@ -29,7 +29,7 @@ class CompactedReclamationIntegrationTest {
         database=TestDatabase()
         source=database.dataSource()
         Jpgmq.initialize(source)
-        topic=transaction { Jpgmq.createTopic(it,TopicConfig("state",3,true,Duration.ofHours(1))) }
+        topic=transaction { Jpgmq.createTopic(it,TopicConfig("state", 3, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
     }
 
     @AfterEach
@@ -104,17 +104,17 @@ class CompactedReclamationIntegrationTest {
     }
 
     @Test
-    fun `empty windows respect eligibility and unlimited history is not silently reinterpreted`() {
+    fun `fully covered empty windows reclaim independently of tombstone lifetime`() {
         rotate(1)
-        assertFalse(Retention.reclaim(source,topic))
-        expire()
         assertTrue(Retention.reclaim(source,topic))
+        expire()
+        assertFalse(Retention.reclaim(source,topic))
         assertTrue(read(0).isEmpty())
         val unlimited=transaction { Jpgmq.createTopic(it,TopicConfig("unlimited",1,true)) }
         transaction { StorageWindows.provision(it,unlimited,1) }
         transaction { StorageWindows.activate(it,unlimited,1) }
         expire(unlimited)
-        assertFalse(Retention.reclaim(source,unlimited))
+        assertTrue(Retention.reclaim(source,unlimited))
         assertEquals(listOf("0","0","0"),floors())
     }
 

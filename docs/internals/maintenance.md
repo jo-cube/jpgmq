@@ -36,12 +36,33 @@ bootstrap protections are invalidated through existing compaction/expiration ent
 points, including on otherwise idle topics. No consumer-lag check gates reclamation.
 
 Busy cycles that made progress wait 100 ms; idle cycles wait five seconds. A no-op
-hint gets the idle delay, not an unbounded busy loop. Nonempty active windows rotate
-after **one hour** or at least **64 MiB of total relation storage** (heap, indexes,
-TOAST). Prepared successors are recovered even after interruption. Empty active
+hint gets the idle delay, not an unbounded busy loop. Plain nonempty windows rotate
+after `clamp(retention / 64, one hour, one day)`; unlimited plain topics use one day.
+A 256 GiB total-relation backstop bounds individual plain windows. Compacted nonempty
+windows rotate after fifteen minutes or 1 GiB, whichever is observed first, so sealed
+input becomes available without excessive small-window DDL. Sizes include heap,
+indexes and TOAST. Scheduling and in-flight writes can overshoot these targets.
+The plain 256 GiB backstop deliberately trades coarser reclamation for fewer attached
+children and less DDL. Reducing it to 64 GiB would quadruple size-triggered rotations:
+the measured 1-KiB layout at 40K/s projects about 440 seven-day children rather than
+110. This is a policy trade-off, not a validated 256 GiB detach/drop latency or storage
+capacity claim. Capacity planning must allow for an active window and delayed cleanup.
+Prepared successors are recovered even after interruption. Empty active
 windows do not rotate; after sealing a low-volume window, its empty successor stays
 idle until publishing resumes. Retention remains a minimum lifetime; rotation,
 whole-window eligibility, and scheduling may delay expiration further.
+
+Time-based plain rotation aims at about 25 children for one-day retention and 65
+for seven-day retention, plus maintenance backlog. The byte backstop can exceed those
+counts at high ingestion rates; it is not a 64-window cap. Whole-window retention can
+keep a record for up to roughly retention plus one window interval before scheduling
+lag. Unlimited plain history grows by at least one child per nonempty day and retains
+all data. Compacted child count depends on compaction lag, bootstrap caps and actual
+fold/reclaim capacity, not tombstone lifetime. Larger physical windows do not enlarge
+the 10,000-record / 8 MiB compaction-job bounds.
+Even with zero compaction lag, a low-volume compacted record can wait for the
+fifteen-minute physical seal; configured lag starts at that seal, before scheduling
+and bootstrap delays. Reads continue from the append log while folding is pending.
 
 A partition scan cursor advances across cycles, so young/empty partitions do not
 prevent checking later partitions. Completed passes persist it; idle probes advance
@@ -116,7 +137,7 @@ No superuser, extensions, privileged monitoring, tuning, or external service is 
 Ordinary ownership of jpgmq objects is required. Raw long-running database transactions
 can still delay partition DDL; timeouts/backoff keep the worker from waiting forever
 in one attempt. Continuous backlog, very large partition counts, and slow storage can
-outpace this modest budget. Unlimited retention grows storage/catalogs intentionally.
+outpace this modest budget. Unlimited plain retention grows storage/catalogs intentionally.
 All processes sharing the schema must run the same library version. See [deletion-history validity](storage.md#deletion-history) and
 [performance evidence](../../benchmarks/README.md).
 

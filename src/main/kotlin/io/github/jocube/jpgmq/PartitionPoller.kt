@@ -27,6 +27,7 @@ internal class PartitionPoller(
     private var start = 0
 
     val hasPendingBootstrap: Boolean get() = targets.isNotEmpty()
+    val positions: Map<Int, Long> get() = cursors
 
     init {
         require(cursors.isNotEmpty()) { "At least one logical partition is required." }

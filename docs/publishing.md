@@ -4,8 +4,19 @@ Create a topic with `Jpgmq.createTopic(connection, TopicConfig(...))` inside a s
 caller-managed READ COMMITTED transaction. Commit or roll back and close the connection
 yourself. Names and configuration are fixed: matching repeated creation returns the
 same database identity, while a conflicting definition fails. Logical partition count
-is positive and independent of physical storage windows. Finite retention is a minimum
-lifetime, rounded to complete eligible windows; `null` retains unlimited history.
+is positive and independent of physical storage windows.
+
+For plain topics, `retention` is a minimum record lifetime, rounded to complete eligible
+windows; `null` retains unlimited history. Compacted topics instead use `compactionLag`
+(default zero) as the minimum seal age before folding and `tombstoneRetention` (default
+`null`, indefinite) as the minimum original append age before deletion-history expiration.
+Set `compacted=true` and leave `retention=null`. Latest live values survive indefinitely;
+fully folded source windows are reclaimable independently of tombstone lifetime.
+Compaction still requires a sealed physical window: zero lag does not fold active-window
+records immediately. At low volume, the fifteen-minute rotation target comes first;
+at higher volume, the 1 GiB target can seal sooner. Configured lag is added after sealing,
+and scheduling or bootstrap protection can delay publication further.
+Changing any persisted setting requires a new topic name.
 
 ## Synchronous batches and routing
 
@@ -31,8 +42,11 @@ needs no close; the application owns its DataSource.
 Non-null keys use MurmurHash3 x86_32, seed 0, mapped by
 `Integer.remainderUnsigned(hash, partitionCount)`. Null keys round-robin from a
 randomized per-publisher starting partition. `PublishRecord.partition` overrides
-routing. Compacted topics reject null keys; null values are tombstones. Binary
-headers preserve order and repeated names.
+routing, including for compacted topics. Compacted identity is `(topic, partition,
+complete binary key)`: overriding the hash partition can retain independent values
+for the same key. Keep a key on its hash partition for one representative per topic.
+Compacted topics reject null keys; null values are tombstones. Binary headers preserve
+order and repeated names.
 
 Input arrays, header lists and their buffers are borrowed until synchronous publish
 returns, including exceptional completion. Keep them stable during the call.

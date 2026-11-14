@@ -314,7 +314,7 @@ class MixedWorkloadIntegrationTest {
         worker.close(); assertEquals("0", scalar("SELECT count(*) FROM jpgmq.maintenance_topics WHERE owner_id IS NOT NULL"))
     }
 
-    private fun topic(name: String, compacted: Boolean, retention: Duration) = transaction { Jpgmq.createTopic(it, TopicConfig(name, 4, compacted, retention)) }
+    private fun topic(name: String, compacted: Boolean, retention: Duration) = transaction { Jpgmq.createTopic(it, TopicConfig(name, 4, compacted, retention = if (compacted) null else retention, compactionLag = if (compacted) retention else Duration.ZERO, tombstoneRetention = if (compacted) retention else null)) }
     private fun close(consumer: Consumer) { try { consumer.close() } catch (_: ConsumerFailedException) { } }
     private fun scalar(sql: String) = database.query(sql).single()
     private fun relationSizes() = scalar("SELECT sum(pg_relation_size(c.oid))||':'||sum(pg_indexes_size(c.oid))||':'||sum(pg_total_relation_size(c.oid)-pg_relation_size(c.oid)-pg_indexes_size(c.oid)) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='jpgmq' AND c.relkind='r'")

@@ -36,20 +36,33 @@ public class Consumer private constructor(
     group: GroupConfig,
     scope: CoroutineScope?,
     private val bootstrapMode: BootstrapMode,
+    private val processingTimeout: Duration,
 ) : AutoCloseable {
-    public constructor(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null) :
-        this(dataSource, topic, group, scope, BootstrapMode.CONTINUE)
+    public constructor(
+        dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
+        processingTimeout: Duration = Duration.ofMinutes(5),
+    ) : this(dataSource, topic, group, scope, BootstrapMode.CONTINUE, processingTimeout)
 
     public companion object {
         /** Starts a new rebuild from empty application state; all group partitions must be inactive. */
-        public fun bootstrap(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null): Consumer =
-            Consumer(dataSource, topic, group, scope, BootstrapMode.START)
+        public fun bootstrap(
+            dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
+            processingTimeout: Duration = Duration.ofMinutes(5),
+        ): Consumer = Consumer(dataSource, topic, group, scope, BootstrapMode.START, processingTimeout)
 
         /** Caller confirms materialized state is available and coordinates its writes across assigned owners. */
-        public fun resumeBootstrap(dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null): Consumer =
-            Consumer(dataSource, topic, group, scope, BootstrapMode.RESUME)
+        public fun resumeBootstrap(
+            dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
+            processingTimeout: Duration = Duration.ofMinutes(5),
+        ): Consumer = Consumer(dataSource, topic, group, scope, BootstrapMode.RESUME, processingTimeout)
     }
 
+    private val processingTimeoutNanos = processingTimeout.let {
+        require(it >= Duration.ofMillis(1) && it <= Duration.ofNanos(Long.MAX_VALUE)) {
+            "Processing timeout must be between 1 ms and Long.MAX_VALUE nanoseconds."
+        }
+        it.toNanos()
+    }
     private val lifecycle = SupervisorJob(scope?.coroutineContext?.get(Job))
     private val maintenanceScope = CoroutineScope((scope?.coroutineContext ?: EmptyCoroutineContext) + Dispatchers.IO + lifecycle)
     private val closed = AtomicBoolean()
@@ -64,6 +77,8 @@ public class Consumer private constructor(
     private var assigned: Map<Int, Long> = emptyMap()
     @Volatile private var poller: PartitionPoller? = null
     private var pending: ConsumerBatch? = null
+    private var idle = false
+    @Volatile private var processingStarted: Long? = null
 
     public val memberId: UUID get() = membership.id
     public val failure: Throwable? get() = failed.get()
@@ -102,8 +117,19 @@ public class Consumer private constructor(
         // Enter the finally block even if the supplied scope is cancelled during construction.
         maintenance = maintenanceScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
+                val heartbeatNanos = maxOf(1, group.lease.toMillis() / 3) * 1_000_000
+                var heartbeatAt = System.nanoTime()
                 while (isActive) {
-                    delay(maxOf(1, group.lease.toMillis() / 3))
+                    delay(maxOf(1, minOf(group.lease.toMillis(), processingTimeout.toMillis()) / 3))
+                    if (operation.tryLock()) {
+                        try { ensureRunning(); checkProcessingDeadline() } finally { operation.unlock() }
+                    } else if (processingStarted?.let { System.nanoTime() - it >= processingTimeoutNanos } == true) {
+                        // A paused foreground call must not keep renewing overdue ownership.
+                        // Its transaction may finish; database lease expiry remains the backstop.
+                        continue
+                    }
+                    // Short processing deadlines need only an in-memory check, not more heartbeats.
+                    if (System.nanoTime() - heartbeatAt < heartbeatNanos) continue
                     runInterruptible(Dispatchers.IO) {
                         transaction { connection ->
                             if (ConsumerGroups.heartbeat(connection, membership) == null) {
@@ -112,6 +138,7 @@ public class Consumer private constructor(
                         }
                         transaction { ConsumerGroups.reconcile(it, definition) }
                     }
+                    heartbeatAt = System.nanoTime()
                 }
             } catch (_: CancellationException) {
                 // Cancellation is handled by the same cleanup path as explicit close.
@@ -149,7 +176,8 @@ public class Consumer private constructor(
         while (true) {
             ensureRunning()
             val batch = try {
-                transaction { connection -> readBatch(connection, limits) }
+                if (idle && verifiedEmpty()) ConsumerBatch(emptyList(), origin, emptyMap())
+                else transaction { connection -> readBatch(connection, limits) }
             } catch (_: StaleOwnershipException) {
                 resetPolling()
                 // Membership can expire between assignment discovery and first initialization.
@@ -182,8 +210,11 @@ public class Consumer private constructor(
                 operationalFailure(error)
                 throw error
             }
-            if (batch.records.isNotEmpty() || batch.bootstrapCompletions.isNotEmpty()) {
+            ensureRunning()
+            idle = batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()
+            if (!idle) {
                 pending = batch
+                processingStarted = System.nanoTime()
                 return@foreground batch
             }
             val remaining = waitNanos - (System.nanoTime() - started)
@@ -288,6 +319,7 @@ public class Consumer private constructor(
         connection.prepareStatement("""
             SELECT 1 FROM jpgmq.topics WHERE id = ? AND name = ? AND partition_count = ?
                 AND compacted = ? AND retention_millis IS NOT DISTINCT FROM ?
+                AND compaction_lag_millis = ? AND tombstone_retention_millis IS NOT DISTINCT FROM ?
         """.trimIndent()).use { statement ->
             statement.setLong(1, topic.id)
             statement.setString(2, topic.config.name)
@@ -295,6 +327,8 @@ public class Consumer private constructor(
             statement.setBoolean(4, topic.config.compacted)
             val retention = topic.config.retention?.toMillis()
             if (retention == null) statement.setNull(5, java.sql.Types.BIGINT) else statement.setLong(5, retention)
+            statement.setLong(6, topic.config.compactionLag.toMillis())
+            statement.setObject(7, topic.config.tombstoneRetention?.toMillis(), java.sql.Types.BIGINT)
             statement.executeQuery().use { rows ->
                 require(rows.next()) { "Topic ${topic.id} is absent or its definition does not match this database." }
             }
@@ -306,6 +340,7 @@ public class Consumer private constructor(
         if (pending === batch) {
             poller?.acknowledgeBootstrap(batch.bootstrapCompletions)
             pending = null
+            processingStarted = null
         }
     }
 
@@ -313,6 +348,7 @@ public class Consumer private constructor(
         check(operation.tryLock()) { "Concurrent poll/commit calls on one consumer are not supported." }
         try {
             ensureRunning()
+            checkProcessingDeadline()
             return block()
         } finally { operation.unlock() }
     }
@@ -322,6 +358,19 @@ public class Consumer private constructor(
         failed.get()?.let { throw ConsumerFailedException(it) }
         lifecycle.ensureActive()
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Consumer operation interrupted.")
+    }
+
+    // Called under the foreground lock: acknowledgement cannot race an old timer observation.
+    private fun checkProcessingDeadline() {
+        processingStarted?.let { started ->
+            if (System.nanoTime() - started >= processingTimeoutNanos) {
+                val error = ProcessingTimeoutException(processingTimeout)
+                rememberFailure(error)
+                lifecycle.cancel()
+                wakeup.release()
+                throw ConsumerFailedException(error)
+            }
+        }
     }
 
     private fun operationalFailure(error: Throwable) {
@@ -341,9 +390,21 @@ public class Consumer private constructor(
     }
 
     private fun resetPolling() {
+        idle = false
+        processingStarted = null
         poller?.close()
         poller = null
         assigned = emptyMap()
+    }
+
+    private fun verifiedEmpty(): Boolean = dataSource.connection.use { connection ->
+        connections.add(connection)
+        try {
+            ensureRunning()
+            require(connection.autoCommit) { "Consumer requires clean independent auto-commit connections." }
+            connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+            EmptyPoll.verified(connection, membership, assigned, poller?.positions ?: emptyMap())
+        } finally { connections.remove(connection) }
     }
 
     private fun <T> transaction(committing: Boolean = false, cleanup: Boolean = false, action: (Connection) -> T): T {
@@ -368,6 +429,7 @@ public class Consumer private constructor(
                 """.trimIndent())
             }
             val result = action(borrowed)
+            if (committing) checkProcessingDeadline()
             if (!cleanup) ensureRunning()
             outcome = ConsumerCommitOutcome.UNKNOWN
             try { borrowed.commit() } catch (error: SQLException) {

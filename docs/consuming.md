@@ -27,7 +27,11 @@ contents are mutable and owned by the result. They cannot change private commit
 boundaries or stored data. `ConsumerRecord` has identity equality, not deep binary
 equality. Apply records in partition order when materializing keyed state.
 
-Polling discovers assignments and reads under one short ownership-fenced transaction.
+Record delivery discovers assignments and reads under one short ownership-fenced
+transaction. After an empty poll, a single read-only statement can verify unchanged
+membership, generations, durable positions and replay validity at the committed end.
+It returns no records and advances nothing. Any pending bootstrap, changed metadata,
+new data or uncertainty takes the locked path; the first poll is always authoritative.
 Reassignment waits for its completion; a returned batch can become stale immediately
 afterwards. Commit revalidates membership/generations and progress atomically across
 its included partitions. A revoked batch throws `OwnershipLostException` and discards
@@ -50,6 +54,22 @@ across application work/poll waits. Allow capacity for up to two concurrent conn
 per consumer, plus publishing/storage maintenance. Supply bounded acquisition/network
 timeouts and clean independent writable READ COMMITTED connections. Statements are
 capped at five seconds, preserving stricter caller limits.
+
+`processingTimeout` (default five minutes, also accepted by bootstrap factories)
+bounds the time a returned record/completion batch may remain unacknowledged. Choose
+a longer duration for legitimate long processing, for example
+`Consumer(dataSource, topic, group, processingTimeout = Duration.ofMinutes(30))`.
+Healthy empty polling starts no timer. The existing membership coroutine checks the
+monotonic deadline without extra database connections or more frequent heartbeats.
+A stalled batch terminates the instance with `ProcessingTimeoutException` exposed
+through `failure`/`ConsumerFailedException` and attempts graceful leave. If PostgreSQL
+is unreachable, lease expiry permits reassignment. In-flight bounded JDBC work may
+delay leave; generation fencing remains authoritative. An overdue foreground call
+also stops lease renewal while its lock is busy, so a paused client cannot keep
+ownership indefinitely. The deadline is checked before
+sending COMMIT; a COMMIT already sent can finish later and retains its normal outcome
+classification. Uncommitted work replays on a
+new consumer. No timer commits progress or stops external application side effects.
 
 An optional caller scope parents library jobs only. Close/cancellation stops the
 consumer, cancels active owned JDBC work, joins its jobs and attempts leave. It never

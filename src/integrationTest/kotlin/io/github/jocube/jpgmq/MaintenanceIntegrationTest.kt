@@ -160,7 +160,7 @@ class MaintenanceIntegrationTest {
 
     @Test fun `a topic skipped by the task budget keeps its partition probe for its first pass`() {
         val topics=List(3) { n ->
-            val t=transaction { Jpgmq.createTopic(it,TopicConfig("state$n",2,true,Duration.ofMillis(1))) }
+            val t=transaction { Jpgmq.createTopic(it,TopicConfig("state$n", 2, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
             Publisher(source,t).publish(PublishRecord(null,byteArrayOf(1),partition=0))
             seal(t)
             while(Compaction.compact(source,t)!=null) { }
@@ -465,7 +465,7 @@ class MaintenanceIntegrationTest {
     }
 
     @Test fun `partition scanning reaches eligible tombstones beyond empty and young partitions`() {
-        val topic=transaction { Jpgmq.createTopic(it,TopicConfig("state",3,true,Duration.ofHours(1))) }
+        val topic=transaction { Jpgmq.createTopic(it,TopicConfig("state", 3, true, compactionLag = Duration.ofHours(1), tombstoneRetention = Duration.ofHours(1))) }
         Publisher(source,topic).publish(listOf(PublishRecord(null,byteArrayOf(1),partition=1),PublishRecord(null,byteArrayOf(2),partition=2)))
         seal(topic); start()
         await { scalar("SELECT sum(next_offset) FROM jpgmq.compaction_frontiers")=="2" }
@@ -496,7 +496,7 @@ class MaintenanceIntegrationTest {
         seal(topic)
         return topic
     }
-    private fun topic(name: String, compacted: Boolean=false, retention: Duration=Duration.ofDays(1)) = transaction { Jpgmq.createTopic(it,TopicConfig(name,1,compacted,retention)) }
+    private fun topic(name: String, compacted: Boolean=false, retention: Duration=Duration.ofDays(1)) = transaction { Jpgmq.createTopic(it,TopicConfig(name,1,compacted, retention = if (compacted) null else retention, compactionLag = if (compacted) retention else Duration.ZERO, tombstoneRetention = if (compacted) retention else null)) }
     private fun publish(topic: Topic,key: String="key",value: String?="value") = Publisher(source,topic).publish(PublishRecord(value?.toByteArray(),key.toByteArray()))
     private fun oldActive(topic: Topic) = database.execute("UPDATE jpgmq.storage_windows SET activated_at=clock_timestamp()-interval '2 hours' WHERE topic_id=${topic.id} AND state='active'")
     private fun seal(topic: Topic) { transaction { StorageWindows.provision(it,topic,1) }; transaction { StorageWindows.activate(it,topic,1) }; database.execute("UPDATE jpgmq.storage_windows SET sealed_at=clock_timestamp()-interval '2 days' WHERE topic_id=${topic.id} AND state='sealed'") }

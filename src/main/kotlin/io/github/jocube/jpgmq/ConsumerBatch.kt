@@ -32,6 +32,9 @@ public class ConsumerBatch internal constructor(
 }
 
 public class OwnershipLostException internal constructor(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+public class ProcessingTimeoutException internal constructor(timeout: java.time.Duration) : IllegalStateException(
+    "Outstanding consumer batch exceeded processingTimeout=$timeout; create a new consumer to replay uncommitted progress.",
+)
 public class ConsumerFailedException internal constructor(cause: Throwable) : IllegalStateException("Consumer failed; close it and create a new consumer to recover.", cause)
 
 public enum class ConsumerCommitOutcome { NOT_COMMITTED, UNKNOWN, COMMITTED }

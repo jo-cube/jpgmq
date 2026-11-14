@@ -27,7 +27,7 @@ class BootstrapLifetimeIntegrationTest {
         database = TestDatabase()
         source = database.dataSource()
         Jpgmq.initialize(source)
-        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, Duration.ofMillis(1))) }
+        topic = transaction { Jpgmq.createTopic(it, TopicConfig("state", 2, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
     }
 
     @AfterEach

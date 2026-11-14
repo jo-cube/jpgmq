@@ -33,7 +33,7 @@ internal object StorageAmplificationBenchmark {
                 check(b.scalar(pool,"SELECT current_setting('fsync')||':'||current_setting('synchronous_commit')||':'||current_setting('full_page_writes')") == "on:on:on")
                 List(4) { pool.connection }.forEach(Connection::close)
                 val source = DeliveryBenchmark.CountedSource(pool)
-                val topic = transaction(source) { Jpgmq.createTopic(it,TopicConfig("state",partitions,true,Duration.ofMillis(1))) }
+                val topic = transaction(source) { Jpgmq.createTopic(it,TopicConfig("state", partitions, true, compactionLag = Duration.ofMillis(1), tombstoneRetention = Duration.ofMillis(1))) }
                 val expected = HashMap<Int,Pair<Long,Long?>>()
                 val samples = ArrayList<Map<String,Any?>>()
                 val jobs = ArrayList<Map<String,Any?>>()

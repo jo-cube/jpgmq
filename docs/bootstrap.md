@@ -3,7 +3,7 @@
 **Bootstrap starts from empty keyed application state. Continuation resumes existing
 materialized state.** A durable cursor alone proves neither that local state exists
 nor that an arbitrary cursor can reconstruct it. Bootstrap is available only for
-compacted topics; finite-retention tombstones may expire under the protected
+compacted topics; explicitly configured `tombstoneRetention` permits expiration under the protected
 [deletion-history protocol](internals/storage.md#deletion-history). Materialized keys are scoped
 to (topic, logical partition, binary key), with no cross-partition key ordering.
 

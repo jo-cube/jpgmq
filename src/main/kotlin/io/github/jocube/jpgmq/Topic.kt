@@ -7,18 +7,20 @@ public data class TopicConfig(
     public val partitionCount: Int,
     public val compacted: Boolean = false,
     public val retention: Duration? = null,
+    public val compactionLag: Duration = Duration.ZERO,
+    public val tombstoneRetention: Duration? = null,
 ) {
     init {
         require(topicNamePattern.matches(name) && name != "." && name != "..") {
             "Topic names must contain 1–249 ASCII letters, digits, '.', '_' or '-', excluding '.' and '..'."
         }
         require(partitionCount > 0) { "Partition count must be positive." }
-        if (retention != null) {
-            require(retention > Duration.ZERO && retention <= Duration.ofMillis(Long.MAX_VALUE)) {
-                "Retention must be positive and representable in milliseconds as a Long, or null for unlimited."
-            }
-            require(retention.nano % 1_000_000 == 0) { "Retention must be a whole number of milliseconds." }
+        require(!compacted || retention == null) { "Use compactionLag and tombstoneRetention for compacted topics; retention is for plain topics." }
+        require(compacted || (compactionLag == Duration.ZERO && tombstoneRetention == null)) { "Compaction settings require a compacted topic." }
+        for ((label, duration) in listOf("Retention" to retention, "Tombstone retention" to tombstoneRetention)) {
+            if (duration != null) requireDuration(label, duration, allowZero = false)
         }
+        requireDuration("Compaction lag", compactionLag, allowZero = true)
     }
 }
 
@@ -36,3 +38,10 @@ internal data class TopicPartition(val topicId: Long, val partition: Int) {
 }
 
 private val topicNamePattern = Regex("[A-Za-z0-9._-]{1,249}")
+
+private fun requireDuration(label: String, duration: Duration, allowZero: Boolean) {
+    require((if (allowZero) duration >= Duration.ZERO else duration > Duration.ZERO) &&
+        duration <= Duration.ofMillis(Long.MAX_VALUE) && duration.nano % 1_000_000 == 0) {
+        "$label must be ${if (allowZero) "nonnegative" else "positive"} whole milliseconds representable as a Long."
+    }
+}

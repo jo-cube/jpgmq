@@ -52,8 +52,8 @@ public object Jpgmq {
         require(!connection.autoCommit) { "Topic creation requires a caller-managed transaction (autoCommit=false)." }
         val id = connection.prepareStatement(
             """
-            INSERT INTO jpgmq.topics (name, partition_count, compacted, retention_millis)
-            VALUES (?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING id
+            INSERT INTO jpgmq.topics (name, partition_count, compacted, retention_millis, compaction_lag_millis, tombstone_retention_millis)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING id
             """.trimIndent(),
         ).use { statement ->
             statement.setString(1, config.name)
@@ -61,6 +61,8 @@ public object Jpgmq {
             statement.setBoolean(3, config.compacted)
             val retention = config.retention?.toMillis()
             if (retention == null) statement.setNull(4, Types.BIGINT) else statement.setLong(4, retention)
+            statement.setLong(5, config.compactionLag.toMillis())
+            statement.setObject(6, config.tombstoneRetention?.toMillis(), Types.BIGINT)
             statement.executeQuery().use { result -> if (result.next()) result.getLong(1) else null }
         }
         if (id != null) {
@@ -80,7 +82,7 @@ public object Jpgmq {
 
         // A separate statement sees the winning insertion after ON CONFLICT waits at READ COMMITTED.
         val existing = connection.prepareStatement(
-            "SELECT id, partition_count, compacted, retention_millis FROM jpgmq.topics WHERE name = ?",
+            "SELECT id, partition_count, compacted, retention_millis, compaction_lag_millis, tombstone_retention_millis FROM jpgmq.topics WHERE name = ?",
         ).use { statement ->
             statement.setString(1, config.name)
             statement.executeQuery().use { result ->
@@ -89,7 +91,11 @@ public object Jpgmq {
                 val retention = if (result.wasNull()) null else Duration.ofMillis(millis)
                 Topic(
                     result.getLong("id"),
-                    TopicConfig(config.name, result.getInt("partition_count"), result.getBoolean("compacted"), retention),
+                    TopicConfig(
+                        config.name, result.getInt("partition_count"), result.getBoolean("compacted"), retention,
+                        Duration.ofMillis(result.getLong("compaction_lag_millis")),
+                        (result.getObject("tombstone_retention_millis") as Long?)?.let(Duration::ofMillis),
+                    ),
                 )
             }
         }

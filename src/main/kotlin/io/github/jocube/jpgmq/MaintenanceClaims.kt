@@ -10,7 +10,7 @@ internal data class MaintenanceTopic(val topic: Topic, val partition: Int)
 
 internal object MaintenanceClaims {
     fun catalog(connection: Connection, after: Long): List<MaintenanceTopic> = connection.prepareStatement("""
-        SELECT t.id,t.name,t.partition_count,t.compacted,t.retention_millis,m.partition_cursor
+        SELECT t.id,t.name,t.partition_count,t.compacted,t.retention_millis,m.partition_cursor,t.compaction_lag_millis,t.tombstone_retention_millis
         FROM jpgmq.topics t JOIN jpgmq.maintenance_topics m ON m.topic_id=t.id
         WHERE t.id>? AND m.next_run<=clock_timestamp() AND (m.owner_id IS NULL OR m.lease_until<=clock_timestamp())
         ORDER BY t.id LIMIT 8
@@ -19,7 +19,12 @@ internal object MaintenanceClaims {
         statement.executeQuery().use { rows -> buildList {
             while(rows.next()) {
                 val millis=rows.getLong(5); val retention=if(rows.wasNull())null else Duration.ofMillis(millis)
-                add(MaintenanceTopic(Topic(rows.getLong(1),TopicConfig(rows.getString(2),rows.getInt(3),rows.getBoolean(4),retention)),rows.getInt(6)))
+                val config = TopicConfig(
+                    rows.getString(2), rows.getInt(3), rows.getBoolean(4), retention,
+                    Duration.ofMillis(rows.getLong(7)),
+                    (rows.getObject(8) as Long?)?.let(Duration::ofMillis),
+                )
+                add(MaintenanceTopic(Topic(rows.getLong(1), config), rows.getInt(6)))
             }
         } }
     }
