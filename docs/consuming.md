@@ -42,8 +42,10 @@ while their authority remains valid, including older batches after later commits
 `ConsumerCommitException.outcome` distinguishes NOT_COMMITTED, UNKNOWN (lost commit
 response), and COMMITTED (acknowledged commit followed by cleanup failure). Do not
 infer rollback from a transport error or automatically retry ambiguous application
-work. Processing exceptions never commit automatically. At-least-once delivery does
-not protect external side effects or provide exactly-once processing.
+work. Processing exceptions never commit automatically. A poll interrupted after reading discards
+undelivered local cursors; clearing the thread interrupt permits replay from durable
+progress. At-least-once delivery does not protect external side effects
+or provide exactly-once processing.
 
 ## Lifecycle and failures
 
@@ -76,9 +78,10 @@ consumer, cancels active owned JDBC work, joins its jobs and attempts leave. It 
 closes the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
 lease expiry and another member's reconciliation recover assignment authority.
 
-Unexpected database/heartbeat failures terminate the instance. `failure` retains the
-cause; subsequent calls/close surface `ConsumerFailedException`. Close it and create
-a new instance after recovery. There is no silent identity revival. With `use`, a
+Unexpected database/heartbeat failures terminate the instance, including failures
+during bootstrap inspection or renewal. `failure` retains the cause; subsequent
+calls/close surface `ConsumerFailedException`. Close it and create a new instance
+after recovery. There is no silent identity revival. With `use`, a
 processing exception remains primary if close also reports the terminal failure.
 
 ## Explicit reset

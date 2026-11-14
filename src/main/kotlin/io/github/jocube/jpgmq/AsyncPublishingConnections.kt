@@ -22,7 +22,7 @@ internal class AsyncPublishingConnections(
         val raw = delegate.connection
         connection.set(raw)
         try { checkNotAborted() } catch (error: Throwable) {
-            try { closeBorrowed(raw) } catch (close: Throwable) { error.addSuppressed(close) }
+            try { raw.closeBorrowed() } catch (close: Throwable) { error.addSuppressed(close) }
             connection.compareAndSet(raw, null)
             throw error
         }
@@ -43,7 +43,7 @@ internal class AsyncPublishingConnections(
                 }
             }
             override fun close() {
-                try { closeBorrowed(raw) } finally { connection.compareAndSet(raw, null) }
+                try { raw.closeBorrowed() } finally { connection.compareAndSet(raw, null) }
             }
         }
     }
@@ -51,17 +51,7 @@ internal class AsyncPublishingConnections(
     fun abort() {
         runCatching { statement.get()?.cancel() }
         connection.get()?.let { raw ->
-            try { raw.abort(direct) } catch (_: Exception) { runCatching { closeBorrowed(raw) } }
-        }
-    }
-
-    private fun closeBorrowed(raw: Connection) {
-        try { raw.close() } catch (error: Throwable) {
-            if (!runCatching { raw.isClosed }.getOrDefault(false)) {
-                try { raw.abort(direct) } catch (abort: Throwable) { error.addSuppressed(abort) }
-                try { raw.close() } catch (close: Throwable) { if (close !== error) error.addSuppressed(close) }
-            }
-            throw error
+            try { raw.abort(direct) } catch (_: Exception) { runCatching { raw.closeBorrowed() } }
         }
     }
 

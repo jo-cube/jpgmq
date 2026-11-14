@@ -10,7 +10,7 @@ internal object TombstoneExpiration {
             expireOwned(dataSource, topic, partition, maxRecords).also { observation?.work = it.toLong() }
         }
 
-    private fun expireOwned(dataSource: DataSource, topic: Topic, partition: Int, maxRecords: Int): Int = dataSource.connection.use { connection ->
+    private fun expireOwned(dataSource: DataSource, topic: Topic, partition: Int, maxRecords: Int): Int = dataSource.connection.useBorrowed { connection ->
         require(connection.autoCommit) { "Expiration requires clean auto-commit connections." }
         connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
         connection.autoCommit = false

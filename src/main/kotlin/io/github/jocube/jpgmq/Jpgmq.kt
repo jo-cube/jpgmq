@@ -19,7 +19,7 @@ public object Jpgmq {
 
     /** Initializes jpgmq using borrowed connections; the caller retains ownership of [dataSource]. */
     public fun initialize(dataSource: DataSource) {
-        dataSource.connection.use { connection ->
+        dataSource.connection.useBorrowed { connection ->
             val product = connection.metaData.databaseProductName
             check(product == "PostgreSQL") {
                 "jpgmq requires PostgreSQL 18 or newer; connected to $product."

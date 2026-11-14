@@ -51,7 +51,7 @@ internal class MaintenanceConnections(
                     error.addSuppressed(restore)
                     try { raw.abort(direct) } catch(abort: Throwable) { error.addSuppressed(abort) }
                 }
-                try { raw.close() } catch(close: Throwable) { error.addSuppressed(close) }
+                try { raw.closeBorrowed() } catch(close: Throwable) { error.addSuppressed(close) }
                 active.remove(raw); throw error
             }
         }
@@ -60,7 +60,7 @@ internal class MaintenanceConnections(
     fun abort() {
         statements.forEach { runCatching { it.cancel() } }
         active.forEach { connection ->
-        try { connection.abort(direct) } catch(_: Exception) { runCatching { connection.close() } }
+        try { connection.abort(direct) } catch(_: Exception) { runCatching { connection.closeBorrowed() } }
         }
     }
 
@@ -129,7 +129,7 @@ internal class MaintenanceConnections(
                 failure=error
                 try { raw.abort(direct) } catch(abort: Throwable) { error.addSuppressed(abort) }
             }
-            try { raw.close() } catch(error: Throwable) { if(failure==null)failure=error else failure.addSuppressed(error) }
+            try { raw.closeBorrowed() } catch(error: Throwable) { if(failure==null)failure=error else failure.addSuppressed(error) }
             finally { active.remove(raw) }
             failure?.let { throw it }
         }

@@ -11,7 +11,7 @@ internal object Retention {
         reclaimWindow(dataSource, topic).also { if (it) observation?.work = 1 }
     }
 
-    private fun reclaimWindow(dataSource: DataSource, topic: Topic): Boolean = dataSource.connection.use { guard ->
+    private fun reclaimWindow(dataSource: DataSource, topic: Topic): Boolean = dataSource.connection.useBorrowed { guard ->
         require(guard.autoCommit) { "Retention requires clean independent auto-commit connections." }
         guard.autoCommit = false
         try {
@@ -25,7 +25,7 @@ internal object Retention {
             }
             // Serialize cleanup on this window. Concurrent detach uses another connection;
             // FINALIZE must use this one because it waits for older snapshots, including ours.
-            dataSource.connection.use { ddl ->
+            dataSource.connection.useBorrowed { ddl ->
                 require(ddl.autoCommit) { "Concurrent detach requires an auto-commit connection." }
                 val parent = "jpgmq.topic_${topic.id}"
                 val child = "${parent}_w$window"

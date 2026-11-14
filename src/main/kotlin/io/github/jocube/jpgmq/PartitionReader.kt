@@ -30,7 +30,7 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
         require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
         require(offset >= 0) { "Offset must not be negative." }
         checkCancelled()
-        return dataSource.connection.use { connection ->
+        return dataSource.connection.useBorrowed { connection ->
             require(connection.autoCommit) { "Reads require clean auto-commit connections." }
             connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
             connection.autoCommit = false

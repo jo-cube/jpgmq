@@ -45,7 +45,7 @@ internal class PartitionPoller(
         start = (start + 1) % partitions.size
         while (true) {
             checkCancelled()
-            val batch = dataSource.connection.use { connection ->
+            val batch = dataSource.connection.useBorrowed { connection ->
                 require(connection.autoCommit) { "Polls require clean auto-commit connections." }
                 connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
                 connection.autoCommit = false

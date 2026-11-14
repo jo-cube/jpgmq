@@ -21,6 +21,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 
@@ -412,6 +413,47 @@ class PublishingIntegrationTest {
         )) {
             assertEquals(state, assertThrows(SQLException::class.java) { database.execute(sql) }.sqlState)
         }
+    }
+
+    @Test
+    fun `failed connection close still releases committed publication without losing its result`() {
+        val failClose = AtomicBoolean(true)
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val actual = source.connection
+                return object : Connection by actual {
+                    override fun close() {
+                        if (failClose.compareAndSet(true, false)) throw SQLException("close failed before releasing connection", "08006")
+                        actual.close()
+                    }
+                }
+            }
+        }
+        val failure = assertThrows(PublicationException::class.java) {
+            Publisher(ds, topic).publish(PublishRecord(null, partition = 0))
+        }
+        assertEquals(PublicationOutcome.COMMITTED, failure.outcome)
+        assertEquals(listOf(PublishedRecord(topic.id, 0, 0)), failure.records)
+        assertEquals(listOf(0L), read(0).map { it.offset })
+        source.assertReleased()
+    }
+
+    @Test
+    fun `publishing rejects a borrowed connection already in a transaction without committing it`() {
+        database.execute("CREATE TABLE public.unrelated_work (value integer)")
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection = source.connection.apply {
+                autoCommit = false
+                createStatement().use { it.execute("INSERT INTO public.unrelated_work VALUES (42)") }
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Publisher(ds, topic).publish(PublishRecord(null, partition = 0))
+        }
+        assertEquals(listOf("0"), database.query("SELECT count(*) FROM public.unrelated_work"))
+        assertEquals(emptyList<Row>(), read(0))
+        assertEquals(listOf("0", "0", "0", "0"), counters())
+        source.assertReleased()
     }
 
     private fun createTopic(config: TopicConfig): Topic = source.connection.use { connection ->

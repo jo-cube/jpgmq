@@ -8,6 +8,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.file.Files
@@ -652,6 +654,90 @@ class ConsumerIntegrationTest {
         unavailable.set(false)
         assertThrows(ConsumerFailedException::class.java) { c.poll(wait = Duration.ZERO) }
         assertThrows(ConsumerFailedException::class.java) { c.close() }
+    }
+
+    @Test
+    fun `interruption after a poll transaction commits replays the undelivered batch`() {
+        val armed = AtomicBoolean()
+        val foreground = Thread.currentThread()
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection = proxy(source.connection) { target, method, args ->
+                val result = invoke(target, method, args)
+                if (method.name == "commit" && Thread.currentThread() === foreground && armed.compareAndSet(true, false)) {
+                    foreground.interrupt()
+                }
+                result
+            }
+        }
+        val c = consumer(ds)
+        assertTrue(c.poll(wait = Duration.ZERO).records.isEmpty())
+        publish(0, 2)
+        armed.set(true)
+        try {
+            assertThrows(InterruptedException::class.java) { c.poll(maxRecords = 1, wait = Duration.ZERO) }
+        } finally { Thread.interrupted() }
+        assertNull(c.failure)
+        assertEquals(0L, progress().getValue(0))
+        val replay = c.poll(maxRecords = 1, wait = Duration.ZERO)
+        assertEquals(0L, replay.records.single().offset)
+        c.commit(replay)
+        val next = c.poll(wait = Duration.ZERO)
+        assertEquals(1L, next.records.single().offset)
+        c.commit(next)
+    }
+
+    @Test
+    fun `bootstrap inspection failure terminates membership like other foreground operations`() {
+        val unavailable = AtomicBoolean()
+        val foreground = Thread.currentThread()
+        val failure = IllegalStateException("pool unavailable")
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection {
+                if (Thread.currentThread() === foreground && unavailable.get()) throw failure
+                return source.connection
+            }
+        }
+        val c = consumer(ds)
+        unavailable.set(true)
+        try {
+            assertSame(failure, assertThrows(IllegalStateException::class.java) { c.bootstrapProgress() })
+        } finally { unavailable.set(false) }
+        assertSame(failure, c.failure)
+        assertThrows(ConsumerFailedException::class.java) { c.poll(wait = Duration.ZERO) }
+        assertThrows(ConsumerFailedException::class.java) { c.close() }
+        assertEquals(listOf("0"), database.query("SELECT count(*) FROM jpgmq.group_members WHERE member_id='${c.memberId}'"))
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `failed connection close releases consumer transactions and idle reads`(committing: Boolean) {
+        publish(0, 1)
+        val armed = AtomicBoolean()
+        val foreground = Thread.currentThread()
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection = proxy(source.connection) { target, method, args ->
+                if (method.name == "close" && Thread.currentThread() === foreground && armed.compareAndSet(true, false)) {
+                    throw SQLException("close failed before releasing connection", "08006")
+                }
+                invoke(target, method, args)
+            }
+        }
+        val c = consumer(ds)
+        val batch = c.poll(wait = Duration.ZERO)
+        if (!committing) {
+            c.commit(batch)
+            assertTrue(c.poll(wait = Duration.ZERO).records.isEmpty())
+        }
+        armed.set(true)
+        if (committing) {
+            val failure = assertThrows(ConsumerCommitException::class.java) { c.commit(batch) }
+            assertEquals(ConsumerCommitOutcome.COMMITTED, failure.outcome)
+        } else {
+            assertThrows(SQLException::class.java) { c.poll(wait = Duration.ZERO) }
+        }
+        assertEquals(1L, progress().getValue(0))
+        assertThrows(ConsumerFailedException::class.java) { c.close() }
+        source.assertReleased()
     }
 
     private fun consumer(ds: DataSource = source, config: GroupConfig = earliest, scope: CoroutineScope? = null): Consumer =

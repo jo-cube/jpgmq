@@ -7,6 +7,7 @@ import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 
+/** Publishes each call in its own transaction using clean independent auto-commit connections. */
 public class Publisher(private val dataSource: DataSource, private val topic: Topic) {
     private val nullKeyPartition = AtomicInteger(ThreadLocalRandom.current().nextInt(topic.config.partitionCount))
 
@@ -55,6 +56,7 @@ public class Publisher(private val dataSource: DataSource, private val topic: To
         var published: List<PublishedRecord> = emptyList()
         var failure: Throwable? = null
         try {
+            require(connection.autoCommit) { "Publisher requires clean independent auto-commit connections." }
             connection.autoCommit = false
             val window = lockWindow(connection)
             val ranges = Jpgmq.reserveOffsets(connection, groups.mapKeys { TopicPartition(topic.id, it.key) }.mapValues { it.value.size })
@@ -97,7 +99,7 @@ public class Publisher(private val dataSource: DataSource, private val topic: To
             throw reported
         } finally {
             try {
-                connection.close()
+                connection.closeBorrowed()
             } catch (close: Exception) {
                 val original = failure
                 if (original != null) original.addSuppressed(close)

@@ -176,8 +176,11 @@ public class Consumer private constructor(
         while (true) {
             ensureRunning()
             val batch = try {
-                if (idle && verifiedEmpty()) ConsumerBatch(emptyList(), origin, emptyMap())
-                else transaction { connection -> readBatch(connection, limits) }
+                val result = if (idle && verifiedEmpty()) ConsumerBatch(emptyList(), origin, emptyMap())
+                    else transaction { connection -> readBatch(connection, limits) }
+                // A post-commit interruption must discard staged cursors before the next poll.
+                ensureRunning()
+                result
             } catch (_: StaleOwnershipException) {
                 resetPolling()
                 // Membership can expire between assignment discovery and first initialization.
@@ -210,7 +213,6 @@ public class Consumer private constructor(
                 operationalFailure(error)
                 throw error
             }
-            ensureRunning()
             idle = batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()
             if (!idle) {
                 pending = batch
@@ -264,7 +266,12 @@ public class Consumer private constructor(
 
     /** Durable group-cut status, not proof of local application state. Missing entries were never bootstrapped or were reset. */
     public fun bootstrapProgress(): Map<Int, BootstrapProgress> = foreground {
-        transaction { java.util.Map.copyOf(GroupProgress.bootstrapProgress(it, definition.id)) }
+        try {
+            transaction { java.util.Map.copyOf(GroupProgress.bootstrapProgress(it, definition.id)) }
+        } catch (error: Throwable) {
+            operationalFailure(error)
+            throw error
+        }
     }
 
     /** Extends currently owned unfinished partitions for one hour. Heartbeats do not renew bootstrap validity. */
@@ -397,7 +404,7 @@ public class Consumer private constructor(
         assigned = emptyMap()
     }
 
-    private fun verifiedEmpty(): Boolean = dataSource.connection.use { connection ->
+    private fun verifiedEmpty(): Boolean = dataSource.connection.useBorrowed { connection ->
         connections.add(connection)
         try {
             ensureRunning()
@@ -448,7 +455,7 @@ public class Consumer private constructor(
             throw reported
         } finally {
             connection?.let { borrowed ->
-                try { borrowed.close() } catch (close: Exception) {
+                try { borrowed.closeBorrowed() } catch (close: Exception) {
                     val original = failure
                     if (original != null) original.addSuppressed(close)
                     else if (committing) throw ConsumerCommitException(outcome, close)
@@ -464,7 +471,7 @@ public class Consumer private constructor(
             catch (error: Exception) {
                 if (!runCatching { connection.isClosed }.getOrDefault(false)) {
                     rememberFailure(error)
-                    try { connection.close() } catch (close: Exception) { error.addSuppressed(close) }
+                    try { connection.closeBorrowed() } catch (close: Exception) { error.addSuppressed(close) }
                 }
             }
         }

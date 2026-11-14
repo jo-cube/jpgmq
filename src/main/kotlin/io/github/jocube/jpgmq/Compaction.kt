@@ -39,7 +39,7 @@ internal object Compaction {
         pending.ready?.let { return it }
         // The claimed sealed input is immutable. No control/frontier/window lock is held
         // while sizing and sorting keys; competing preparers compute the same delta.
-        val delta = dataSource.connection.use { connection ->
+        val delta = dataSource.connection.useBorrowed { connection ->
             require(connection.autoCommit) { "Compaction requires clean auto-commit connections." }
             connection.prepareStatement(prepareSql(topic.id, pending.window)).use { statement ->
                 statement.setInt(1, pending.partition)
@@ -227,7 +227,7 @@ internal object Compaction {
         }
     }
 
-    private inline fun <T> transaction(dataSource: DataSource, action: (Connection) -> T): T = dataSource.connection.use { connection ->
+    private inline fun <T> transaction(dataSource: DataSource, action: (Connection) -> T): T = dataSource.connection.useBorrowed { connection ->
         require(connection.autoCommit) { "Compaction requires clean auto-commit connections." }
         connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
         connection.autoCommit = false

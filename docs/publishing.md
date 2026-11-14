@@ -37,7 +37,9 @@ Single-record publishing returns one `PublishedRecord`; a list returns results i
 input order with topic identity, logical partition and assigned offset. All records
 in that call commit atomically, including a multi-partition batch. Internal insert
 chunks do not change this boundary. The publisher owns no long-lived resource and
-needs no close; the application owns its DataSource.
+needs no close; the application owns its DataSource. Borrowed connections must
+start in auto-commit mode; transaction-bound connections are rejected to avoid
+committing unrelated application work.
 
 Non-null keys use MurmurHash3 x86_32, seed 0, mapped by
 `Integer.remainderUnsigned(hash, partitionCount)`. Null keys round-robin from a
