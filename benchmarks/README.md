@@ -15,6 +15,7 @@ short duration cannot establish capacity. Run only the profile relevant to a que
 
 | Command arguments | Purpose | Bounds / cost |
 | --- | --- | --- |
+| `allocation LABEL` | Offset reservation and complete 256-record publication across 1/8/64/256 partitions | Three 128-call trials after 32 warmup calls per case; 425,984 published records / 512-MiB WAL guard |
 | `idle LABEL` | Empty-poll XIDs, WAL and pooled JDBC latency; small raw-layout samples | 640 measured empty polls, 8,192 records at 256 B / 1 KiB |
 | `quick` | Transactional sync and async delivery, two writers and two consumer members | 4,096 warmup + 8,192 measured records, 256-byte values |
 | `payloads` | Finite sync/async delivery at 256 B, 1 KiB and 8 KiB | Fixed per-case counts, at most 250K measured records total |
@@ -55,6 +56,8 @@ Fixtures create/drop unique databases and ordinary owners; measured work require
 no extension, monitoring role, server tuning or external service. Caches should be
 preserved. Do not use the reserved Compose project concurrently with another run.
 
+The [offset allocation comparison](allocation.md) measures bulk counter updates
+against per-partition JDBC batching, including complete publication latency.
 The [PostgreSQL architecture review](postgresql-review.md) records the focused
 probe's methodology, findings and experimental limitations. Its alternative SQL
 and candidate representations are investigation code, not production options.

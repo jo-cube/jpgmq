@@ -42,9 +42,12 @@ Append timestamps use PostgreSQL `statement_timestamp()`, not client or commit t
 
 Publishing validates/encodes input before acquiring a connection. A short transaction
 locks the topic's active pointer `FOR SHARE`, then touched counter rows
-`FOR NO KEY UPDATE` in `(topic_id,partition_id)` order. Internal allocation and record
-insertion share that transaction. Multi-row inserts contain at most 1,024 rows;
-multiple chunks still commit atomically. Counter locks last through commit, preventing
+`FOR NO KEY UPDATE` in `(topic_id,partition_id)` order. Every requested counter is
+validated, including overflow checks, before any counter changes. Bounded multi-row
+updates advance up to 1,024 counters per statement, avoiding one UPDATE execution per
+partition. Internal allocation and record insertion share that transaction. Multi-row
+inserts contain at most 1,024 rows; multiple chunks still commit atomically. Counter
+locks last through commit, preventing
 later same-partition offsets from committing while earlier ones are pending. Rollback
 undoes both records and counters. Independent partitions can progress concurrently.
 

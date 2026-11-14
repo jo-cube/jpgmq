@@ -142,16 +142,24 @@ public object Jpgmq {
         require(ranges.size == ordered.size) { "Unknown topic partitions: ${ordered.keys - ranges.keys}." }
 
         // Lock and validate the entire batch before changing any counters. Counter columns are not indexed.
-        connection.prepareStatement(
-            "UPDATE jpgmq.partition_offsets SET next_offset = next_offset + ? WHERE topic_id = ? AND partition_id = ?",
-        ).use { statement ->
-            for ((key, count) in ordered) {
-                statement.setInt(1, count)
-                statement.setLong(2, key.topicId)
-                statement.setInt(3, key.partition)
-                statement.addBatch()
+        // JDBC batching still executes one UPDATE per partition. Update bounded groups together;
+        // all row locks are already held, so the UPDATE plan cannot change lock acquisition order.
+        for (chunk in ordered.entries.chunked(1024)) {
+            val values = chunk.joinToString(", ") { "(?::bigint, ?::integer, ?::integer)" }
+            connection.prepareStatement(
+                """
+                UPDATE jpgmq.partition_offsets p SET next_offset = p.next_offset + r.count
+                FROM (VALUES $values) AS r(topic_id, partition_id, count)
+                WHERE p.topic_id = r.topic_id AND p.partition_id = r.partition_id
+                """.trimIndent(),
+            ).use { statement ->
+                chunk.forEachIndexed { index, (key, count) ->
+                    statement.setLong(index * 3 + 1, key.topicId)
+                    statement.setInt(index * 3 + 2, key.partition)
+                    statement.setInt(index * 3 + 3, count)
+                }
+                check(statement.executeUpdate() == chunk.size) { "Incomplete offset reservation; roll back the transaction." }
             }
-            statement.executeBatch()
         }
         return ranges
     }

@@ -222,6 +222,41 @@ class TopicOffsetsIntegrationTest {
     }
 
     @Test
+    fun `reservations spanning update chunks validate every partition before writing`() {
+        val topic = topic(TopicConfig("wide", 1025))
+        val counts = (1024 downTo 0).associate { TopicPartition(topic.id, it) to (it % 3 + 1) }
+        database.execute("UPDATE jpgmq.partition_offsets SET next_offset=${Long.MAX_VALUE} WHERE topic_id=${topic.id} AND partition_id=1024")
+        transaction { connection ->
+            assertThrows(ArithmeticException::class.java) { Jpgmq.reserveOffsets(connection, counts) }
+            // Even committing after input/overflow rejection must not publish a partial allocation.
+        }
+        assertEquals("1024", database.query("SELECT count(*) FROM jpgmq.partition_offsets WHERE topic_id=${topic.id} AND next_offset=0").single())
+        database.execute("UPDATE jpgmq.partition_offsets SET next_offset=partition_id*3 WHERE topic_id=${topic.id}")
+        transaction { connection ->
+            val ranges = Jpgmq.reserveOffsets(connection, counts)
+            assertEquals(counts.keys.reversed(), ranges.keys.toList())
+            counts.forEach { (key, count) ->
+                val first = key.partition * 3L
+                assertEquals(first until first + count, ranges.getValue(key))
+            }
+        }
+        assertEquals("true", database.query("SELECT bool_and(next_offset=partition_id*3+partition_id%3+1)::text FROM jpgmq.partition_offsets WHERE topic_id=${topic.id}").single())
+    }
+
+    @Test
+    fun `SQL failure after an earlier update chunk rolls back the whole reservation`() {
+        val topic = topic(TopicConfig("wide", 1025))
+        val counts = (0..1024).associate { TopicPartition(topic.id, it) to 1 }
+        database.execute("ALTER TABLE jpgmq.partition_offsets ADD CONSTRAINT late_failure CHECK (partition_id<>1024 OR next_offset=0)")
+        connection().use { connection ->
+            assertEquals("23514", assertThrows(SQLException::class.java) { Jpgmq.reserveOffsets(connection, counts) }.sqlState)
+            assertEquals("25P02", assertThrows(SQLException::class.java) { scalar(connection, "SELECT 1") }.sqlState)
+            connection.rollback()
+        }
+        assertEquals(listOf("0"), database.query("SELECT DISTINCT next_offset FROM jpgmq.partition_offsets"))
+    }
+
+    @Test
     fun `SQL failure in a batch aborts every counter update and allows a transaction retry`() {
         val topic = topic()
         val counts = mapOf(TopicPartition(topic.id, 0) to 2, TopicPartition(topic.id, 1) to 2)
