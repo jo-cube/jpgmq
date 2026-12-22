@@ -12,7 +12,7 @@ internal data class PollBatch(val records: List<StoredRecord>, val nextOffsets: 
 
 // Cursor state belongs to the polling thread; only close is safe from another thread.
 internal class PartitionPoller(
-    private val dataSource: DataSource,
+    dataSource: DataSource,
     topic: Topic,
     offsets: Map<Int, Long>,
     bootstrapTargets: Map<Int, Long> = emptyMap(),
@@ -45,7 +45,7 @@ internal class PartitionPoller(
         start = (start + 1) % partitions.size
         while (true) {
             checkCancelled()
-            val batch = dataSource.connection.useBorrowed { connection ->
+            val batch = reader.withConnection { connection ->
                 require(connection.autoCommit) { "Polls require clean auto-commit connections." }
                 connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
                 connection.autoCommit = false

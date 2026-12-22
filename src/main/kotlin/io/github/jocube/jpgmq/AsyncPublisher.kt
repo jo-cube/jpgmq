@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
+import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
@@ -39,7 +40,12 @@ public class AsyncPublisher(
     private val wakeup = Channel<Unit>(Channel.CONFLATED)
     private val aborted = AtomicReference<Throwable?>()
     private val finished = AtomicBoolean()
-    private val connections = AsyncPublishingConnections(dataSource, aborted)
+    private val connections = ConnectionLoans(dataSource) {
+        val reason = aborted.get()
+        if (reason != null || !lifecycle.isActive) {
+            throw SQLException("Asynchronous publishing was aborted before this operation.", "57014", reason)
+        }
+    }
     private val publisher = Publisher(connections, topic)
     private val propagateRoots = Telemetry.enabled
     private val queue = ArrayDeque<Entry>()

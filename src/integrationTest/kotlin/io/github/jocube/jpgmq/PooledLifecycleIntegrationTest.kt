@@ -9,9 +9,50 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 class PooledLifecycleIntegrationTest {
+    @Test fun `maintenance discards the session when a wrapper consistently rejects abort`() {
+        TestDatabase().use { database -> pool(database, 1).use { pool ->
+            val attempts = AtomicInteger()
+            val refusing = object : DataSource by pool {
+                override fun getConnection(): Connection = object : Connection by pool.connection {
+                    override fun abort(executor: Executor) {
+                        attempts.incrementAndGet()
+                        throw SQLException("unsupported abort", "0A000")
+                    }
+                }
+            }
+            val connections = MaintenanceConnections(refusing) { true }
+            val target = connections.source().connection.use { loan ->
+                val physical = loan.unwrap(Connection::class.java)
+                Executors.newSingleThreadExecutor().use { workers ->
+                    workers.submit { connections.abort() }.get(5, TimeUnit.SECONDS)
+                }
+                assertEquals(1, attempts.get())
+                assertFalse(physical.isClosed)
+                assertEquals(1, pool.hikariPoolMXBean.activeConnections)
+                physical
+            }
+            assertEquals(2, attempts.get())
+            assertTrue(target.isClosed)
+            pool.connection.use { next ->
+                assertNotSame(target, next.unwrap(Connection::class.java))
+                next.createStatement().use { statement ->
+                    statement.executeQuery("SHOW statement_timeout").use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals("0", rows.getString(1))
+                    }
+                }
+            }
+            assertEquals(0, pool.hikariPoolMXBean.activeConnections)
+        } }
+    }
+
     @Test fun `pool exhaustion rejects accepted publication explicitly and fresh lifecycles recover`() = runBlocking<Unit> {
         TestDatabase().use { database -> pool(database,2).use { source ->
             Jpgmq.initialize(source)

@@ -274,7 +274,7 @@ class MaintenanceIntegrationTest {
         database.execute("UPDATE jpgmq.maintenance_topics SET lease_until=clock_timestamp()-interval '1 second'")
         start()
         await { scalar("SELECT active_window FROM jpgmq.topics")=="1" }
-        val connections=MaintenanceConnections(source,AtomicBoolean())
+        val connections=MaintenanceConnections(source) { true }
         try {
             connections.source(old).connection.use { connection ->
                 connection.autoCommit=false
@@ -287,7 +287,7 @@ class MaintenanceIntegrationTest {
     @Test fun `transactional fencing pins ownership and rechecks after every commit`() {
         val topic=topic("events")
         val claim=transaction { checkNotNull(MaintenanceClaims.claim(it,topic.id,UUID.randomUUID())) }
-        val connections=MaintenanceConnections(source,AtomicBoolean())
+        val connections=MaintenanceConnections(source) { true }
         try {
             connections.source(claim).connection.use { connection ->
                 connection.autoCommit=false
@@ -383,7 +383,7 @@ class MaintenanceIntegrationTest {
                 if(method.name=="close") { returned.set(true); null } else invoke(connection,method,args)
             }
         }
-        val connections=MaintenanceConnections(pool,AtomicBoolean())
+        val connections=MaintenanceConnections(pool) { true }
         try {
             connections.source(claim).connection.use { connection ->
                 assertEquals(Connection.TRANSACTION_READ_COMMITTED,connection.transactionIsolation)
@@ -458,7 +458,7 @@ class MaintenanceIntegrationTest {
             }
         }
         try {
-            assertThrows(SQLException::class.java) { MaintenanceConnections(pool,AtomicBoolean()).source().connection.close() }
+            assertThrows(SQLException::class.java) { MaintenanceConnections(pool) { true }.source().connection.close() }
             assertEquals(originalNetwork,raw.networkTimeout)
             assertEquals("2min",raw.createStatement().use { it.executeQuery("SHOW statement_timeout").use { rows -> rows.next(); rows.getString(1) } })
         } finally { raw.close() }
@@ -484,7 +484,7 @@ class MaintenanceIntegrationTest {
             }
         }
         try {
-            val connection=MaintenanceConnections(pool,AtomicBoolean()).source().connection
+            val connection=MaintenanceConnections(pool) { true }.source().connection
             assertThrows(SQLException::class.java) { connection.close() }
             assertTrue(raw.isClosed)
         } finally { raw.close() }

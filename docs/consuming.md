@@ -78,6 +78,13 @@ consumer, cancels active owned JDBC work, joins its jobs and attempts leave. It 
 closes the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
 lease expiry and another member's reconciliation recover assignment authority.
 
+Only the operation that borrowed a connection returns it. Return blocks new
+cancellation attempts and waits for any statement cancellation and connection
+abort already in progress. This protects the next pool borrower. A slow cancel
+can extend the foreground call and shutdown. Discarding a cancelled connection
+preserves a successful commit or an `UNKNOWN` reply loss. Graceful leave uses a
+separate loan that shutdown does not cancel.
+
 Unexpected database/heartbeat failures terminate the instance, including failures
 during bootstrap inspection or renewal. `failure` retains the cause; subsequent
 calls/close surface `ConsumerFailedException`. Close it and create a new instance

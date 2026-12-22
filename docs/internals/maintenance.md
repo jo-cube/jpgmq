@@ -111,8 +111,8 @@ guarantee; repeated preparation/cleanup remains idempotent/recoverable.
 The worker caps its own statement timeout at five seconds, network timeout at fifteen
 seconds, and transaction-local timeout at sixty seconds, preserving stricter caller
 limits. These are ordinary session/JDBC settings, not server configuration changes.
-Before returning pooled connections, statement timeout, isolation, network timeout,
-and clean auto-commit state are restored; failed restoration discards the connection.
+On ordinary return the worker restores statement timeout, isolation, network timeout
+and clean auto-commit state. Failed restoration discards the connection.
 The caller must still configure DataSource connection/pool-acquisition timeouts:
 opaque blocking `getConnection()` cannot be bounded by JDBC settings applied afterward.
 
@@ -122,6 +122,21 @@ also handles lost claim-commit replies. If the database is unavailable, leases e
 paused transactions can delay takeover until the bounded transaction ends. Parent
 scope cancellation performs the same cleanup, with blocked SQL subject to the timeouts.
 Published floors/frontiers and pending detaches survive and recover on restart.
+
+Only the worker returns its loans. It ends cancellation admission before restoring
+settings or closing a connection. If cancellation has already started, the worker
+waits for statement cancellation and connection abort to finish, skips restoration
+and discards the session. A rejected abort leaves disposal to the worker. This
+prevents a late cancellation from reaching the next borrower, including when a
+claim transaction has just committed. The wait preserves interrupts and can
+lengthen shutdown if the driver is slow. Claim release runs on a separate loan
+that shutdown does not cancel.
+
+Use a pool that evicts aborted sessions. If a wrapper rejects abort, the owner
+retries before release. If that also fails, the owner tries to close the underlying
+connection through JDBC `unwrap(Connection.class)`. A pool that hides the physical
+connection and rejects abort must itself discard failed sessions. JDBC provides
+no general pool eviction operation.
 
 ## Failures and operations
 

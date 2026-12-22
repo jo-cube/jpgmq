@@ -4,6 +4,7 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 
 internal data class ReadLimits(val maxRecords: Int = 256, val maxBytes: Long = 1024 * 1024) {
@@ -21,16 +22,27 @@ internal data class ReadBatch(val records: List<StoredRecord>, val nextOffset: L
 internal class PartitionReader(private val dataSource: DataSource, private val topic: Topic) : AutoCloseable {
     private val sql = readSql(topic.id, topic.config.compacted)
     private val bootstrapSql = if (topic.config.compacted) compactedReadSql(topic.id, true) else null
-    private val lifecycle = Any()
-    private var closed = false
-    private var active: PreparedStatement? = null
+    private val closed = AtomicBoolean()
+    private val reading = AtomicBoolean()
+    // A consumer supplies its own cancellable loan. Standalone reads and polls
+    // borrow here so their cancellation also drains before the pool sees close.
+    private val standalone = lazy { ConnectionLoans(dataSource, ::checkCancelled) }
+
+    @JvmSynthetic
+    fun <T> withConnection(action: (Connection) -> T): T = try {
+        standalone.value.connection.use(action)
+    } catch (error: SQLException) {
+        // Abort can interrupt setup or commit as well as the read itself.
+        checkCancelled()
+        throw error
+    }
 
     @JvmSynthetic
     fun read(partition: Int, offset: Long, limits: ReadLimits = ReadLimits(), allowOversized: Boolean = true): ReadBatch {
         require(partition in 0 until topic.config.partitionCount) { "Invalid logical partition: $partition." }
         require(offset >= 0) { "Offset must not be negative." }
         checkCancelled()
-        return dataSource.connection.useBorrowed { connection ->
+        return withConnection { connection ->
             require(connection.autoCommit) { "Reads require clean auto-commit connections." }
             connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
             connection.autoCommit = false
@@ -63,12 +75,9 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
     }
 
     private fun track(statement: PreparedStatement?) {
-        synchronized(lifecycle) {
-            if (statement != null) {
-                checkCancelled()
-                check(active == null) { "Concurrent reads on the same reader are not supported." }
-            }
-            active = statement
+        if (statement == null) reading.set(false) else {
+            checkCancelled()
+            check(reading.compareAndSet(false, true)) { "Concurrent reads on the same reader are not supported." }
         }
     }
 
@@ -130,18 +139,13 @@ internal class PartitionReader(private val dataSource: DataSource, private val t
     }
 
     private fun checkCancelled() {
-        synchronized(lifecycle) {
-            if (closed) throw CancellationException("Reader is closed.")
-        }
+        if (closed.get()) throw CancellationException("Reader is closed.")
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Read interrupted.")
     }
 
     override fun close() {
-        val statement = synchronized(lifecycle) {
-            closed = true
-            active
-        }
-        statement?.cancel()
+        closed.set(true)
+        if (standalone.isInitialized()) standalone.value.abort()
     }
 }
 

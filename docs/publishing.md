@@ -164,11 +164,17 @@ undesirable.
 
 `abort()` and cancellation of an optional caller-provided `scope` stop admission,
 fail unattempted records, and request cancellation of the active JDBC statement
-before aborting only the borrowed connection. In-flight records retain their actual
-transaction outcome, including an acknowledged commit that races cancellation.
-Cancellation bookkeeping runs to completion before accepted receipts are abandoned.
-`abort()` waits for cleanup; inspect receipts for individual outcomes. It is not a
-promise that an already started transaction rolled back.
+before aborting only the borrowed connection. Only the worker returns the connection.
+Once return begins, no new cancellation can target that loan. The worker waits for
+any cancellation already in progress before closing the loan, protecting the next
+pool borrower. A slow statement cancel or connection abort can therefore delay
+receipt completion and shutdown.
+
+Disposing of a cancelled connection preserves the transaction outcome. An
+acknowledged commit still returns the ordinary receipt, even if the pool reports
+the aborted connection as closed. A lost commit reply remains `UNKNOWN`. Ordinary
+cleanup failures after a successful commit still report `COMMITTED`.
+`abort()` waits for cleanup. Inspect each receipt before deciding whether to retry.
 
 Supply clean independent connections, bounded pool acquisition/network timeouts,
 and enough pool capacity for other library activity. An opaque pool or driver that

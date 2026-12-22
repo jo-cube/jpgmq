@@ -20,7 +20,6 @@ import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,7 +68,7 @@ public class Consumer private constructor(
     private val failed = AtomicReference<Throwable?>()
     private val wakeup = Semaphore(0)
     private val operation = ReentrantLock()
-    private val connections = ConcurrentHashMap.newKeySet<Connection>()
+    private val connections = ConnectionLoans(dataSource, ::ensureRunning)
     private val origin = Any()
     private val membership: GroupMember
     private val definition: ConsumerGroup
@@ -404,14 +403,10 @@ public class Consumer private constructor(
         assigned = emptyMap()
     }
 
-    private fun verifiedEmpty(): Boolean = dataSource.connection.useBorrowed { connection ->
-        connections.add(connection)
-        try {
-            ensureRunning()
-            require(connection.autoCommit) { "Consumer requires clean independent auto-commit connections." }
-            connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
-            EmptyPoll.verified(connection, membership, assigned, poller?.positions ?: emptyMap())
-        } finally { connections.remove(connection) }
+    private fun verifiedEmpty(): Boolean = connections.connection.use { connection ->
+        require(connection.autoCommit) { "Consumer requires clean independent auto-commit connections." }
+        connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
+        EmptyPoll.verified(connection, membership, assigned, poller?.positions ?: emptyMap())
     }
 
     private fun <T> transaction(committing: Boolean = false, cleanup: Boolean = false, action: (Connection) -> T): T {
@@ -419,11 +414,9 @@ public class Consumer private constructor(
         var connection: Connection? = null
         var failure: Throwable? = null
         try {
-            val borrowed = dataSource.connection
-            connection = borrowed
             // Graceful leave is non-cancellable cleanup, bounded by its own timeout.
-            if (!cleanup) connections.add(borrowed)
-            if (!cleanup) ensureRunning()
+            val borrowed = connections.borrow(cleanup)
+            connection = borrowed
             require(borrowed.autoCommit) { "Consumer requires clean independent auto-commit connections." }
             borrowed.autoCommit = false
             // Bounds blocked coordination and best-effort leave, including cancellation during JDBC I/O.
@@ -455,33 +448,21 @@ public class Consumer private constructor(
             throw reported
         } finally {
             connection?.let { borrowed ->
-                try { borrowed.closeBorrowed() } catch (close: Exception) {
+                try { borrowed.close() } catch (close: Exception) {
                     val original = failure
                     if (original != null) original.addSuppressed(close)
                     else if (committing) throw ConsumerCommitException(outcome, close)
                     else throw close
-                } finally { connections.remove(borrowed) }
-            }
-        }
-    }
-
-    private fun abortConnections() {
-        connections.forEach { connection ->
-            try { connection.abort { command -> command.run() } }
-            catch (error: Exception) {
-                if (!runCatching { connection.isClosed }.getOrDefault(false)) {
-                    rememberFailure(error)
-                    try { connection.closeBorrowed() } catch (close: Exception) { error.addSuppressed(close) }
                 }
             }
         }
     }
 
+    private fun abortConnections() = connections.abort(::rememberFailure)
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         wakeup.release()
-        // Send query cancellation before abort closes the socket and loses its cancel key.
-        try { poller?.close() } catch (error: Exception) { rememberFailure(error) }
         lifecycle.cancel()
         abortConnections()
         operation.lock()

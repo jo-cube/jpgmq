@@ -193,7 +193,7 @@ class WindowMetadataIntegrationTest {
     @Test fun `pruning uses the maintenance generation and an expired pinned transaction precedes takeover`() {
         val topic=topic("fenced");repeat(3) { publish(topic,it);rotate(topic,it+1L) };reclaim(topic)
         val claim=transaction { MaintenanceClaims.claim(it,topic.id,UUID.randomUUID()) }!!
-        val old=MaintenanceConnections(source,AtomicBoolean()).source(claim)
+        val old=MaintenanceConnections(source) { true }.source(claim)
         transaction(old) { connection ->
             assertEquals(3,WindowMetadata.prune(connection,topic))
             connection.createStatement().use { it.execute("UPDATE jpgmq.maintenance_topics SET lease_until=clock_timestamp()-interval '1 second' WHERE topic_id=${topic.id}") }
@@ -202,7 +202,7 @@ class WindowMetadataIntegrationTest {
         val next=transaction { MaintenanceClaims.claim(it,topic.id,UUID.randomUUID()) }!!
         assertTrue(next.generation>claim.generation)
         assertThrows(MaintenanceOwnershipLost::class.java) { transaction(old) { WindowMetadata.prune(it,topic) } }
-        val fresh=MaintenanceConnections(source,AtomicBoolean()).source(next)
+        val fresh=MaintenanceConnections(source) { true }.source(next)
         assertEquals(3,transaction(fresh) { WindowMetadata.prune(it,topic) })
         transaction { MaintenanceClaims.finish(it,next,0,null) }
         assertEquals(listOf("2:reclaimed","3:active"),windows(topic))

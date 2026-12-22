@@ -22,7 +22,7 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
     private val lifecycle=SupervisorJob(scope?.coroutineContext?.get(Job))
     private val workerScope=CoroutineScope((scope?.coroutineContext?:EmptyCoroutineContext)+Dispatchers.IO+lifecycle)
     private val stopped=AtomicBoolean()
-    private val connections=MaintenanceConnections(dataSource,stopped)
+    private val connections=MaintenanceConnections(dataSource) { isRunning }
     private val source=connections.source()
     private val owner=UUID.randomUUID()
     private val logger=org.slf4j.LoggerFactory.getLogger(Maintenance::class.java)
