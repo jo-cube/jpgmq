@@ -42,9 +42,10 @@ while their authority remains valid, including older batches after later commits
 `ConsumerCommitException.outcome` distinguishes NOT_COMMITTED, UNKNOWN (lost commit
 response), and COMMITTED (acknowledged commit followed by cleanup failure). Do not
 infer rollback from a transport error or automatically retry ambiguous application
-work. Processing exceptions never commit automatically. A poll interrupted after reading discards
-undelivered local cursors; clearing the thread interrupt permits replay from durable
-progress. At-least-once delivery does not protect external side effects
+work. Processing exceptions never commit automatically. If the polling thread is
+interrupted after reading, the consumer discards undelivered local cursors. Clearing
+the thread interrupt permits replay from durable progress while the consumer remains
+open. At-least-once delivery does not protect external side effects
 or provide exactly-once processing.
 
 ## Lifecycle and failures
@@ -73,9 +74,12 @@ sending COMMIT; a COMMIT already sent can finish later and retains its normal ou
 classification. Uncommitted work replays on a
 new consumer. No timer commits progress or stops external application side effects.
 
-An optional caller scope parents library jobs only. Close/cancellation stops the
-consumer, cancels active owned JDBC work, joins its jobs and attempts leave. It never
-closes the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
+An optional caller scope parents library jobs only. If `close()` or scope cancellation
+interrupts an active `poll`, `bootstrapProgress` or `renewBootstrap`, the call throws
+`CancellationException` with the underlying failure as its cause. Foreground calls
+started after `close()` throw `IllegalStateException`. Shutdown stops the consumer,
+cancels active owned JDBC work, joins its jobs and attempts leave. It never closes
+the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
 lease expiry and another member's reconciliation recover assignment authority.
 
 Only the operation that borrowed a connection returns it. Return blocks new

@@ -51,7 +51,7 @@ class LoanHandoffIntegrationTest {
     @ParameterizedTest @EnumSource(names = ["PUBLISHER", "CONSUMER", "MAINTENANCE"])
     fun `stop cancels a real PostgreSQL lock wait`(path: Path) = exercise(path, Order.BLOCKED)
 
-    @ParameterizedTest @EnumSource(names = ["PUBLISHER", "MAINTENANCE"])
+    @ParameterizedTest @EnumSource(names = ["PUBLISHER", "CONSUMER", "MAINTENANCE"])
     fun `failed abort leaves disposal to the owner`(path: Path) = exercise(path, Order.FAILED_ABORT)
 
     @ParameterizedTest @ValueSource(booleans = [true, false])
@@ -252,7 +252,10 @@ class LoanHandoffIntegrationTest {
             stopping = tasks.submit {
                 closer.set(Thread.currentThread())
                 when (path) {
-                    Path.CONSUMER -> consumer!!.close()
+                    Path.CONSUMER -> if (order == Order.FAILED_ABORT) {
+                        val error = assertThrows(ConsumerFailedException::class.java) { consumer!!.close() }
+                        assertEquals("abort rejected", assertInstanceOf(SQLException::class.java, error.cause).message)
+                    } else consumer!!.close()
                     Path.MAINTENANCE -> maintenance!!.close()
                     Path.PARENT -> runBlocking { parent.cancel(); parent.join() }
                     Path.PUBLISHER -> runBlocking { publisher!!.abort() }

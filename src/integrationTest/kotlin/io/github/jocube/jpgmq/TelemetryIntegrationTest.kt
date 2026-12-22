@@ -25,14 +25,20 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
@@ -187,6 +193,92 @@ class TelemetryIntegrationTest {
         val keys = points.flatMap { it.attributes.asMap().keys }.map { it.key }.toSet()
         assertTrue(keys.all { it in setOf("messaging.system.name", "messaging.operation.name", "messaging.operation.type", "error.type") }, keys.toString())
         assertEquals(1L, counter("messaging.client.sent.messages"))
+    }
+
+    enum class Operation { READ, OWNERSHIP, PROGRESS, RENEW }
+    enum class Signal { CLOSE, CANCEL, TERMINATE }
+
+    @Timeout(30)
+    @ParameterizedTest
+    @CsvSource(
+        "READ,CLOSE", "READ,CANCEL", "OWNERSHIP,CLOSE", "OWNERSHIP,CANCEL", "READ,TERMINATE",
+        "PROGRESS,CLOSE", "PROGRESS,CANCEL", "RENEW,CLOSE", "RENEW,CANCEL",
+    )
+    fun `blocked consumer operations distinguish shutdown from database failure`(operation: Operation, signal: Signal) {
+        val parent = Job()
+        val client = Consumer(source, topic, GroupConfig("group", InitialOffset.EARLIEST), CoroutineScope(parent))
+            .also(consumers::add)
+        val error = try {
+            source.connection.use { gate ->
+                gate.autoCommit = false
+                val blocker = gate.createStatement().use { statement ->
+                    statement.execute(when (operation) {
+                        Operation.READ -> "LOCK TABLE jpgmq.topic_${topic.id} IN ACCESS EXCLUSIVE MODE"
+                        Operation.OWNERSHIP, Operation.RENEW -> "SELECT id FROM jpgmq.consumer_groups FOR UPDATE"
+                        Operation.PROGRESS -> "LOCK TABLE jpgmq.group_assignments IN ACCESS EXCLUSIVE MODE"
+                    })
+                    statement.executeQuery("SELECT pg_backend_pid()").use { it.next(); it.getInt(1) }
+                }
+                Executors.newFixedThreadPool(2).use { workers ->
+                    val call = workers.submit {
+                        when (operation) {
+                            Operation.READ, Operation.OWNERSHIP -> client.poll(wait = Duration.ZERO)
+                            Operation.PROGRESS -> client.bootstrapProgress()
+                            Operation.RENEW -> client.renewBootstrap()
+                        }
+                    }
+                    val stopping: Future<*>
+                    val failure = try {
+                        val backend = blockedBackend(blocker)
+                        stopping = workers.submit {
+                            when (signal) {
+                                Signal.CLOSE -> client.close()
+                                Signal.CANCEL -> runBlocking { parent.cancelAndJoin() }
+                                Signal.TERMINATE -> database.executeAsAdmin("SELECT pg_terminate_backend($backend)")
+                            }
+                        }
+                        assertThrows(ExecutionException::class.java) { call.get(4, TimeUnit.SECONDS) }
+                    } finally {
+                        // Leave needs the group lock, so release it as soon as the foreground call ends.
+                        gate.rollback()
+                    }
+                    stopping.get(8, TimeUnit.SECONDS)
+                    failure.cause
+                }
+            }
+        } finally {
+            parent.cancel()
+        }
+        if (signal == Signal.TERMINATE) {
+            assertInstanceOf(SQLException::class.java, error)
+            assertSame(error, client.failure)
+            assertSame(error, assertThrows(ConsumerFailedException::class.java) { client.close() }.cause)
+        } else {
+            client.close()
+            assertNull(client.failure)
+        }
+        assertTrue(parent.children.none())
+        assertEquals("0", database.query("SELECT count(*) FROM jpgmq.group_members").single())
+        source.assertReleased()
+        if (operation == Operation.READ || operation == Operation.OWNERSHIP) {
+            val expected = if (signal == Signal.TERMINATE) "database" else "cancelled"
+            val span = spans.finishedSpanItems.single { it.name == "poll telemetry" }
+            assertEquals(expected, span.attributes.get(AttributeKey.stringKey("error.type")), error.toString())
+        }
+        if (signal != Signal.TERMINATE) {
+            assertInstanceOf(CancellationException::class.java, error)
+            assertInstanceOf(SQLException::class.java, error?.cause)
+        }
+    }
+
+    private fun blockedBackend(blocker: Int): Int {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+        while (System.nanoTime() < deadline) {
+            database.query("SELECT pid FROM pg_stat_activity WHERE $blocker = ANY(pg_blocking_pids(pid))")
+                .singleOrNull()?.let { return it.toInt() }
+            Thread.yield()
+        }
+        error("Consumer never blocked on $blocker")
     }
 
     @Test fun `synchronous runtime pool rejection has the same known rollback classification as async`() {

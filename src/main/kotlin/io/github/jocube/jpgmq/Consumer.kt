@@ -62,7 +62,8 @@ public class Consumer private constructor(
         }
         it.toNanos()
     }
-    private val lifecycle = SupervisorJob(scope?.coroutineContext?.get(Job))
+    private val parent = scope?.coroutineContext?.get(Job)
+    private val lifecycle = SupervisorJob(parent)
     private val maintenanceScope = CoroutineScope((scope?.coroutineContext ?: EmptyCoroutineContext) + Dispatchers.IO + lifecycle)
     private val closed = AtomicBoolean()
     private val failed = AtomicReference<Throwable?>()
@@ -171,6 +172,10 @@ public class Consumer private constructor(
         require(!wait.isNegative) { "Wait must not be negative." }
         val waitNanos = wait.toNanos()
         check(pending == null) { "Commit the outstanding batch before polling again, or close to replay it later." }
+        cancellableOperation { pollUntilReady(limits, waitNanos) }
+    }
+
+    private fun pollUntilReady(limits: ReadLimits, waitNanos: Long): ConsumerBatch {
         val started = System.nanoTime()
         while (true) {
             ensureRunning()
@@ -183,47 +188,35 @@ public class Consumer private constructor(
             } catch (_: StaleOwnershipException) {
                 resetPolling()
                 // Membership can expire between assignment discovery and first initialization.
-                try {
-                    transaction { connection ->
-                        if (ConsumerGroups.heartbeat(connection, membership) == null) {
-                            val lost = OwnershipLostException("Consumer membership expired; create a new consumer.")
-                            rememberFailure(lost)
-                            lifecycle.cancel()
-                            throw lost
-                        }
+                transaction { connection ->
+                    if (ConsumerGroups.heartbeat(connection, membership) == null) {
+                        val lost = OwnershipLostException("Consumer membership expired; create a new consumer.")
+                        rememberFailure(lost)
+                        lifecycle.cancel()
+                        throw lost
                     }
-                } catch (error: Throwable) {
-                    operationalFailure(error)
-                    throw error
                 }
                 ConsumerBatch(emptyList(), origin, emptyMap())
             } catch (error: RetentionGapException) {
                 resetPolling()
-                val failure = error.forGroup(definition.config.name)
-                operationalFailure(failure)
-                throw failure
+                throw error.forGroup(definition.config.name)
             } catch (error: DeletionHistoryGapException) {
                 resetPolling()
-                val failure = error.forGroup(definition.config.name)
-                operationalFailure(failure)
-                throw failure
+                throw error.forGroup(definition.config.name)
             } catch (error: Throwable) {
                 resetPolling()
-                operationalFailure(error)
                 throw error
             }
             idle = batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()
             if (!idle) {
                 pending = batch
                 processingStarted = System.nanoTime()
-                return@foreground batch
+                return batch
             }
             val remaining = waitNanos - (System.nanoTime() - started)
-            if (remaining <= 0) return@foreground batch
+            if (remaining <= 0) return batch
             wakeup.tryAcquire(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("Unreachable")
     }
 
     public fun commit(batch: ConsumerBatch): Unit = Telemetry.measure("commit", topic, definition.config.name, io.opentelemetry.api.trace.SpanKind.CLIENT) { observation ->
@@ -265,28 +258,24 @@ public class Consumer private constructor(
 
     /** Durable group-cut status, not proof of local application state. Missing entries were never bootstrapped or were reset. */
     public fun bootstrapProgress(): Map<Int, BootstrapProgress> = foreground {
-        try {
+        cancellableOperation {
             transaction { java.util.Map.copyOf(GroupProgress.bootstrapProgress(it, definition.id)) }
-        } catch (error: Throwable) {
-            operationalFailure(error)
-            throw error
         }
     }
 
     /** Extends currently owned unfinished partitions for one hour. Heartbeats do not renew bootstrap validity. */
     public fun renewBootstrap(): Map<Int, Instant> = foreground {
-        try {
-            transaction { connection ->
-                val owned = ConsumerGroups.lockAssignments(connection, membership)
-                    ?: throw StaleOwnershipException(membership)
-                java.util.Map.copyOf(GroupProgress.renewBootstrap(connection, membership, owned))
+        cancellableOperation {
+            try {
+                transaction { connection ->
+                    val owned = ConsumerGroups.lockAssignments(connection, membership)
+                        ?: throw StaleOwnershipException(membership)
+                    java.util.Map.copyOf(GroupProgress.renewBootstrap(connection, membership, owned))
+                }
+            } catch (error: StaleOwnershipException) {
+                resetPolling()
+                throw OwnershipLostException("Bootstrap membership expired; create a new consumer.", error)
             }
-        } catch (error: StaleOwnershipException) {
-            resetPolling()
-            throw OwnershipLostException("Bootstrap membership expired; create a new consumer.", error)
-        } catch (error: Throwable) {
-            operationalFailure(error)
-            throw error
         }
     }
 
@@ -377,6 +366,17 @@ public class Consumer private constructor(
                 throw ConsumerFailedException(error)
             }
         }
+    }
+
+    // Only admitted operations reach here. A heartbeat or membership failure can also
+    // stop the lifecycle, so check the caller's stop signals. Commit keeps its own outcome.
+    private inline fun <T> cancellableOperation(block: () -> T): T = try {
+        block()
+    } catch (error: Exception) {
+        if (error is OwnershipLostException || error is ConsumerFailedException || error is CancellationException) throw error
+        if (closed.get() || parent?.isCancelled == true) throw CancellationException("Consumer operation cancelled.", error)
+        operationalFailure(error)
+        throw error
     }
 
     private fun operationalFailure(error: Throwable) {
