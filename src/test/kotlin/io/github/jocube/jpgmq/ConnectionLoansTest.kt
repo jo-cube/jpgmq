@@ -100,7 +100,7 @@ class ConnectionLoansTest {
         loan.prepareStatement("query").use { loans.abort() }
         close = { throw SQLException("aborted", "08003") }
         loan.close { fail<Unit>("cancelled session was restored") }
-        assertEquals(listOf("cancel", "abort", "statement close", "close", "abort", "close"), events)
+        assertEquals(listOf("cancel", "abort", "statement close", "close", "close"), events)
     }
 
     @Test fun `ordinary close failure is still reported after release retry`() {
@@ -108,6 +108,33 @@ class ConnectionLoansTest {
         close = { close = {}; throw failure }
         assertSame(failure, assertThrows(SQLException::class.java) { loans.connection.closeBorrowed() })
         assertEquals(listOf("close", "abort", "close"), events)
+    }
+
+    @Test fun `stop after registration can cancel before checkout reaches the caller`() {
+        val registered = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val borrowed = AtomicBoolean()
+        checkout = { borrowed.set(true) }
+        val registry = ConnectionLoans(source) {
+            if (borrowed.get()) {
+                registered.countDown()
+                resume.awaitGate()
+                check(!stopped.get()) { "stopped" }
+            }
+        }
+        Executors.newSingleThreadExecutor().use { worker ->
+            val result = worker.submit<Throwable?> {
+                runCatching { registry.connection.use { events.add("work") } }.exceptionOrNull()
+            }
+            try {
+                registered.awaitGate()
+                stopped.set(true)
+                registry.abort()
+                assertEquals(listOf("abort"), events)
+            } finally { resume.countDown() }
+            assertEquals("stopped", result.get(5, SECONDS)?.message)
+            assertEquals(listOf("abort", "close"), events)
+        }
     }
 
     @Test fun `failed statement cancel still aborts and only the owner retries a rejected abort`() {

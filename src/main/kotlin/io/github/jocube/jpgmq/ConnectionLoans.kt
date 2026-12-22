@@ -45,8 +45,8 @@ internal class ConnectionLoans(
         private val statements = ArrayList<Statement>(1)
 
         fun cancel(onFailure: (Exception) -> Unit) {
-            // A snapshot is not authority. Admit once, covering BOTH statement
-            // cancellation and socket abort, even when several callers stop together.
+            // Recheck membership under the same lock as return. One admission
+            // covers statement cancellation and abort, even for concurrent stops.
             val pending = lock.withLock {
                 if (cleanup || this !in active || cancellation != Cancellation.NONE) return
                 cancellation = Cancellation.RUNNING
@@ -58,7 +58,8 @@ internal class ConnectionLoans(
                 raw.abort(direct)
                 result = Cancellation.ABORTED
             } catch (error: Exception) {
-                if (!runCatching { raw.isClosed }.getOrDefault(false)) onFailure(error)
+                if (runCatching { raw.isClosed }.getOrDefault(false)) result = Cancellation.ABORTED
+                else onFailure(error)
             } finally {
                 lock.withLock {
                     cancellation = result
@@ -111,16 +112,33 @@ internal class ConnectionLoans(
                 cancellation
             }
             if (state != Cancellation.NONE) {
-                // Only the owner retries a rejected abort. A cancelled session is
-                // never restored. Pool eviction errors cannot reclassify a commit.
-                if (state == Cancellation.FAILED) runCatching { raw.abort(direct) }
-                try { raw.closeBorrowed() } catch (_: Exception) { /* already discarded */ }
+                if (state == Cancellation.FAILED) retryAbort()
+                // Hikari can report 08003 while evicting an aborted connection.
+                // Retry only release, never another abort after starting close.
+                try { raw.close() } catch (_: Exception) {
+                    if (!runCatching { raw.isClosed }.getOrDefault(false)) runCatching { raw.close() }
+                }
                 return
             }
             raw.useBorrowed { connection ->
                 try { restore(connection) } catch (error: Throwable) {
                     try { connection.abort(direct) } catch (abort: Throwable) { error.addSuppressed(abort) }
                     throw error
+                }
+            }
+        }
+
+        private fun retryAbort() {
+            try {
+                raw.abort(direct)
+            } catch (_: Exception) {
+                // A wrapper can reject abort consistently. While still the sole
+                // owner, close the underlying session before releasing the proxy.
+                try {
+                    val delegate = raw.unwrap(Connection::class.java)
+                    if (delegate !== raw) delegate.close()
+                } catch (_: Exception) {
+                    // Some drivers expose only the loan itself.
                 }
             }
         }
