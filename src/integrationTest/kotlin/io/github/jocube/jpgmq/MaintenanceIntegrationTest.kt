@@ -1,13 +1,20 @@
 package io.github.jocube.jpgmq
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.sql.Connection
@@ -15,6 +22,7 @@ import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -368,6 +376,104 @@ class MaintenanceIntegrationTest {
         val topic=topic("events"); publish(topic); oldActive(topic)
         await { scalar("SELECT active_window FROM jpgmq.topics")=="1" }
         second.close(); source.assertReleased()
+    }
+
+    enum class Stage { CHECKOUT, CATALOG, CLAIM }
+
+    @Timeout(30)
+    @ParameterizedTest
+    @CsvSource("CHECKOUT,true", "CHECKOUT,false", "CATALOG,true", "CATALOG,false", "CLAIM,true", "CLAIM,false")
+    fun `maintenance stop is quiet throughout discovery and claim`(stage: Stage, close: Boolean) {
+        val topic = topic("events")
+        publish(topic)
+        oldActive(topic)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val interrupted = AtomicBoolean()
+        fun awaitStop() {
+            entered.countDown()
+            try {
+                check(release.await(10, TimeUnit.SECONDS))
+            } catch (_: InterruptedException) {
+                // A pool can consume the interrupt and still hand back a connection.
+                interrupted.set(true)
+            }
+        }
+        val gated = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val raw = source.connection
+                if (stage == Stage.CHECKOUT && entered.count > 0) awaitStop()
+                return object : Connection by raw {
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        val statement = raw.prepareStatement(sql)
+                        val target = when (stage) {
+                            Stage.CHECKOUT -> false
+                            Stage.CATALOG -> sql.contains("JOIN jpgmq.maintenance_topics m")
+                            Stage.CLAIM -> sql.startsWith("UPDATE jpgmq.maintenance_topics SET owner_id=?")
+                        }
+                        if (!target) return statement
+                        return object : PreparedStatement by statement {
+                            override fun executeQuery(): java.sql.ResultSet = statement.executeQuery().use {
+                                // The query ran, but the worker has not received its result.
+                                awaitStop()
+                                throw SQLException("Statement interrupted during shutdown", "57014")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val parent = SupervisorJob()
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val handler = CoroutineExceptionHandler { _, error -> uncaught.add(error) }
+        val worker = Maintenance(gated, CoroutineScope(parent + handler)).also(workers::add)
+        try {
+            assertTrue(entered.await(8, TimeUnit.SECONDS))
+            if (close) worker.close() else runBlocking { withTimeout(10000) { parent.cancelAndJoin() } }
+            assertTrue(interrupted.get())
+            assertFalse(worker.isRunning)
+            assertTrue(parent.children.none())
+            assertNull(worker.lastFailure)
+            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.maintenance_topics WHERE owner_id IS NOT NULL"))
+            source.assertReleased()
+            assertTrue(uncaught.isEmpty(), uncaught.toString())
+        } finally {
+            release.countDown()
+            parent.cancel()
+        }
+    }
+
+    @Test fun `a running worker reports a checkout failure and retries`() {
+        val topic = topic("events")
+        publish(topic)
+        oldActive(topic)
+        val failure = SQLException("pool unavailable", "08001")
+        val first = AtomicBoolean(true)
+        val worker = start(object : DataSource by source {
+            override fun getConnection(): Connection {
+                if (first.compareAndSet(true, false)) throw failure
+                return source.connection
+            }
+        })
+        await { worker.completedTasks > 0 }
+        assertSame(failure, worker.lastFailure)
+        assertTrue(worker.isRunning)
+    }
+
+    @Test fun `shutdown still reports failure to release owned claims`() {
+        val catalog = CountDownLatch(1)
+        val failure = SQLException("release failed", "08006")
+        val worker = start(faultSource { connection, method, args ->
+            if (method.name == "prepareStatement") {
+                val sql = args!![0] as String
+                if (sql.contains("JOIN jpgmq.maintenance_topics m")) catalog.countDown()
+                if (sql.endsWith("SET owner_id=NULL,lease_until=NULL WHERE owner_id=?")) throw failure
+            }
+            invoke(connection, method, args)
+        })
+        assertTrue(catalog.await(8, TimeUnit.SECONDS))
+        worker.close()
+        assertSame(failure, worker.lastFailure)
     }
 
     @Test fun `session timeouts are bounded and restored before a pooled connection is returned`() {

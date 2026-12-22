@@ -121,6 +121,9 @@ joins the coroutine, and relinquishes claims by the instance's unique identity. 
 also handles lost claim-commit replies. If the database is unavailable, leases expire;
 paused transactions can delay takeover until the bounded transaction ends. Parent
 scope cancellation performs the same cleanup, with blocked SQL subject to the timeouts.
+Exceptions from work interrupted by either stop stay out of the caller's coroutine
+exception handler and leave `lastFailure` unchanged. A failed claim release during
+shutdown is still logged and recorded in `lastFailure`.
 Published floors/frontiers and pending detaches survive and recover on restart.
 
 Only the worker returns its loans. It ends cancellation admission before restoring

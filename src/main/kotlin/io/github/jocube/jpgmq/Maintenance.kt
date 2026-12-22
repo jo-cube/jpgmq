@@ -45,7 +45,9 @@ public class Maintenance internal constructor(dataSource: DataSource, scope: Cor
                     var progress=false
                     try { progress=runInterruptible { cycle() }; consecutiveFailures=0 }
                     catch(error: Exception) {
-                        if(!isActive || error is CancellationException)throw error
+                        // Checkout or JDBC can fail with an ordinary exception when stopped.
+                        if(!isRunning)break
+                        if(error is CancellationException)throw error
                         report(error)
                         try { releaseOwned() } catch(cleanup: Exception) { error.addSuppressed(cleanup) }
                     }
