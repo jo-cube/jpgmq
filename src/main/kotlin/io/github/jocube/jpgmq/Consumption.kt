@@ -92,8 +92,8 @@ internal class Consumption(
         deadlines.remove(p)
     }
 
-    // On callback failure keep the announcement until the next poll or
-    // the original deadline. Never count a failed callback as a handover.
+    // Notification is final even on failure. Open deliveries still
+    // prevent release until acknowledged or the original deadline.
     private fun giveUp() {
         if (deadlines.isEmpty() || releasing.isNotEmpty()) return
         val now = clock()
@@ -163,10 +163,29 @@ internal class Consumption(
     fun paused(): Set<TopicPartition> = paused
     fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }
 
+    // Only the caller updates this picture during an abandoned read.
+    // Coalesce changes, then apply them on the next serial handoff.
+    private var deferred = false
+
+    fun deferPause(selected: Collection<TopicPartition>, pause: Boolean) {
+        paused = java.util.Set.copyOf(if (pause) paused + selected else paused - selected.toSet())
+        deferred = true
+    }
+
+    fun applyPauses() {
+        if (!deferred) return
+        deferred = false
+        for ((p, previous) in progress) {
+            if (positions[p] === previous.owner && (p in paused) != (p in pauses.partitions)) {
+                pause(listOf(p), p in paused)
+            }
+        }
+        paused = java.util.Set.copyOf(pauses.partitions)
+    }
+
     fun pause(selected: Collection<TopicPartition>, pause: Boolean) {
-        require(positions.keys.containsAll(selected)) { "Pause and resume require assigned partitions." }
         for (p in selected) {
-            val cursor = positions.getValue(p)
+            val cursor = positions[p] ?: continue
             if (pause) {
                 pauses.pause(p, cursor, buffered)
                 if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
@@ -182,12 +201,14 @@ internal class Consumption(
         return if (partition == null) compactCount != 0 && ready.size == compactCount else partition in ready
     }
 
+    @Volatile var stopping = false
+
     fun heartbeat() {
         val current = member ?: return
         // Trigger an assignment read even if renewal blocks or fails.
         recheck = true
         val deadline = lastPoll + config.maxPollInterval.toNanos()
-        if (deadline - System.nanoTime() > 0) group.heartbeat(current, deadline)
+        if (deadline - System.nanoTime() > 0) group.heartbeat(current, deadline) { stopping }
     }
 
     fun leave() {
@@ -204,7 +225,7 @@ internal class Consumption(
 
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
-        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty() || pauses.checking.isNotEmpty()) return false
+        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
         if (notice() != null) return false
         if (deadlines.any { (p, end) -> clock() - end >= 0 || positions.getValue(p).let { it.lastRecordEnd <= it.saved } }) return false
         val now = System.nanoTime()
@@ -234,9 +255,16 @@ internal class Consumption(
     // Check ownership without fetching, joining or extending the poll window.
     fun prepareClose() {
         val current = member ?: return
-        pending?.let { resolve(it, null) }
-        val page = if (late()) null else source.borrow {
-            readPage(it, current, config.groupId, positions, ReadGroup(emptyList(), false), 0, 0)
+        if (epoch == null && notices?.lost?.isEmpty() == true) epoch = Any()
+        val page = try {
+            pending?.let { resolve(it, null) }
+            if (late()) null else source.borrow {
+                readPage(it, current, config.groupId, positions, ReadGroup(emptyList(), false), 0, 0)
+            }
+        } catch (error: Throwable) {
+            reset()
+            for (p in positions.keys.toList()) forget(p, true)
+            throw error
         }
         val gone = positions.filter { (p, old) -> changed(p, old, page) }
         if (gone.isNotEmpty()) {
@@ -248,6 +276,7 @@ internal class Consumption(
     private fun late() = System.nanoTime() - lastPoll >= config.maxPollInterval.toNanos()
 
     fun fetch(continuation: Boolean = false) {
+        if (!continuation && epoch == null && notices?.lost?.isEmpty() == true) epoch = Any()
         pending?.let { resolve(it, null) }
         finishRelease()
         if (notices != null && notices.lost.isNotEmpty()) return
@@ -262,8 +291,7 @@ internal class Consumption(
         }
         if (!continuation || member == null) lastPoll = System.nanoTime()
         var balanced = false
-        // Each resumed group needs at most one additional proof query.
-        repeat(7 + minOf(chunks.size, pauses.checking.size)) {
+        repeat(7) {
             val current = member ?: group.join().also { member = it }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
@@ -273,9 +301,7 @@ internal class Consumption(
             staged = true
             recheck = false
             checkedAt = System.nanoTime()
-            val checking = pauses.checking.firstOrNull()
             val chunk = when {
-                checking != null -> byTopic.getValue(checking.topic)
                 limit == 0 && heads != null -> heads
                 else -> nextGroup()
             }
@@ -331,10 +357,6 @@ internal class Consumption(
                 readFailure = page.expired
                 giveUp()
                 return
-            }
-            if (checking != null) {
-                pauses.checking.removeAll { chunk.index(it) != null }
-                if (pauses.checking.isNotEmpty()) return@repeat
             }
             if (chunk !== heads && limit > 0) turn = (chunks.indexOf(chunk) + 1) % chunks.size
             if (page.rows > 0) {

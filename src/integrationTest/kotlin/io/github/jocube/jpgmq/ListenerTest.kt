@@ -73,7 +73,7 @@ internal class ListenerTest : StorageFixture() {
         }
     }
 
-    @Test fun `a throwing callback is retried before delivery or release`() {
+    @Test fun `only assignment retries after a throw and revocation still protects open work`() {
         repeat(2) { publish(p = 3) }
         val error = SQLException("try again")
         var assigned = 0
@@ -86,9 +86,8 @@ internal class ListenerTest : StorageFixture() {
                 override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
                     if (last !in partitions) return
                     assertEquals(2, waiting())
-                    if (++revoked == 1) throw error
-                    c.commit()
-                    assertEquals(2, waiting())
+                    revoked++
+                    throw error
                 }
             })
             assertSame(error, runCatching { c.poll(ZERO) }.exceptionOrNull())
@@ -98,10 +97,13 @@ internal class ListenerTest : StorageFixture() {
                 assertSame(error, runCatching { c.poll(ZERO) }.exceptionOrNull())
                 assertEquals(2, waiting())
                 assertTrue(c.poll(ZERO).isEmpty())
+                assertEquals(1, waiting())
+                c.commit()
+                c.poll(ZERO)
                 assertEquals(0, waiting())
                 assertEquals(1, other.poll(ZERO).single().offset)
                 assertEquals(2, assigned)
-                assertEquals(2, revoked)
+                assertEquals(1, revoked)
             }
         }
     }
@@ -184,7 +186,7 @@ internal class ListenerTest : StorageFixture() {
         }
     }
 
-    @Test fun `generation change during assignment prevents first delivery and loss can be retried`() {
+    @Test fun `generation change during assignment prevents first delivery and loss runs once even on failure`() {
         publish()
         val error = IllegalStateException()
         var assigns = 0
@@ -203,7 +205,7 @@ internal class ListenerTest : StorageFixture() {
             assertSame(error, runCatching { c.poll(ZERO) }.exceptionOrNull())
             assertEquals(0, c.poll(ZERO).single().offset)
             assertEquals(2, assigns)
-            assertEquals(2, losses)
+            assertEquals(1, losses)
         }
     }
 
@@ -243,7 +245,7 @@ internal class ListenerTest : StorageFixture() {
     }
 
     @ParameterizedTest @ValueSource(booleans = [false, true])
-    fun `concurrent close stops a poll waits for caller code and can resume after timeout`(inCallback: Boolean) {
+    fun `timed out close leaves automatically after a callback or hanging read`(inCallback: Boolean) {
         publish()
         val pool = FetchGate(source)
         if (inCallback) pool.proceed.countDown()
@@ -272,11 +274,11 @@ internal class ListenerTest : StorageFixture() {
         } finally {
             release.countDown()
             pool.proceed.countDown()
-            c.close()
         }
+        eventually { scalar("SELECT count(*) FROM jpgmq.members") == "0" }
         assertInstanceOf(IllegalStateException::class.java, poll.get(3, SECONDS).exceptionOrNull())
         c.close()
-        assertEquals(1, revokes)
+        assertEquals(0, revokes)
         assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
     }
 
@@ -337,7 +339,7 @@ internal class ListenerTest : StorageFixture() {
                 assertEquals(fail, runCatching { state.notify(Notice.REVOKED, false) }.isFailure)
                 now += config.maxPollInterval.toNanos() - 1
                 state.fetch()
-                assertEquals(if (fail) Notice.REVOKED else null, state.notice())
+                assertNull(state.notice())
                 assertTrue(waiting() > 0)
                 now++
                 state.fetch()
@@ -393,10 +395,8 @@ internal class ListenerTest : StorageFixture() {
             pool.proceed.countDown()
             c.close()
         }
-        assertEquals(1, calls)
-        // One or two checks (the first can finish before retry), plus
-        // the group lock query on leave.
-        assertTrue(pool.calls.get() in 2..3, "queries=${pool.calls}")
+        assertEquals(0, calls)
+        assertEquals(2, pool.calls.get()) // The original check and leave.
     }
 
     @Test fun `a failed shutdown callback propagates after leaving and does not repeat`() {
@@ -409,5 +409,116 @@ internal class ListenerTest : StorageFixture() {
         assertSame(failure, runCatching { c.close() }.exceptionOrNull())
         c.close()
         assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `commit on loss can fail once and the next poll resumes`(saved: Boolean) {
+        repeat(2) { publish() }
+        var calls = 0
+        owner().use { c ->
+            c.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                    calls++
+                    c.commit()
+                }
+            })
+            val first = c.poll(ZERO)
+            if (saved) c.commit(first)
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+            if (!saved) assertThrows(CommitException::class.java) { c.poll(ZERO) }
+            assertEquals(if (saved) 1L else 0L, c.poll(ZERO).single().offset)
+            assertEquals(1, calls)
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `rollback with a waiting successor retires old batches before revoke`(old: Boolean) {
+        publish(p = 3)
+        var calls = 0
+        owner().use { c ->
+            lateinit var batch: ConsumerBatch
+            c.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                    if (last !in partitions) return
+                    calls++
+                    if (old) c.commit(batch) else c.commit()
+                }
+            })
+            batch = c.poll(ZERO)
+            consumer().use { other ->
+                other.poll(ZERO)
+                assertThrows(SQLException::class.java) { c.commit(batch) { throw SQLException("rollback") } }
+                if (old) assertThrows(CommitException::class.java) { c.poll(ZERO) }
+                c.poll(ZERO)
+                assertEquals(1, calls)
+                assertEquals(0, other.poll(ZERO).single().offset)
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["close", "loss", "join"])
+    fun `abandoned first read cannot end an unseen assignment`(action: String) {
+        val pool = FetchGate(source)
+        val seen = mutableSetOf<TopicPartition>()
+        val ends = mutableListOf<TopicPartition>()
+        owner(pool).use { c ->
+            c.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) { seen.addAll(partitions) }
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) { ends.addAll(partitions) }
+            })
+            try {
+                assertTrue(c.poll(Duration.ofMillis(100)).isEmpty())
+                pool.entered.pass()
+                if (action == "loss") db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+            } finally { pool.proceed.countDown() }
+            if (action == "close") c.close() else consumer().use { other ->
+                if (action == "join") other.poll(ZERO)
+                repeat(2) { c.poll(ZERO) }
+                assertTrue(seen.isNotEmpty())
+            }
+            assertTrue(ends.isEmpty())
+        }
+    }
+
+    @Test fun `offline close reports loss and preserves both failures`() {
+        val pool = object : Intercept(source) {
+            var offline = false
+            override fun getConnection(): Connection {
+                if (offline) throw SQLException("unavailable")
+                return super.getConnection()
+            }
+        }
+        val c = owner(pool)
+        var lost = 0
+        c.subscribe(topic, object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                lost += partitions.size
+                error("discard")
+            }
+        })
+        c.poll(ZERO)
+        pool.offline = true
+        val failure = assertThrows(SQLException::class.java) { c.close() }
+        assertEquals(4, lost)
+        assertEquals("discard", failure.suppressed.first().message)
+    }
+
+    @Test fun `timed out close leaves automatically after the effects block commits`() {
+        publish()
+        val c = owner()
+        c.subscribe(topic, object : ConsumerRebalanceListener {})
+        val batch = c.poll(ZERO)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val task = FutureTask { c.commit(batch) { entered.countDown(); release.pass() } }
+        Thread.startVirtualThread(task)
+        try {
+            entered.pass()
+            assertThrows(TimeoutException::class.java) { c.close(ZERO) }
+        } finally { release.countDown() }
+        task.get(5, SECONDS)
+        eventually { scalar("SELECT count(*) FROM jpgmq.members") == "0" }
+        c.close()
+        consumer().use { assertTrue(it.poll(ZERO).isEmpty()) }
     }
 }

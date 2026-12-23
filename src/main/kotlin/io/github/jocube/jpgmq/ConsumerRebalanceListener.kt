@@ -25,9 +25,10 @@ internal class Notifications(private val listener: ConsumerRebalanceListener) {
     val lost = mutableSetOf<TopicPartition>()
     val fresh = mutableSetOf<TopicPartition>()
     val revoked = mutableSetOf<TopicPartition>()
+    private val known = mutableSetOf<TopicPartition>()
 
     fun forget(p: TopicPartition, involuntary: Boolean) {
-        if (involuntary && p !in revoked) lost.add(p)
+        if (known.remove(p) && involuntary && p !in revoked) lost.add(p)
         fresh.remove(p)
         revoked.remove(p)
     }
@@ -35,16 +36,19 @@ internal class Notifications(private val listener: ConsumerRebalanceListener) {
     fun notify(which: Notice, giving: Set<TopicPartition>) {
         when (which) {
             Notice.LOST -> {
-                listener.onPartitionsLost(java.util.Set.copyOf(lost))
+                val partitions = java.util.Set.copyOf(lost)
                 lost.clear()
+                listener.onPartitionsLost(partitions)
             }
             Notice.REVOKED -> {
-                val partitions = java.util.Set.copyOf(giving - revoked)
-                listener.onPartitionsRevoked(partitions)
+                val partitions = giving - revoked
+                val told = java.util.Set.copyOf(partitions.filter { it in known })
                 revoked.addAll(partitions)
                 fresh.removeAll(partitions)
+                if (told.isNotEmpty()) listener.onPartitionsRevoked(told)
             }
             Notice.ASSIGNED -> {
+                known.addAll(fresh)
                 listener.onPartitionsAssigned(java.util.Set.copyOf(fresh))
                 fresh.clear()
             }

@@ -125,17 +125,23 @@ The thread calling poll or close runs the listener with no connection
 reserved. Heartbeats continue, and maxPollInterval includes callback time.
 You can inspect state, seek and commit, including a transaction block.
 Do not call poll, subscribe or close inside a callback. A thrown exception
-escapes poll unchanged. The notification is retried on the next poll while
-applicable. Successful writes or other effects of your code remain in force.
-Make retries safe. If ownership changes during a callback, poll can return
+escapes poll unchanged. Only assignment is retried while applicable.
+Loss and revocation each end an assignment once, even on failure. They
+only cover partitions whose assignment callback at least started.
+Successful writes and other effects remain in force. A commit in a loss
+callback can fail for discarded work. The next poll or close starts with
+a fresh commit scope. Old batches stay invalid. If ownership changes during a callback, poll can return
 empty and report the change on its next call.
 
 Close checks ownership and revokes remaining partitions before leaving,
 without repeating a completed revoke. Another thread can request close
 during a poll. It stops the waiting poll, waits for active code, then runs
-shutdown callbacks on the closing thread. A timed-out caller should call
-close again. A deadline cannot interrupt your own callback. If a close
-callback throws, the consumer still leaves.
+shutdown callbacks on the closing thread. If ownership cannot be checked,
+close reports loss and propagates the database error after trying to leave.
+A deadline cannot interrupt your own callback. After timeout heartbeats
+stop and the consumer leaves automatically when active work finishes.
+Remaining callbacks can be skipped. Discard local state in a finally block
+and call close again to await shutdown before closing the pool.
 
 ## Reading compacted topics
 
@@ -242,15 +248,15 @@ and follows the commit block rules above.
 ## Pausing partitions
 
 Call pause(partitions) and resume(partitions) with assigned partitions.
-They are local, idempotent operations. paused() returns an immutable set.
+They are local, idempotent operations even while a timed-out read finishes. paused() returns an immutable set.
 Continue polling even when all partitions are paused. No paused records
 are delivered. Membership, last observed heads and transfers still advance.
 A new assignment starts unpaused. These methods also work in callbacks.
 
 The consumer keeps buffered suffixes up to fetchMaxBytes in total for
 paused partitions, in addition to its active fetch. Larger suffixes can
-be fetched again. A resumed compacted suffix gets a fresh validity check
-before delivery. Handle an expired rebuild in the usual way.
+be fetched again. A retained compacted suffix drains locally from the original snapshot.
+The next fetch checks validity from its end. Handle an expired rebuild in the usual way.
 
 ## Offsets
 

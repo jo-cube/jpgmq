@@ -9,6 +9,9 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.time.Duration
 import java.time.Duration.ZERO
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
 
 internal class PauseTest : CompactFixture() {
     private val first get() = TopicPartition(topic, 0)
@@ -107,10 +110,11 @@ internal class PauseTest : CompactFixture() {
         }
     }
 
-    @Test fun `compacted resume validates the suffix before delivery and detects a forgotten delete`() {
+    @Test fun `compacted resume drains its proof locally and detects a later forgotten delete on fetch`() {
         state { deleteRetention = ZERO }
         put(item("a"), item("b"))
-        consumer(limit = 1).use { c ->
+        val pool = Intercept(source)
+        consumer(pool, limit = 1).use { c ->
             c.poll(ZERO)
             c.commit()
             c.pause(listOf(first))
@@ -119,7 +123,12 @@ internal class PauseTest : CompactFixture() {
             steps(3)
             assertTrue(c.poll(ZERO).isEmpty())
             assertFalse(c.isCaughtUp())
+            pool.calls.set(0)
             c.resume(c.paused())
+            assertEquals("b", c.poll(ZERO).single().key!!.decodeToString())
+            assertEquals(0, pool.calls.get())
+            c.commit()
+            assertFalse(c.isCaughtUp())
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(3L, gap.until)
             assertEquals(first, gap.topicPartition)
@@ -179,6 +188,43 @@ internal class PauseTest : CompactFixture() {
             } finally { pool.proceed.countDown() }
             c.poll(ZERO)
             assertEquals(0, c.position(first))
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `pause and resume finish during an abandoned read and respect the observed ownership`(lost: Boolean) {
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val pool = object : Intercept(source) {
+            var armed = false
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if (armed && "WITH me AS" in statement.toString()) {
+                    entered.countDown()
+                    proceed.pass()
+                }
+                return statement.executeQuery()
+            }
+        }
+        consumer(pool).use { c ->
+            c.poll(ZERO)
+            pool.armed = true
+            try {
+                assertTrue(c.poll(Duration.ofMillis(100)).isEmpty())
+                entered.pass()
+                if (lost) db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                val task = FutureTask {
+                    c.pause(c.assignment())
+                    assertEquals(c.assignment(), c.paused())
+                    c.resume(c.paused())
+                    assertTrue(c.paused().isEmpty())
+                    c.pause(listOf(first))
+                }
+                Thread.startVirtualThread(task)
+                task.get(2, SECONDS)
+            } finally { proceed.countDown() }
+            publish()
+            assertEquals(lost, c.poll(ZERO).isNotEmpty())
+            assertEquals(!lost, first in c.paused())
         }
     }
 }

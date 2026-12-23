@@ -135,8 +135,8 @@ internal class MemoryRebuildTest : StorageFixture() {
         fun die() {
             dead = true
             assertThrows(SQLException::class.java) { reader.close() }
-            expire()
-            discard(maps.keys.toList())
+            assertTrue(maps.isEmpty())
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity' WHERE member_id='$member'")
         }
 
         fun close() = reader.close()

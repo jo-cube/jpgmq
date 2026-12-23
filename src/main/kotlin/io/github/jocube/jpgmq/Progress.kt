@@ -3,6 +3,8 @@ package io.github.jocube.jpgmq
 // A worker left behind by a timed-out poll may already be changing the
 // cursors. Only publish these values at an exclusive application handoff.
 internal class Progress {
+    lateinit var owner: Cursor
+        private set
     var position = 0L
         private set
     var saved = 0L
@@ -11,6 +13,7 @@ internal class Progress {
         private set
 
     fun publish(cursor: Cursor) {
+        owner = cursor
         position = cursor.delivered
         saved = cursor.saved
         lag = cursor.head - position
@@ -19,14 +22,12 @@ internal class Progress {
 
 internal class Pauses(private val limit: Int) {
     val partitions = mutableSetOf<TopicPartition>()
-    val checking = mutableSetOf<TopicPartition>()
     private class Held(val records: ArrayDeque<ConsumerRecord>, val charge: Long)
     private val held = mutableMapOf<TopicPartition, Held>()
     private var bytes = 0L
 
     fun pause(p: TopicPartition, cursor: Cursor, buffered: ArrayDeque<ArrayDeque<ConsumerRecord>>) {
         if (!partitions.add(p)) return
-        checking.remove(p)
         val records = buffered.firstOrNull { it.first().topicPartition == p } ?: return
         buffered.remove(records)
         var charge = 0L
@@ -58,7 +59,6 @@ internal class Pauses(private val limit: Int) {
         val page = held[p] ?: return
         discard(p)
         buffered.addLast(page.records)
-        if (p.topic.compacted) checking.add(p)
     }
 
     fun remove(p: TopicPartition) {
@@ -67,12 +67,10 @@ internal class Pauses(private val limit: Int) {
     }
 
     fun discard(p: TopicPartition) {
-        checking.remove(p)
         bytes -= held.remove(p)?.charge ?: 0L
     }
 
     fun clearBuffers() {
-        checking.clear()
         held.clear()
         bytes = 0
     }

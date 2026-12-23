@@ -208,7 +208,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         }
     }
 
-    fun heartbeat(member: Member, deadline: Long): Boolean = source.borrow { c ->
+    fun heartbeat(member: Member, deadline: Long, stopping: () -> Boolean = { false }): Boolean = source.borrow { c ->
         c.prepareStatement("""
             WITH held AS MATERIALIZED (
                 SELECT group_id,member_id,lease_until FROM jpgmq.members
@@ -223,7 +223,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             it.setObject(2, member.id)
             // Checkout may have consumed most of the remaining poll interval.
             val remaining = minOf(lease, (deadline - System.nanoTime()) / 1_000_000)
-            if (remaining <= 0) return false
+            if (remaining <= 0 || stopping()) return false
             it.setLong(3, remaining)
             it.setLong(4, remaining)
             it.executeQuery().use { rows -> rows.next() }

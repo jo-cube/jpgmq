@@ -34,7 +34,7 @@ public class Consumer(
     private var callback: Thread? = null
     private var closing = false
     private var wake = false
-    private var checkingClose: CompletableFuture<Unit>? = null
+    private var leaveWhenIdle = false
     private var leaving: CompletableFuture<Unit>? = null
     private var reading: CompletableFuture<Unit>? = null
     private val maxPause = minOf(config.fetchMaxWait.toNanos(), config.maxPollInterval.toNanos() / 3)
@@ -52,7 +52,7 @@ public class Consumer(
             "Subscribe to one or more distinct topics."
         }
         lock.withLock {
-            check(leaving == null) { "Consumer closed." }
+            check(!closing) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
             val state = Consumption(dataSource, config, ordered, listener)
             subscription = state
@@ -137,6 +137,7 @@ public class Consumer(
             }
         }
         reading = null
+        subscribed().applyPauses()
         try { read.result() } catch (error: Throwable) { subscribed().snapshot(); throw error }
         return true
     }
@@ -187,17 +188,12 @@ public class Consumer(
 
     private fun changePause(partitions: Collection<TopicPartition>, pause: Boolean): Unit = exclusive(nested = true) {
         val state = subscribed()
-        lock.withLock {
-            if (reading == null) {
-                state.pause(partitions, pause)
-                state.snapshot()
-                return@exclusive
-            }
-            submit {
-                state.pause(partitions, pause)
-                state.snapshot()
-            }
-        }.result()
+        require(state.assignment().containsAll(partitions)) { "Pause and resume require assigned partitions." }
+        if (reading != null) state.deferPause(partitions, pause)
+        else {
+            state.pause(partitions, pause)
+            state.snapshot()
+        }
     }
 
     /** Acknowledged through both the initial target and the last observed compaction boundary. */
@@ -243,6 +239,7 @@ public class Consumer(
             val state = subscribed()
             submit {
                 try {
+                    state.applyPauses()
                     state.operation { c ->
                         offered.complete(c)
                         returned.result()
@@ -293,7 +290,10 @@ public class Consumer(
         }
         try { return action() } finally {
             lock.withLock {
-                if (inside) callback = current else busy = null
+                if (inside) callback = current else {
+                    busy = null
+                    if (leaveWhenIdle) startLeave()
+                }
                 changed.signalAll()
             }
         }
@@ -302,7 +302,7 @@ public class Consumer(
     private fun write(action: Consumption.() -> Unit) = exclusive(nested = true) {
         val task = lock.withLock {
             val state = subscribed()
-            submit { try { state.action() } finally { state.snapshot() } }
+            submit { try { state.applyPauses(); state.action() } finally { state.snapshot() } }
         }
         task.result()
     }
@@ -331,15 +331,25 @@ public class Consumer(
             }
             closing = true
             changed.signalAll()
-            val state = subscription
-            if (state?.notices != null) failure = notifyClose(state, end)
-            leaving ?: run {
+            try {
+                while (busy != null) awaitClose(end)
+                val state = subscription
+                if (leaving == null && state?.notices != null) {
+                    busy = Thread.currentThread()
+                    try { failure = notifyClose(state, end) } finally {
+                        busy = null
+                        changed.signalAll()
+                    }
+                }
+            } finally {
+                // A timeout or interrupt may leave no caller to finish
+                // shutdown. The active call may still need the worker.
+                subscription?.stopping = true
                 heartbeats.shutdown()
-                val task = submit { subscription?.leave() }
-                leaving = task
-                worker.shutdown()
-                task
+                leaveWhenIdle = true
+                if (busy == null) startLeave()
             }
+            checkNotNull(leaving)
         }
         if (!worker.awaitTermination(end - System.nanoTime(), NANOSECONDS) ||
             !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
@@ -352,30 +362,29 @@ public class Consumer(
         failure?.let { throw it }
     }
 
-    // A timed-out closer can be replaced by another caller. Keep at most
-    // one check queued behind an abandoned read. Recheck if it completed
-    // while nobody was waiting, since the lease may have expired meanwhile.
+    private fun startLeave() {
+        if (leaving != null) return
+        leaving = submit { subscription?.leave() }
+        worker.shutdown()
+    }
+
+    private fun awaitClose(end: Long) {
+        val left = end - System.nanoTime()
+        if (left <= 0) throw TimeoutException("Consumer still closing. Call close again to wait.")
+        changed.awaitNanos(left)
+    }
+
     private fun notifyClose(state: Consumption, end: Long): Throwable? {
-        fun await() {
-            val left = end - System.nanoTime()
-            if (left <= 0) throw TimeoutException("Consumer still in use. Call close again to finish.")
-            changed.awaitNanos(left)
+        val check = submit { state.applyPauses(); state.prepareClose() }
+        while (!check.isDone) awaitClose(end)
+        var failure = runCatching { check.result() }.exceptionOrNull()
+        while (true) {
+            val event = state.notice(closing = true) ?: break
+            try { notify(state, event, closing = true) } catch (error: Throwable) {
+                if (failure == null) failure = error else if (error !== failure) failure.addSuppressed(error)
+            }
         }
-        while (busy != null) await()
-        if (leaving != null) return null
-        busy = Thread.currentThread()
-        try {
-            val check = checkingClose?.takeUnless { it.isDone }
-                ?: submit { state.prepareClose() }.also { checkingClose = it }
-            while (!check.isDone) await()
-            return runCatching {
-                check.result()
-                while (true) notify(state, state.notice(closing = true) ?: break, closing = true)
-            }.exceptionOrNull()
-        } finally {
-            busy = null
-            changed.signalAll()
-        }
+        return failure
     }
 }
 

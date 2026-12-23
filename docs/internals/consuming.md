@@ -197,8 +197,10 @@ and load the stored bounds, qualification and restart count along with K.
 
 A completed read hands the serial state to the poll caller. Lost owners
 are removed before notification. An announcement freezes its deliveries
-until revocation succeeds and release is safe, or its deadline runs out.
-Only a returned callback consumes an event. Process loss, revocation and
+until revocation starts and release is safe, or its deadline runs out.
+Record the start of assignment before entering user code. Only its success
+permits delivery. Consume each end event before calling the listener.
+Otherwise a listener committing invalidated work could block every poll. Process loss, revocation and
 assignment in order, rechecking membership after each before delivery.
 A change back to an earlier stage ends that poll without records.
 Recovery installs its own generation before comparison with the next read.
@@ -208,7 +210,10 @@ current callback thread can enter a nested operation. That operation
 disables reentry, including during a JDBC effects block which has a worker
 waiting for its loan. A concurrent close requests shutdown, signals the
 poll and waits outside the lock. Its serial ownership check queues behind
-any abandoned read and never joins as a new member.
+any abandoned read and never joins as a new member. On timeout, shutdown
+disables renewal, including a heartbeat still waiting for checkout.
+The last active caller queues leave behind outstanding work. An already
+dispatched heartbeat cannot recreate a deleted member.
 
 ## Boundary writes
 
@@ -238,7 +243,9 @@ that fits. For a partial suffix rewind the fetched boundary to one past
 the last kept offset. For an empty one rewind to C. Release, reset and seek discard affected pages.
 
 A retained page proves the interval through its fetched boundary, including
-any observed markers. Before handing a resumed compacted suffix back,
-recheck D and H at that boundary with a zero-row read. A forgotten marker
-beyond the proven interval can invalidate the rebuild. No buffered suffix
-by itself advances C or certifies a claim.
+any observed markers. Pausing neither changes this proof nor extends it.
+A forgotten marker beyond that interval implies a larger F. It cannot
+certify readiness there, and the next fetch checks D and H before crossing
+the boundary. During an abandoned read coalesce pause changes against the
+published assignment and apply only to identical cursors at handoff. A
+replacement owner of the same partition must start unpaused.

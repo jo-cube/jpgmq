@@ -125,8 +125,9 @@ never the whole group or the time-based topics.
 Run this function in several processes with the same group name and
 topic. Each member keeps only its own partitions. It rebuilds from
 empty on every assignment, including after a crash, even if the previous
-owner saved an advanced offset. This example publishes immutable snapshots
-to a synchronous local serving layer. Passing null withdraws a partition.
+owner saved an advanced offset. The polling thread owns the maps. It updates only
+changed keys and publishes one readiness flag per partition. Keep reads
+on this thread between batches or synchronize reads and updates together.
 
 ```kotlin
 import io.github.jocube.jpgmq.*
@@ -137,7 +138,7 @@ import javax.sql.DataSource
 fun serveLocalPrices(
     pool: DataSource,
     running: () -> Boolean,
-    show: (TopicPartition, Map<String, String>?) -> Unit,
+    ready: (TopicPartition, Boolean) -> Unit,
 ) {
     val topic = pool.connection.use { Jpgmq.openTopic(it, "prices") }
     require(topic.config.cleanupPolicy == CleanupPolicy.COMPACT)
@@ -145,7 +146,7 @@ fun serveLocalPrices(
     val hex = HexFormat.of()
     fun discard(partitions: Collection<TopicPartition>) {
         for (p in partitions) {
-            show(p, null)
+            ready(p, false)
             state.remove(p)
         }
     }
@@ -180,9 +181,7 @@ fun serveLocalPrices(
                     if (value == null) map.remove(key) else map[key] = hex.formatHex(value)
                 }
                 if (batch.isNotEmpty()) reader.commit(batch)
-                for ((p, map) in state) {
-                    show(p, if (reader.isCaughtUp(p)) map.toMap() else null)
-                }
+                for (p in state.keys) ready(p, reader.isCaughtUp(p))
             }
         }
     } finally {
@@ -192,7 +191,7 @@ fun serveLocalPrices(
 ```
 
 The hexadecimal strings preserve arbitrary binary keys and values.
-Keep show fast and thread-safe. On an unexpected failure, withdraw the
+Keep ready fast and thread-safe. A flag alone cannot protect concurrent map access. On an unexpected failure, withdraw the
 maps and restart the function. Readiness describes a local snapshot.
 An isolated member can miss a takeover until it checks its lease.
 Use fenced database writes for authoritative decisions.
