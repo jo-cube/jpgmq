@@ -97,7 +97,7 @@ for name, digest in before.items():
         if name.endswith((".pom", ".module")) else root / "build/libs" / name
     assert hashlib.sha256(rebuilt.read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
 
-compose = ["docker", "compose", "--project-name", "jpgmq-test", "-f", "compose.yaml", "-f", "compose.benchmark.yaml"]
+compose = ["docker", "compose", "--project-name", "jpgmq-test", "-f", "compose.yaml"]
 
 
 def sql(text):

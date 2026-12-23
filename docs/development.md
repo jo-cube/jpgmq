@@ -7,7 +7,9 @@ Use the offline wrapper for local checks. Start the disposable databases with
 and always run `just postgres-down`, including on failure. Reserve project
 `jpgmq-test` and loopback ports 55432 and 55433 exclusively. Tests create
 isolated databases and roles and require PostgreSQL 18 and 17. Never use
-an application database. For unit tests alone, use `./gradlew --offline test`.
+an application database. Both test servers keep their data in memory
+(tmpfs), including during `just verify`. Only [durable benchmarks](../benchmarks/README.md)
+explicitly add the disk-backed Compose override. For unit tests alone, use `./gradlew --offline test`.
 
 The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.

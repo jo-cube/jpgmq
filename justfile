@@ -17,13 +17,13 @@ publication-check:
 verify:
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes' EXIT
-    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+    trap 'docker compose --project-name jpgmq-test -f compose.yaml down --volumes' EXIT
+    docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
     ./gradlew build compileBenchmarkKotlin --warning-mode=fail
     python3 scripts/validate-distribution.py
 
 postgres-up:
-    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+    docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
 
 postgres-down:
-    docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes
+    docker compose --project-name jpgmq-test -f compose.yaml down --volumes

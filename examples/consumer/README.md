@@ -8,9 +8,9 @@ application choices; coroutines, pgJDBC and Flyway arrive through jpgmq.
 Run the complete disposable smoke test from the repository root with JDK 25:
 
 ```sh
-docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait
+docker compose -f compose.yaml up -d --wait
 python3 scripts/validate-distribution.py
-docker compose -f compose.yaml -f compose.benchmark.yaml down --volumes
+docker compose -f compose.yaml down --volumes
 ```
 
 The script publishes locally under `build/local-maven`, checks packaging and Maven

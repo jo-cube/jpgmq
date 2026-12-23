@@ -9,8 +9,8 @@ point it at a shared server or application data.
 ```sh
 (
   set -eu
-  trap 'just postgres-down' EXIT
-  just postgres-up
+  trap 'docker compose -f compose.yaml -f compose.benchmark.yaml down --volumes' EXIT
+  docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait
   ./gradlew --offline benchmark --args=quick
   ./gradlew --offline benchmark --args='quick delay'
 )

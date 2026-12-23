@@ -53,7 +53,7 @@ jobs:
       - name: Validate release rules
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Start PostgreSQL
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+        run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
       - name: Verify exact release source
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
@@ -79,10 +79,10 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/ci
-          docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml logs --no-color > build/ci/postgres.log
+          docker compose --project-name jpgmq-test -f compose.yaml logs --no-color > build/ci/postgres.log
       - name: Stop PostgreSQL
         if: always()
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes
+        run: docker compose --project-name jpgmq-test -f compose.yaml down --volumes
       - name: Retain failure reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
