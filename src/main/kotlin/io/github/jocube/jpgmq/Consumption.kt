@@ -1,14 +1,16 @@
 package io.github.jocube.jpgmq
 
 import java.sql.SQLException
-import java.util.Collections
 import javax.sql.DataSource
 
 public class ConsumerBatch internal constructor(
-    records: List<ConsumerRecord>,
+    private val records: List<ConsumerRecord>,
     internal val epoch: Any,
     internal val ends: Map<Int, Long>,
-) : List<ConsumerRecord> by Collections.unmodifiableList(records)
+) : AbstractList<ConsumerRecord>(), RandomAccess {
+    override val size: Int get() = records.size
+    override fun get(index: Int): ConsumerRecord = records[index]
+}
 
 // Only the serial database worker mutates this state, except for the handoff to
 // the waiting thread, after fetch completed and before it admits any more work.
