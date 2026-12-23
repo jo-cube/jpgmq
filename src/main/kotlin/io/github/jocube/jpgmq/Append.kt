@@ -16,10 +16,9 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
     private val topic = records.first().topic
     private val routes = IntArray(records.size)
     private val chunks = mutableListOf<Chunk>()
-    private val multiplePartitions: Boolean
+    private val last = mutableMapOf<Int, Chunk>()
 
     init {
-        val last = mutableMapOf<Int, Chunk>()
         var sticky: Int? = null
         val config = topic.config
         records.forEachIndexed { index, message ->
@@ -38,14 +37,27 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
             row.messages.add(message)
             row.bytes += message.bytes
         }
-        multiplePartitions = last.size > 1
     }
 
     fun execute(connection: Connection, query: (PreparedStatement) -> ResultSet, warn: () -> Unit): List<PublishedRecord> {
         val bases = mutableMapOf<Int, Long>()
-        val sql = appendSql(topic.id, chunks.size, multiplePartitions, topic.slots)
+        val sql = appendSql(topic.id, chunks.size, last.size > 1, topic.slots)
         connection.prepareStatement(sql).use { statement ->
             var parameter = 1
+            // The last chunk already knows the full reservation for each head.
+            if (last.size == 1) {
+                statement.setInt(parameter++, routes[0])
+                statement.setInt(parameter++, records.size)
+            } else {
+                val partitions = IntArray(last.size)
+                val counts = IntArray(last.size)
+                last.values.forEachIndexed { index, chunk ->
+                    partitions[index] = chunk.partition
+                    counts[index] = chunk.preceding + chunk.messages.size
+                }
+                statement.setObject(parameter++, partitions, Types.ARRAY)
+                statement.setObject(parameter++, counts, Types.ARRAY)
+            }
             val crc = CRC32C()
             for (chunk in chunks) {
                 val row = chunk.messages
@@ -82,20 +94,18 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
 
 internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots: Int): String {
     val input = List(count) { "(?::int,?::int,?::int,?::bytea[],?::bytea[],?::text[],?::int[])" }.joinToString()
-    val locks = if (!multiplePartitions) "" else """,
-        locked AS MATERIALIZED (
-            SELECT partition_id FROM jpgmq.heads
-            WHERE topic_id = $id AND partition_id IN (SELECT p FROM want)
-            ORDER BY partition_id FOR NO KEY UPDATE
-        )"""
-    val join = if (multiplePartitions) " JOIN locked l ON l.partition_id = w.p" else ""
+    val want = if (!multiplePartitions) "VALUES (?::int, ?::int)" else """
+        SELECT w.p, w.n FROM unnest(?::int[], ?::int[]) w(p,n)
+        JOIN jpgmq.heads h ON h.topic_id = $id AND h.partition_id = w.p
+        ORDER BY h.partition_id FOR NO KEY UPDATE OF h
+    """
+    // UPDATE already returns one row per head. Make that uniqueness visible
+    // to the planner so it hashes the reservations, even with thousands of rows.
+    val bases = if (multiplePartitions) "(SELECT DISTINCT ON (p) * FROM moved)" else "moved"
     return """
-        WITH input(p, preceding, bytes, keys, vals, headers, prints) AS MATERIALIZED (VALUES $input),
-        want AS MATERIALIZED (
-            SELECT p, sum(cardinality(keys)) AS n FROM input GROUP BY p
-        )$locks, moved AS (
+        WITH want(p,n) AS ($want), moved AS (
             UPDATE jpgmq.heads h SET next_offset = h.next_offset + w.n
-            FROM want w$join
+            FROM want w
             WHERE h.topic_id = $id AND h.partition_id = w.p
             RETURNING h.partition_id AS p, h.next_offset - w.n AS base, h.segment
         ), stored AS (
@@ -103,7 +113,8 @@ internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots:
                 (slot, partition_id, base_offset, last_offset, bytes, keys, vals, headers, key_prints)
             SELECT m.segment % $slots, i.p, m.base + i.preceding, m.base + i.preceding + cardinality(i.keys) - 1,
                    i.bytes, i.keys, i.vals, i.headers, i.prints
-            FROM moved m JOIN input i USING (p)
+            FROM (VALUES $input) i(p, preceding, bytes, keys, vals, headers, prints)
+            JOIN $bases m USING (p)
             RETURNING 1
         ), checked AS MATERIALIZED (
             SELECT jpgmq.check_publish(count(*), $count) AS async_commit FROM stored
