@@ -29,6 +29,7 @@ public class Consumer(
     private val changed = lock.newCondition()
     private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("jpgmq-consumer").factory())
     private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("jpgmq-heartbeat").factory())
+    private var maintenance: CleanupRegistry.Handle? = null
     private var subscription: Consumption? = null
     private var busy: Thread? = null
     private var callback: Thread? = null
@@ -57,11 +58,16 @@ public class Consumer(
             val state = Consumption(dataSource, config, ordered, listener)
             subscription = state
             val interval = config.heartbeatInterval
-            heartbeats.scheduleWithFixedDelay({
-                try { state.heartbeat() } catch (error: Exception) {
+            val owner = java.lang.ref.WeakReference(state)
+            val timer = heartbeats
+            timer.scheduleWithFixedDelay({
+                val live = owner.get()
+                if (live == null) timer.shutdown()
+                else try { live.heartbeat() } catch (error: Exception) {
                     LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
                 }
             }, interval, interval, NANOSECONDS)
+            if (config.automaticCleanup) maintenance = automaticCleanup(dataSource)
         }
     }
 
@@ -330,6 +336,7 @@ public class Consumer(
                 "Cannot close inside a consumer call or rebalance callback."
             }
             closing = true
+            maintenance?.stop()
             changed.signalAll()
             try {
                 while (busy != null) awaitClose(end)
@@ -355,6 +362,7 @@ public class Consumer(
             !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
             throw TimeoutException("Consumer still closing. Call close again to wait.")
         }
+        maintenance?.await(end)
         try { done.result() } catch (error: Throwable) {
             if (failure == null) throw error
             if (error !== failure) failure.addSuppressed(error)

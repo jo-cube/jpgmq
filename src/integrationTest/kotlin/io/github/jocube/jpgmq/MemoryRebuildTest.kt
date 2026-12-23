@@ -23,6 +23,7 @@ internal class MemoryRebuildTest : StorageFixture() {
     private val killed = AtomicInteger()
     private val gaps = AtomicInteger()
     private val config = ConsumerConfig("maps") {
+        automaticCleanup = false // The test gates passes at a particular journal boundary.
         maxPollRecords = 9
         autoOffsetReset = AutoOffsetReset.EARLIEST
     }

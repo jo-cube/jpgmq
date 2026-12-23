@@ -15,6 +15,7 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
     val port: Int = server.localPort
     private val pumps = Executors.newVirtualThreadPerTaskExecutor()
     private val requests = AtomicInteger()
+    val traffic = java.util.concurrent.Semaphore(0)
     private val replies = AtomicInteger()
     val lostRequests = AtomicInteger()
     val lostReplies = AtomicInteger()
@@ -70,6 +71,7 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
                     return
                 }
                 if (enabled && !reply) {
+                    traffic.release()
                     when (requests.incrementAndGet() % 211) {
                         50 -> {
                             lostRequests.incrementAndGet()

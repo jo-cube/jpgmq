@@ -12,8 +12,10 @@ public class ConsumerConfig @JvmOverloads constructor(
     public val groupId: String,
     configure: Configure<Options> = Configure {},
 ) {
+    public val automaticCleanup: Boolean
     public val requestTimeout: Duration
     public class Options internal constructor() {
+        public var automaticCleanup: Boolean = true
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
         public var autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST
         public var maxPollRecords: Int = 500
@@ -33,6 +35,7 @@ public class ConsumerConfig @JvmOverloads constructor(
 
     init {
         val options = configure.options(Options())
+        automaticCleanup = options.automaticCleanup
         requestTimeout = options.requestTimeout
         requestTimeout.requestMillis()
         autoOffsetReset = options.autoOffsetReset

@@ -19,6 +19,7 @@ internal fun StorageFixture.consumer(
     limit: Int = 500,
     start: AutoOffsetReset = AutoOffsetReset.EARLIEST,
 ): Consumer = Consumer(pool, ConsumerConfig(group) {
+    automaticCleanup = false // Fixtures advance retention and compaction explicitly.
     autoOffsetReset = start
     maxPollRecords = limit
 }).also { it.subscribe(subscription) }
@@ -28,7 +29,7 @@ internal fun StorageFixture.keyFor(p: Int): ByteArray? = if (!topic.compacted) n
         .first { (murmur2(it) and Int.MAX_VALUE) % topic.config.partitions == p }
 
 internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) {
-    Publisher(source).use { producer ->
+    Publisher(source, PublisherConfig { automaticCleanup = false }).use { producer ->
         producer.publish(List(count) { PublishRecord(topic, ByteArray(bytes) { it.toByte() },
             key = keyFor(p), headers = listOf(Header("x", byteArrayOf(-1))), partition = p.takeUnless { topic.compacted }) })
     }

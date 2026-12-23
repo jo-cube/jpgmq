@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
+import kotlin.random.Random
 
 internal class MixedTrafficTest : StorageFixture() {
     private data class Offset(val partition: Int, val n: Long)
@@ -23,8 +24,11 @@ internal class MixedTrafficTest : StorageFixture() {
     private val rollbacks = AtomicInteger()
     private class Rollback : RuntimeException()
 
-    @Test @Timeout(15)
+    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
+
+    @Test @Timeout(28)
     fun `every stored offset has one committed effect or an explicit gap under competition`() {
+        println("mixed seed=$seed")
         topic = create(TopicConfig("mixed", 4) { retention = Duration.ofMillis(450) })
         // Deliberately no uniqueness constraint. A broken fence must leave evidence.
         db.execute("CREATE TABLE effects (p int, n bigint, payload text)")
@@ -39,10 +43,20 @@ internal class MixedTrafficTest : StorageFixture() {
                 validationTimeout = 500
             }).use { pool ->
                 Publisher(pool, PublisherConfig { maxInFlightRequests = 3 }).use { publisher ->
-                    Maintenance(pool, MaintenanceConfig { interval = Duration.ofMillis(15) }).use {
-                        Maintenance(pool, MaintenanceConfig { interval = Duration.ofMillis(20) }).use {
-                            compete(proxy, pool, publisher, side)
+                    source.connection.use { watch ->
+                        watch.createStatement().use { s ->
+                            s.execute("""
+                                CREATE FUNCTION emptied() RETURNS trigger LANGUAGE plpgsql AS $$
+                                BEGIN NOTIFY emptied; RETURN NEW; END $$;
+                                CREATE TRIGGER emptied AFTER UPDATE OF first_segment ON jpgmq.topics
+                                    FOR EACH ROW WHEN (NEW.id=${topic.id}) EXECUTE FUNCTION emptied();
+                                LISTEN emptied
+                            """)
                         }
+                        compete(proxy, pool, publisher, side)
+                        // A fault can defer rotation until the next idle check.
+                        val pg = watch.unwrap(org.postgresql.PGConnection::class.java)
+                        assertTrue(pg.getNotifications(15000).isNotEmpty())
                     }
                 }
             }
@@ -77,10 +91,11 @@ internal class MixedTrafficTest : StorageFixture() {
     private fun compete(proxy: FaultProxy, pool: DataSource, publisher: Publisher, side: Topic) {
         val end = System.nanoTime() + SECONDS.toNanos(4)
         var killed = 0
+        val random = Random(seed)
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
             val readers = List(4) { index ->
                 tasks.submit {
-                    var turn = 0
+                    val faults = Random(seed + index)
                     while (System.nanoTime() < end) {
                         tolerateDisconnect {
                             val config = ConsumerConfig("workers") {
@@ -93,7 +108,7 @@ internal class MixedTrafficTest : StorageFixture() {
                                 reader.subscribe(topic)
                                 repeat(30) {
                                     if (System.nanoTime() >= end) return@use
-                                    tolerateDisconnect { consume(reader, ++turn % 7 == 0, 3) }
+                                    tolerateDisconnect { consume(reader, faults.nextInt(7) == 0, 3) }
                                 }
                             }
                         }
@@ -105,18 +120,19 @@ internal class MixedTrafficTest : StorageFixture() {
                     for (turn in 0 until 450) {
                         if (System.nanoTime() >= end) break
                         tolerateDisconnect { write(pool, publisher, writer, turn, side) }
-                        Thread.sleep(5)
+                        Thread.yield()
                     }
                 }
             }
             proxy.enabled = true
             try {
                 while (System.nanoTime() < end) {
-                    Thread.sleep(150)
+                    // Select a victim only after more requests crossed the proxy.
+                    if (!proxy.traffic.tryAcquire(random.nextInt(140, 240), end - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)) break
                     killed += db.query("""
                         SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                         WHERE datname=current_database() AND application_name='mixed'
-                        ORDER BY pid LIMIT 1
+                        ORDER BY pid LIMIT 1 OFFSET ${random.nextInt(4)}
                     """).count { it == "t" }
                 }
             } finally {

@@ -19,7 +19,7 @@ internal open class CompactFixture : StorageFixture() {
     }
 
     fun item(key: String, value: String? = key) = PublishRecord(topic, value?.toByteArray(), key.toByteArray())
-    fun put(vararg items: PublishRecord) = Publisher(source).use { it.publish(items.toList()) }
+    fun put(vararg items: PublishRecord) = Publisher(source, PublisherConfig { automaticCleanup = false }).use { it.publish(items.toList()) }
     fun floor() = scalar("SELECT compacted_to||'/'||forgotten_to||'/'||expired_to||'/'||live_keys FROM $floors")
     fun steps(n: Int = 1) = repeat(n) {
         assertEquals(topic.id, maintain(source))
@@ -107,7 +107,7 @@ internal class CompactionTest : CompactFixture() {
 
     @Test fun `size trigger uses both the minimum and the dirty ratio`() {
         state { minCleanableDirtyRatio = 0.8 }
-        fun batch(n: Int) = Publisher(source).use { p -> p.publish(List(n) { item("$it") }) }
+        fun batch(n: Int) = Publisher(source, PublisherConfig { automaticCleanup = false }).use { p -> p.publish(List(n) { item("$it") }) }
         batch(5000)
         steps()
         assertEquals("0", scalar("SELECT write_segment FROM $catalog"))

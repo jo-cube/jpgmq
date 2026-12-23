@@ -1,18 +1,43 @@
 # Cleanup
 
-Keep a Maintenance(pool) handle open for the lifetime of the application.
-Construction starts the worker. Multiple processes may each run one.
-Close the handle before closing the pool. close() waits up to 30 seconds.
-If close(timeout) times out, fix the connection or statement delay and
-call close again. A stopped worker leaves data in place.
+You do not have to do anything. Open a Publisher or subscribe a Consumer
+and jpgmq looks after all topics in that database, including new ones.
+Keep the handles open while the application runs. The first automatic
+check waits a random one to five seconds. Idle checks are four to six
+seconds apart. A short command can finish without a check.
 
-The default idle interval is five seconds. Set a shorter `MaintenanceConfig { interval = Duration.ofSeconds(1) }` for short retention periods. At idle each worker
-makes about 12 single-statement checks per minute, returns the connection
-between checks and changes no time-based rows. Only use the writable primary with
-either auto-commit setting, READ COMMITTED and bounded pool and socket waits.
-The [request timeout](production.md) applies to each maintenance statement.
-An uncaught cancellation makes the worker wait one idle interval.
-A cancelled compaction step can instead record its retry on the topic.
+One virtual thread shares each DataSource object within a loaded copy of
+the library. Different wrappers, application class loaders and processes
+can run independent workers. PostgreSQL serializes steps per topic and
+skips busy topics. Close all handles before closing the pool. The last
+close waits for outstanding cleanup. If a close times out, keep the pool
+open and call close again to finish waiting.
+
+Set `automaticCleanup = false` in PublisherConfig or ConsumerConfig to
+exclude that handle. To use a separate pool, role or process, disable it
+on **every** foreground handle and keep a Maintenance(pool) open there.
+The oldest open Maintenance on the same pool takes over at the next step.
+Closing it hands control to the next one or resumes automatic scheduling.
+Maintenance starts immediately, runs consecutive steps while busy and
+checks every five seconds when idle. Its interval and requestTimeout
+default to five and thirty seconds. Its passTarget defaults to one quarter
+of requestTimeout, rounded down to whole milliseconds with a minimum of one.
+
+Automatic cleanup targets 100 ms of database work with a separate two-second
+statement timeout. It returns the connection and rests three times as long
+as the pass took, at least one millisecond. If outstanding offsets after a
+fold exceed the previous sample for that topic, it rests once the pass
+duration until a non-growing sample. This shares a busy connection but
+cannot guarantee a latency bound. A single physical row, locks, checkout,
+cancellation or commit can exceed the target. A dedicated pool is useful
+for sustained backlogs and short consumer sessions.
+
+Only use a writable primary at READ COMMITTED with bounded pool and socket
+waits. Both auto-commit settings work. See [pool sizes and grants](production.md).
+If permission is denied the worker warns once and retries every four to six
+minutes. Grant cleanup access or move the work to another pool. Other
+database failures retry after an idle wait. Cleanup errors stay in the
+worker. A stopped worker leaves data in place.
 
 For DELETE, retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical
@@ -28,10 +53,23 @@ deletion. See [consumption errors](consuming.md#handling-failures).
 Inspect the topic catalog when cleanup falls behind.
 
 ```sql
-SELECT name, first_segment, write_segment, blocked_on, blocked_since,
-       attempts, last_error, failures, next_run
-FROM jpgmq.topics;
+SELECT topic, work, pending, overdue_since, status, last_attempt,
+       blocked_on, blocked_since, last_error, retry_at, next_run
+FROM jpgmq.cleanup
+WHERE overdue_since IS NOT NULL OR last_error IS NOT NULL
+ORDER BY overdue_since;
 ```
+
+Use this query from an external monitor even when no process is running.
+Pending counts uncompacted offsets or, for DELETE, offsets in the active
+head segments. Work names the earliest known deadline, including scheduled
+work. A rotation deadline starts from segment opening and may predate its
+first message. The view uses recorded expiry deadlines and time-based turns.
+A size-triggered turn or newly due key expiry may need a scan to become
+visible. No recent worker means this topic is overdue and has no attempt
+in the last five minutes. This can include a worker waiting on a lock.
+Running workers log overdue work older than five minutes and failures every
+five minutes. A database outage can only be logged by the client.
 
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A

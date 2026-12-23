@@ -9,8 +9,15 @@ server statement timeouts. jpgmq closes its loans. You close the pool.
 |---|---|
 | Consumer | One for foreground work and one for heartbeat. A single slot works if transactions finish promptly. |
 | Publisher | One per outstanding immediate call (including interrupted waits) plus up to `maxInFlightRequests` for sends. Caller transactions use their own connection. |
-| Maintenance | One per worker, returned between steps. |
+| Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
+
+A single slot works for short calls with time for heartbeat renewal.
+Reserve a second for overlapping cleanup or renewal, and a third for
+simultaneous foreground, heartbeat and cleanup requests. Schedule enough
+headroom for the longest transaction and pool queue. For tighter isolation
+disable automaticCleanup on all publishers and consumers and use a separate
+Maintenance pool. See [cleanup scheduling](cleanup.md).
 
 Both pool auto-commit defaults work. Return clean, writable connections.
 Never wait for a second loan while holding the last one. Publish inside
@@ -128,6 +135,8 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | bufferMemory | buffer.memory | 32 MiB | Allow more queued sends or constrain memory. |
 | maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
 | maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Allow more send topics to write concurrently when the pool has capacity. |
+| automaticCleanup | — | true | Both PublisherConfig and ConsumerConfig participate by default. |
+| Maintenance passTarget | — | requestTimeout / 4 | Positive whole milliseconds up to requestTimeout. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
 | requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
 
@@ -204,3 +213,10 @@ BEGIN
     END LOOP;
 END $$;
 ```
+
+A monitoring role needs only USAGE on schema jpgmq and SELECT on
+jpgmq.cleanup to check overdue work. The cleanup role also needs this view
+for periodic warnings. Roles limited to publishing or consuming should set
+automaticCleanup to false and arrange a worker with the cleanup grants.
+Repeat topic-specific grants after creating topics. Without a worker
+retention and compaction stop until one returns.

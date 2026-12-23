@@ -27,7 +27,7 @@ internal open class TripTest : StorageFixture() {
                 }
             }
             val record = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
-            val config = PublisherConfig { requestTimeout = java.time.Duration.ofSeconds(1) }
+            val config = PublisherConfig { automaticCleanup = false; requestTimeout = java.time.Duration.ofSeconds(1) }
             Publisher(pool, config).use { p ->
                 p.publish(record)
                 turns("single", 1) { p.publish(record) }

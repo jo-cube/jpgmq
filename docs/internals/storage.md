@@ -149,3 +149,11 @@ observed expiry deadline. A failed pass preserves the first failure time
 until recovery. Last attempt records work on this topic. Idle checks never
 write a heartbeat. A missing or stale attempt on overdue work is evidence
 of absent progress, not proof that no process exists.
+
+One registry lock protects pool identity, registration and retirement.
+When the last client stops, wake the worker. It removes the identity
+only after returning the loan. A new registration before removal keeps
+the same thread. Otherwise the closer joins it. No database call holds
+the lock. Registrations are weak, and the thread inherits no application
+thread locals. Collection is a fallback for abandoned handles. Explicit
+close is the only deterministic shutdown boundary.

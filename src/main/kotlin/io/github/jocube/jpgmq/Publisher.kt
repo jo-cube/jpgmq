@@ -81,6 +81,7 @@ public class Publisher @JvmOverloads constructor(
     dataSource: DataSource,
     private val config: PublisherConfig = PublisherConfig(),
 ) : AutoCloseable {
+    private val maintenance = if (config.automaticCleanup) automaticCleanup(dataSource) else null
     private val dataSource = TimedSource(dataSource, config.requestTimeout)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
@@ -270,7 +271,12 @@ public class Publisher @JvmOverloads constructor(
                     return batch
                 }
                 if (closing && queue.isEmpty()) return null
-                if (oldest == null) changed.await() else changed.awaitNanos(delay)
+                if (oldest != null) changed.awaitNanos(delay)
+                else if (changed.awaitNanos(5_000_000_000L) <= 0 && !closing && open.isEmpty() && queue.isEmpty()) {
+                    // An idle sender must not keep an abandoned publisher alive.
+                    senders.remove(Thread.currentThread())
+                    return null
+                }
             }
         }
     }
@@ -317,6 +323,7 @@ public class Publisher @JvmOverloads constructor(
         require(left >= 0)
         val threads = lock.withLock {
             closing = true
+            maintenance?.stop()
             sealAll()
             changed.signalAll()
             while (active.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
@@ -339,5 +346,6 @@ public class Publisher @JvmOverloads constructor(
                 throw TimeoutException("Sender still closing. Call close again.")
             }
         }
+        maintenance?.await(deadline)
     }
 }
