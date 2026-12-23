@@ -1,6 +1,8 @@
 package io.github.jocube.jpgmq
 
 import org.flywaydb.core.Flyway
+import java.sql.Connection
+import java.time.Duration
 import javax.sql.DataSource
 
 public object Jpgmq {
@@ -32,5 +34,85 @@ public object Jpgmq {
             .failOnMissingLocations(true)
             .load()
             .migrate()
+    }
+
+    /** Creates storage in the caller's transaction or verifies an existing definition. */
+    public fun createTopic(connection: Connection, config: TopicConfig): Topic {
+        require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
+        val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup"
+        val result = "id, current_setting('block_size')::int"
+        val created = connection.prepareStatement(
+            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
+        ).use { statement ->
+            statement.setString(1, config.name)
+            statement.setInt(2, config.partitions)
+            statement.setLong(3, config.retention.toMillis())
+            statement.setString(4, config.partitioner.name)
+            statement.setString(5, config.compression.name)
+            statement.setBoolean(6, config.keyLookup)
+            statement.executeQuery().use { rows ->
+                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2))) else null
+            }
+        }
+        if (created != null) {
+            createLog(connection, created)
+            return created
+        }
+
+        // A fresh READ COMMITTED snapshot sees the winner after ON CONFLICT waits.
+        return connection.prepareStatement("SELECT $result, $columns FROM jpgmq.topics WHERE name = ?").use { statement ->
+            statement.setString(1, config.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "Concurrent topic creation is invisible. Retry the transaction." }
+                val stored = TopicConfig(
+                    rows.getString(3), rows.getInt(4), Duration.ofMillis(rows.getLong(5)),
+                    Partitioner.valueOf(rows.getString(6)), Compression.valueOf(rows.getString(7)), rows.getBoolean(8),
+                )
+                require(stored == config) { "Topic already exists with $stored. Requested $config." }
+                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)))
+            }
+        }
+    }
+
+    private fun createLog(connection: Connection, topic: Topic) {
+        val id = topic.id
+        val log = "jpgmq.log_$id"
+        val storage = when (topic.config.compression) {
+            Compression.LZ4 -> "COMPRESSION lz4"
+            Compression.OFF -> "STORAGE EXTERNAL"
+        }
+        val prints = if (topic.config.keyLookup) {
+            "key_prints IS NOT NULL AND cardinality(key_prints) = cardinality(keys)"
+        } else "key_prints IS NULL"
+        connection.createStatement().use { statement ->
+            statement.execute(
+                """
+                CREATE TABLE $log (
+                    slot smallint NOT NULL,
+                    partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
+                    base_offset bigint NOT NULL CHECK (base_offset >= 0),
+                    last_offset bigint NOT NULL,
+                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND 1048576),
+                    appended_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                    keys bytea[] $storage NOT NULL,
+                    vals bytea[] $storage NOT NULL,
+                    headers text[] $storage,
+                    key_prints integer[],
+                    CHECK (cardinality(keys) BETWEEN 1 AND ${topic.rowLimit}),
+                    CHECK (last_offset - base_offset + 1 = cardinality(keys)),
+                    CHECK (cardinality(vals) = cardinality(keys)),
+                    CHECK (headers IS NULL OR cardinality(headers) = cardinality(keys)),
+                    CHECK ($prints),
+                    PRIMARY KEY (partition_id, last_offset, slot) INCLUDE (key_prints)
+                ) PARTITION BY LIST (slot)
+                """.trimIndent(),
+            )
+            repeat(SLOTS) { slot ->
+                statement.execute("CREATE TABLE ${log}_$slot PARTITION OF $log FOR VALUES IN ($slot)")
+            }
+            statement.executeUpdate(
+                "INSERT INTO jpgmq.heads (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
+            )
+        }
     }
 }
