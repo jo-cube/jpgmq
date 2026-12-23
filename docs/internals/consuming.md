@@ -32,8 +32,9 @@ replace that request. For a departed or expired holder change ownership
 immediately. The next read excludes announced partitions from its byte
 window. A commit returns all announcements for this member through a
 partial index, even when it only updated a different partition. Discard
-the relevant buffered suffixes and pending skips. Resume at C if the
-announcement disappears.
+the relevant buffered suffixes and pending skips. Without a listener a withdrawn
+announcement can resume at C until release starts. With a listener
+latch the request until a generation change.
 
 Only poll releases individual partitions. Group those with no
 unacknowledged deliveries in one statement. Close leaves the whole group.
@@ -190,3 +191,21 @@ Age expiry does not generate deletes.
 The client checks local cursors and the last observed ownership. SQL sees
 saved positions only. On a new assignment invalidate the old deliveries
 and load the stored bounds, qualification and restart count along with K.
+
+
+## Callback admission
+
+A completed read hands the serial state to the poll caller. Lost owners
+are removed before notification. An announcement freezes its deliveries
+until revocation succeeds and release is safe, or its deadline runs out.
+Only a returned callback consumes an event. Process loss, revocation and
+assignment in order, rechecking membership after each before delivery.
+A change back to an earlier stage ends that poll without records.
+Recovery installs its own generation before comparison with the next read.
+
+User code runs with neither the lock, a worker task nor a loan. Only the
+current callback thread can enter a nested operation. That operation
+disables reentry, including during a JDBC effects block which has a worker
+waiting for its loan. A concurrent close requests shutdown, signals the
+poll and waits outside the lock. Its serial ownership check queues behind
+any abandoned read and never joins as a new member.

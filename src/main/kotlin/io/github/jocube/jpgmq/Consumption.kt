@@ -21,8 +21,10 @@ internal class Consumption(
     source: DataSource,
     private val config: ConsumerConfig,
     topics: List<Topic>,
+    listener: ConsumerRebalanceListener? = null,
     private val clock: () -> Long = System::nanoTime,
 ) {
+    val notices = listener?.let(::Notifications)
     private val compacted = topics.any { it.compacted }
     private val group = Membership(source, config, topics)
     private val chunks = topics.chunked(TOPICS_PER_READ).let { groups -> groups.map { ReadGroup(it, groups.size == 1, compacted) } }
@@ -48,7 +50,9 @@ internal class Consumption(
     // A withdrawn announcement resumes from the delivered boundary.
     private fun observe(announced: Set<TopicPartition>) {
         if (announced.isEmpty() && deadlines.isEmpty()) return
-        deadlines.keys.retainAll(announced)
+        // With a listener even a withdrawal must pass through release and
+        // reassignment. The application may already have discarded its map.
+        if (notices == null) deadlines.keys.retainAll(announced)
         for (p in announced) {
             val cursor = positions[p] ?: continue
             deadlines.putIfAbsent(p, clock() + config.maxPollInterval.toNanos())
@@ -60,21 +64,44 @@ internal class Consumption(
         buffered.removeAll { it.first().topicPartition in announced }
     }
 
-    // Keep a separate release step so the application handoff can later
-    // precede it. Never turn a successful commit into a failed commit.
+    fun notice(closing: Boolean = false): Notice? {
+        val events = notices ?: return null
+        return when {
+            events.lost.isNotEmpty() -> Notice.LOST
+            giving(closing).any { it !in events.revoked } -> Notice.REVOKED
+            !closing && events.fresh.isNotEmpty() -> Notice.ASSIGNED
+            else -> null
+        }
+    }
+
+    private fun giving(closing: Boolean) = if (closing) positions.keys else deadlines.keys
+
+    fun notify(which: Notice, closing: Boolean) {
+        snapshot()
+        recheck = true
+        checkNotNull(notices).notify(which, giving(closing))
+    }
+
+    private fun forget(p: TopicPartition, involuntary: Boolean) {
+        notices?.forget(p, involuntary)
+        positions.remove(p)
+        deadlines.remove(p)
+    }
+
+    // On callback failure keep the announcement until the next poll or
+    // the original deadline. Never count a failed callback as a handover.
     private fun giveUp() {
         if (deadlines.isEmpty() || releasing.isNotEmpty()) return
         val now = clock()
         val ready = deadlines.filter { (p, end) ->
             val cursor = positions.getValue(p)
-            cursor.lastRecordEnd <= cursor.saved || now - end >= 0
+            now - end >= 0 || (notices == null || p in notices.revoked) && cursor.lastRecordEnd <= cursor.saved
         }
         if (ready.isEmpty()) return
         releasing = ready.mapValues { positions.getValue(it.key).generation }
         if (ready.keys.any { positions.getValue(it).let { c -> c.lastRecordEnd > c.saved } }) reset()
         for (p in ready.keys) {
-            positions.remove(p)
-            deadlines.remove(p)
+            forget(p, notices != null && p !in notices.revoked)
         }
         try { finishRelease() } catch (_: Exception) {
             // The next poll retries exactly these generations before reading.
@@ -140,6 +167,7 @@ internal class Consumption(
     fun leave() {
         val current = member ?: return
         member = null
+        if (notices != null) for (p in positions.keys) notices.forget(p, true)
         deadlines.clear()
         releasing = emptyMap()
         reset()
@@ -150,6 +178,7 @@ internal class Consumption(
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
         if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
+        if (notice() != null) return false
         if (deadlines.any { (p, end) -> clock() - end >= 0 || positions.getValue(p).let { it.lastRecordEnd <= it.saved } }) return false
         val now = System.nanoTime()
         if (now - checkedAt >= config.heartbeatInterval) return false
@@ -169,17 +198,42 @@ internal class Consumption(
         return checkNotNull(heads)
     }
 
-    fun fetch() {
+    private fun changed(p: TopicPartition, old: Cursor, page: Page?): Boolean {
+        val seen = page?.positions?.get(p) ?: return true
+        return old.generation != seen.generation || old.saved != seen.saved
+    }
+
+    // A queued read may have finished after its caller stopped waiting.
+    // Check ownership without fetching, joining or extending the poll window.
+    fun prepareClose() {
+        val current = member ?: return
+        pending?.let { resolve(it, null) }
+        val page = if (late()) null else source.borrow {
+            readPage(it, current, config.groupId, positions, ReadGroup(emptyList(), false), 0, 0)
+        }
+        val gone = positions.filter { (p, old) -> changed(p, old, page) }
+        if (gone.isNotEmpty()) {
+            reset()
+            for (p in gone.keys) forget(p, true)
+        }
+    }
+
+    private fun late() = System.nanoTime() - lastPoll >= config.maxPollInterval.toNanos()
+
+    fun fetch(continuation: Boolean = false) {
         pending?.let { resolve(it, null) }
         finishRelease()
-        if (deadlines.isNotEmpty()) {
+        if (notices != null && notices.lost.isNotEmpty()) return
+        if (notices == null && deadlines.isNotEmpty()) {
             giveUp()
             finishRelease()
             if (canDrain()) return
         }
-        val now = System.nanoTime()
-        if (now - lastPoll >= config.maxPollInterval.toNanos()) leave()
-        lastPoll = now
+        if (member != null && late()) {
+            leave()
+            if (notices != null) return
+        }
+        if (!continuation || member == null) lastPoll = System.nanoTime()
         var balanced = false
         repeat(7) {
             val current = member ?: group.join().also { member = it }
@@ -197,6 +251,7 @@ internal class Consumption(
             }
             if (page == null) {
                 leave()
+                if (notices != null) return
                 return@repeat
             }
             if (page.rebalance && !balanced) {
@@ -204,21 +259,20 @@ internal class Consumption(
                 balanced = true
                 return@repeat
             }
-            if (positions.any { (p, old) ->
-                    val seen = page.positions[p]
-                    seen == null || old.generation != seen.generation || old.saved != seen.saved
-                }) {
+            if (positions.any { (p, old) -> changed(p, old, page) }) {
                 reset()
-                positions.clear()
-                deadlines.clear()
+                val gone = positions.filter { (p, old) -> changed(p, old, page) }
+                for (p in gone.keys) forget(p, true)
+                if (notices != null) return
                 return@repeat
             }
             for ((p, seen) in page.positions) {
                 val cursor = positions.getOrPut(p) {
+                    notices?.fresh?.add(p)
                     if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
                 }
                 cursor.head = seen.head
-                if (p in page.announced) continue
+                if (p in page.announced || notices != null && p in deadlines) continue
                 if (p.topic.compacted) {
                     cursor.floor = seen.floor
                     cursor.target = seen.target
@@ -249,6 +303,7 @@ internal class Consumption(
             if (page.rows > 0) {
                 rowCharge = (page.charge / page.rows).toInt()
                 buffered = page.records
+                if (notices != null && deadlines.isNotEmpty()) buffered.removeAll { it.first().topicPartition in deadlines }
             }
             staged = buffered.isNotEmpty()
             if (!staged && page.expired != null) readFailure = page.expired

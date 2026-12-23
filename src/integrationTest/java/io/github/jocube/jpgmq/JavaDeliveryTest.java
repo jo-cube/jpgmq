@@ -20,7 +20,12 @@ final class JavaDeliveryTest extends StorageFixture {
         }
         try (var publisher = new Publisher(pool, new PublisherConfig(o -> o.setLinger(Duration.ZERO)));
              var consumer = new Consumer(pool, new ConsumerConfig("java", o -> o.setAutoOffsetReset(AutoOffsetReset.EARLIEST)))) {
-            consumer.subscribe(topic);
+            var assigned = new java.util.HashSet<TopicPartition>();
+            consumer.subscribe(topic, new ConsumerRebalanceListener() {
+                @Override public void onPartitionsAssigned(java.util.Collection<TopicPartition> partitions) {
+                    assigned.addAll(partitions);
+                }
+            });
             try {
                 publisher.publish(new PublishRecord(topic, null));
             } catch (PublicationException failure) {
@@ -33,6 +38,9 @@ final class JavaDeliveryTest extends StorageFixture {
                 throw new AssertionError(gap);
             }
             assertEquals(1, records.size());
+            assertTrue(assigned.contains(records.getFirst().getTopicPartition()));
+            assertSame(topic, records.getFirst().getTopic());
+            assertEquals(0, records.getFirst().getPartition());
             try {
                 consumer.commit(records, connection -> {
                     try (var statement = connection.createStatement()) {

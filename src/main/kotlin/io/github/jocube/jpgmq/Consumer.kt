@@ -30,7 +30,9 @@ public class Consumer(
     private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("jpgmq-consumer").factory())
     private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("jpgmq-heartbeat").factory())
     private var subscription: Consumption? = null
-    private var busy = false
+    private var busy: Thread? = null
+    private var callback: Thread? = null
+    private var closing = false
     private var wake = false
     private var leaving: CompletableFuture<Unit>? = null
     private var reading: CompletableFuture<Unit>? = null
@@ -40,7 +42,10 @@ public class Consumer(
 
     public fun subscribe(topic: Topic): Unit = subscribe(listOf(topic))
 
-    public fun subscribe(topics: Collection<Topic>): Unit = exclusive {
+    public fun subscribe(topic: Topic, listener: ConsumerRebalanceListener): Unit = subscribe(listOf(topic), listener)
+
+    @JvmOverloads
+    public fun subscribe(topics: Collection<Topic>, listener: ConsumerRebalanceListener? = null): Unit = exclusive {
         val ordered = topics.sortedBy { it.id }
         require(ordered.isNotEmpty() && ordered.distinctBy { it.id }.size == ordered.size) {
             "Subscribe to one or more distinct topics."
@@ -48,7 +53,7 @@ public class Consumer(
         lock.withLock {
             check(leaving == null) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
-            val state = Consumption(dataSource, config, ordered)
+            val state = Consumption(dataSource, config, ordered, listener)
             subscription = state
             val interval = config.heartbeatInterval
             heartbeats.scheduleWithFixedDelay({
@@ -70,13 +75,26 @@ public class Consumer(
             // An abandoned fetch must finish before the next worker can recheck ownership.
             reading?.let { if (!awaitRead(it, end)) return@exclusive emptyBatch() }
             var batch: ConsumerBatch
+            var previous: Notice? = null
             do {
                 checkPoll()
                 if (state.canDrain()) return@exclusive state.handoff()
-                val read = submit { state.fetch() }
-                reading = read
-                if (!awaitRead(read, end)) return@exclusive emptyBatch()
-                checkPoll()
+                var continuation = false
+                while (true) {
+                    val read = submit { state.fetch(continuation) }
+                    reading = read
+                    if (!awaitRead(read, end)) return@exclusive emptyBatch()
+                    checkPoll()
+                    val event = state.notice() ?: break
+                    if (previous != null && event <= previous) {
+                        state.snapshot()
+                        return@exclusive emptyBatch()
+                    }
+                    notify(state, event)
+                    previous = event
+                    continuation = true
+                    checkPoll()
+                }
                 batch = state.handoff()
                 if (batch.isNotEmpty() || batch.starts.isNotEmpty() || end == null) {
                     backoff = initialPause
@@ -90,6 +108,17 @@ public class Consumer(
                 checkPoll()
             } while (end - System.nanoTime() > 0)
             batch
+        }
+    }
+
+    // The outer call keeps exclusive admission. Only this thread can
+    // enter a nested operation, and that operation cannot itself reenter.
+    private fun notify(state: Consumption, event: Notice, closing: Boolean = false) {
+        callback = Thread.currentThread()
+        lock.unlock()
+        try { state.notify(event, closing) } finally {
+            lock.lock()
+            callback = null
         }
     }
 
@@ -112,7 +141,7 @@ public class Consumer(
     }
 
     private fun checkPoll() {
-        check(leaving == null) { "Consumer closed." }
+        check(!closing) { "Consumer closed." }
         if (Thread.interrupted()) throw InterruptedException()
         if (wake) {
             wake = false
@@ -129,7 +158,7 @@ public class Consumer(
     /** True for a nonempty assignment when every partition is caught up. */
     public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
 
-    private fun <T> inspect(action: Consumption.() -> T): T = exclusive {
+    private fun <T> inspect(action: Consumption.() -> T): T = exclusive(nested = true) {
         subscribed().action()
     }
 
@@ -154,7 +183,7 @@ public class Consumer(
     public fun seekToBeginning(partition: TopicPartition, block: ConsumerEffects): Unit =
         withEffects(block) { action -> seek(partition, null, true, action) }
 
-    private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive {
+    private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive(nested = true) {
         val offered = CompletableFuture<Connection>()
         val returned = CompletableFuture<Unit>()
         val task = lock.withLock {
@@ -189,16 +218,29 @@ public class Consumer(
 
     private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
 
-    private inline fun <T> exclusive(action: () -> T): T {
-        lock.withLock {
-            check(leaving == null) { "Consumer closed." }
-            check(!busy) { "Concurrent consumer use. Only wakeup and close can run during another call." }
-            busy = true
+    private inline fun <T> exclusive(nested: Boolean = false, action: () -> T): T {
+        val current = Thread.currentThread()
+        val inside = lock.withLock {
+            if (callback === current) {
+                check(nested) { "Cannot poll, subscribe or close inside a rebalance callback." }
+                callback = null
+                true
+            } else {
+                check(!closing) { "Consumer closed." }
+                check(busy == null) { "Concurrent consumer use. Only wakeup and close can run during another call." }
+                busy = current
+                false
+            }
         }
-        try { return action() } finally { lock.withLock { busy = false; changed.signalAll() } }
+        try { return action() } finally {
+            lock.withLock {
+                if (inside) callback = current else busy = null
+                changed.signalAll()
+            }
+        }
     }
 
-    private fun write(action: Consumption.() -> Unit) = exclusive {
+    private fun write(action: Consumption.() -> Unit) = exclusive(nested = true) {
         val task = lock.withLock {
             val state = subscribed()
             submit { try { state.action() } finally { state.snapshot() } }
@@ -223,13 +265,44 @@ public class Consumer(
     public fun close(timeout: Duration) {
         require(!timeout.isNegative)
         val end = System.nanoTime() + timeout.toNanos()
+        var failure: Throwable? = null
         val done = lock.withLock {
+            check(busy !== Thread.currentThread() && callback !== Thread.currentThread()) {
+                "Cannot close inside a consumer call or rebalance callback."
+            }
+            closing = true
+            changed.signalAll()
+            val state = subscription
+            if (state?.notices != null) {
+                while (busy != null) {
+                    val left = end - System.nanoTime()
+                    if (left <= 0) throw TimeoutException("Consumer still in use. Call close again to finish.")
+                    changed.awaitNanos(left)
+                }
+                if (leaving == null) {
+                    busy = Thread.currentThread()
+                    try {
+                        val check = submit { state.prepareClose() }
+                        while (!check.isDone) {
+                            val left = end - System.nanoTime()
+                            if (left <= 0) throw TimeoutException("Checking ownership. Call close again to finish.")
+                            changed.awaitNanos(left)
+                        }
+                        try {
+                            check.result()
+                            while (true) notify(state, state.notice(closing = true) ?: break, closing = true)
+                        } catch (error: Throwable) { failure = error }
+                    } finally {
+                        busy = null
+                        changed.signalAll()
+                    }
+                }
+            }
             leaving ?: run {
                 heartbeats.shutdown()
                 val task = submit { subscription?.leave() }
                 leaving = task
                 worker.shutdown()
-                changed.signalAll()
                 task
             }
         }
@@ -238,6 +311,7 @@ public class Consumer(
             throw TimeoutException("Consumer still closing. Call close again to wait.")
         }
         done.result()
+        failure?.let { throw it }
     }
 }
 

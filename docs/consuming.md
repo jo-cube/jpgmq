@@ -106,6 +106,37 @@ member can take over immediately. An expired, unreplaced owner can still
 commit. A buffered read can miss a takeover for one heartbeat interval plus
 a poll already in flight. Ownership and generation still fence all writes.
 
+### Assignment callbacks
+
+Pass a ConsumerRebalanceListener to subscribe(topic, listener) or
+subscribe(topics, listener). Override just the methods you need in Kotlin
+or Java. Poll reports nonempty changes in this order.
+
+1. onPartitionsLost means ownership ended without a handover. Discard
+   local state. The default calls onPartitionsRevoked, as in Kafka.
+2. onPartitionsRevoked runs once while you can still finish and commit.
+   Delivery has stopped. Work can be acknowledged on a later poll cycle
+   until the handover deadline. Even a withdrawn transfer now ends this
+   assignment. Returning partitions get a new assignment callback.
+3. onPartitionsAssigned runs before delivery. Initialize state or seek here.
+   Both assigned and revoked do nothing by default.
+
+The thread calling poll or close runs the listener with no connection
+reserved. Heartbeats continue, and maxPollInterval includes callback time.
+You can inspect state, seek and commit, including a transaction block.
+Do not call poll, subscribe or close inside a callback. A thrown exception
+escapes poll unchanged. The notification is retried on the next poll while
+applicable. Successful writes or other effects of your code remain in force.
+Make retries safe. If ownership changes during a callback, poll can return
+empty and report the change on its next call.
+
+Close checks ownership and revokes remaining partitions before leaving,
+without repeating a completed revoke. Another thread can request close
+during a poll. It stops the waiting poll, waits for active code, then runs
+shutdown callbacks on the closing thread. A timed-out caller should call
+close again. A deadline cannot interrupt your own callback. If a close
+callback throws, the consumer still leaves.
+
 ## Reading compacted topics
 
 For [compacted topics](compaction.md), EARLIEST starts at the age floor
