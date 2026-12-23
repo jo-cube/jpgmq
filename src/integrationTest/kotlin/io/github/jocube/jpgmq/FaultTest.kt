@@ -186,9 +186,26 @@ internal class FaultTest : StorageFixture() {
         }
     }
 
+    @Test fun `a result decoding error after commit is never a server rejection`() {
+        val fault = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                val rows = statement.executeQuery()
+                return object : ResultSet by rows {
+                    override fun getLong(columnIndex: Int): Long = throw SQLException("local conversion", "22003")
+                }
+            }
+        }
+        Publisher(fault).use { p ->
+            val error = assertThrows(PublicationException::class.java) { p.publish(item) }
+            assertEquals(1, count())
+            assertEquals("22003", error.sqlState)
+            assertEquals(PublicationOutcome.UNKNOWN, error.outcome)
+        }
+    }
+
     @Test fun `resource rejection differs from uncertain completion`() {
         for (state in listOf("40003", "08007", "57P01", "25P04", "ZZ999", null, "53100")) {
-            val e = failed(SQLException("injected", state), dispatched = true)
+            val e = executionFailure(SQLException("injected", state))
             assertEquals(if (state == "53100") PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN, e.outcome, state)
         }
     }

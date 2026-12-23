@@ -2,11 +2,14 @@ package io.github.jocube.jpgmq
 
 import org.slf4j.LoggerFactory
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.function.BiConsumer
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,9 +21,11 @@ import kotlin.concurrent.withLock
 // Bound active workers and connection requests even for an unpooled DataSource.
 private const val MAX_IMMEDIATE = 64
 
-internal fun failed(cause: Throwable, dispatched: Boolean = false): PublicationException {
+private fun failed(cause: Throwable) = PublicationException(PublicationOutcome.NOT_COMMITTED, cause)
+
+internal fun executionFailure(cause: SQLException): PublicationException {
     // Only a positive rejection proves rollback after auto-commit execution starts.
-    val state = (cause as? SQLException)?.sqlState
+    val state = cause.sqlState
     val rejected = when (state?.take(2)) {
         "0A", "21", "22", "23", "42", "53", "54", "55", "P0" -> true
         "25" -> state != "25P04" // transaction timeout terminates the session
@@ -28,7 +33,7 @@ internal fun failed(cause: Throwable, dispatched: Boolean = false): PublicationE
         "57" -> state == "57014" // query cancelled, never infer rollback from server termination
         else -> false
     }
-    val outcome = if (dispatched && !rejected) PublicationOutcome.UNKNOWN else PublicationOutcome.NOT_COMMITTED
+    val outcome = if (rejected) PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN
     return PublicationException(outcome, cause)
 }
 
@@ -36,13 +41,24 @@ internal class Work {
     val result = CompletableFuture<List<PublishedRecord>>()
     private var dispatched = false
 
-    @Synchronized fun dispatch() {
-        check(!result.isDone) { "Publisher closed before execution." }
-        dispatched = true
+    fun execute(statement: PreparedStatement): ResultSet {
+        synchronized(this) {
+            check(!result.isDone) { "Publisher closed before execution." }
+            dispatched = true
+        }
+        // Only execution can report a server rejection. Decoding and release
+        // can also fail with SQL states such as 22003 after a successful write.
+        return try { statement.executeQuery() } catch (error: SQLException) {
+            throw executionFailure(error)
+        }
     }
 
     @Synchronized fun reject(error: Throwable) {
-        result.completeExceptionally(failed(error, dispatched))
+        result.completeExceptionally(when {
+            !dispatched -> failed(error)
+            error is PublicationException -> error
+            else -> PublicationException(PublicationOutcome.UNKNOWN, error)
+        })
     }
 }
 
@@ -119,7 +135,7 @@ public class Publisher @JvmOverloads constructor(
         try {
             require(!connection.autoCommit) { "Caller publishing requires autoCommit=false." }
             if (messages.isEmpty()) return emptyList()
-            return Append(messages, next).execute(connection, {}, ::warn)
+            return Append(messages, next).execute(connection, PreparedStatement::executeQuery, ::warn)
         } catch (error: Throwable) {
             throw failed(error)
         } finally {
@@ -134,7 +150,7 @@ public class Publisher @JvmOverloads constructor(
             try {
                 require(loan.autoCommit) { "Publisher pool requires autoCommit=true." }
                 require(!loan.isReadOnly) { "Publisher pool requires a writable connection." }
-                work.result.complete(append.execute(loan, work::dispatch, ::warn))
+                work.result.complete(append.execute(loan, work::execute, ::warn))
             } finally {
                 runCatching { loan.close() }.onFailure { logger.warn("Failed to release a publisher connection.", it) }
             }

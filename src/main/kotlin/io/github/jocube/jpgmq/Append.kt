@@ -1,6 +1,8 @@
 package io.github.jocube.jpgmq
 
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.Types
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32C
@@ -39,7 +41,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
         multiplePartitions = last.size > 1
     }
 
-    fun execute(connection: Connection, dispatch: () -> Unit, warn: () -> Unit): List<PublishedRecord> {
+    fun execute(connection: Connection, query: (PreparedStatement) -> ResultSet, warn: () -> Unit): List<PublishedRecord> {
         val bases = mutableMapOf<Int, Long>()
         val sql = appendSql(topic.id, chunks.size, multiplePartitions, topic.slots)
         connection.prepareStatement(sql).use { statement ->
@@ -63,8 +65,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
                     }, Types.ARRAY)
                 } else statement.setNull(parameter++, Types.ARRAY)
             }
-            dispatch()
-            statement.executeQuery().use { rows ->
+            query(statement).use { rows ->
                 while (rows.next()) {
                     if (rows.getBoolean(3)) warn()
                     bases[rows.getInt(1)] = rows.getLong(2)
