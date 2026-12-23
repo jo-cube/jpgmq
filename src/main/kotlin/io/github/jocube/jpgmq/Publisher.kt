@@ -15,10 +15,18 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
+// Bound active workers and connection requests even for an unpooled DataSource.
+private const val MAX_IMMEDIATE = 64
+
 internal fun failed(cause: Throwable, dispatched: Boolean = false): PublicationException {
     // Only a positive rejection proves rollback after auto-commit execution starts.
     val state = (cause as? SQLException)?.sqlState
-    val rejected = state != "40003" && state?.take(2) in setOf("22", "23", "25", "40", "42", "P0") || state == "57014"
+    val rejected = when (state?.take(2)) {
+        "0A", "21", "22", "23", "25", "42", "53", "54", "55", "P0" -> true
+        "40" -> state != "40003" // statement completion unknown
+        "57" -> state == "57014" // query cancelled, never infer rollback from server termination
+        else -> false
+    }
     val outcome = if (dispatched && !rejected) PublicationOutcome.UNKNOWN else PublicationOutcome.NOT_COMMITTED
     return PublicationException(outcome, cause)
 }
@@ -79,7 +87,7 @@ public class Publisher @JvmOverloads constructor(
         lock.withLock {
             ensureOpen()
             if (messages.isEmpty()) return emptyList()
-            if (active.size >= 64) throw failed(IllegalStateException("64 immediate publishes in flight."))
+            awaitCapacity("Immediate publish limit reached") { active.size >= MAX_IMMEDIATE }
             active.add(work)
             try {
                 Thread.ofVirtual().name("jpgmq-publish").start {
@@ -138,6 +146,21 @@ public class Publisher @JvmOverloads constructor(
         if (closing) throw failed(IllegalStateException("Publisher closed."))
     }
 
+    private inline fun awaitCapacity(reason: String, full: () -> Boolean) {
+        var left = config.maxBlock.toNanos()
+        ensureOpen()
+        while (full()) {
+            if (left <= 0) throw failed(TimeoutException("$reason for ${config.maxBlock}."))
+            try {
+                left = changed.awaitNanos(left)
+            } catch (_: InterruptedException) {
+                throw PublishInterruptedException(null)
+            }
+            ensureOpen()
+        }
+        if (Thread.interrupted()) throw PublishInterruptedException(null)
+    }
+
     private val queue = ArrayDeque<Batch>()
     private var buffered = 0L
     private var accepted = 0L
@@ -149,21 +172,15 @@ public class Publisher @JvmOverloads constructor(
     public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
         val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
         if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
-        var left = config.maxBlock.toNanos()
         val receipt = lock.withLock {
-            ensureOpen()
-            while (config.bufferMemory - buffered < message.charge) {
-                queue.lastOrNull()?.sealed = true
-                changed.signalAll()
-                if (left <= 0) throw failed(TimeoutException("Buffer full for ${config.maxBlock}."))
-                try {
-                    left = changed.awaitNanos(left)
-                } catch (_: InterruptedException) {
-                    throw PublishInterruptedException(null)
+            awaitCapacity("Buffer full") {
+                val full = config.bufferMemory - buffered < message.charge
+                if (full) {
+                    queue.lastOrNull()?.sealed = true
+                    changed.signalAll()
                 }
-                ensureOpen()
+                full
             }
-            if (Thread.interrupted()) throw PublishInterruptedException(null)
             if (sender == null) sender = Thread.ofVirtual().name("jpgmq-send").start(::sendLoop)
             val previous = queue.lastOrNull()
             val batch = if (previous != null && previous.accepts(message, config.batchSize)) previous else {

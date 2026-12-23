@@ -14,6 +14,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
     private val topic = records.first().topic
     private val routes = IntArray(records.size)
     private val chunks = mutableListOf<Chunk>()
+    private val multiplePartitions: Boolean
 
     init {
         val last = mutableMapOf<Int, Chunk>()
@@ -35,11 +36,12 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
             row.messages.add(message)
             row.bytes += message.bytes
         }
+        multiplePartitions = last.size > 1
     }
 
     fun execute(connection: Connection, dispatch: () -> Unit, warn: () -> Unit): List<PublishedRecord> {
         val bases = mutableMapOf<Int, Long>()
-        val sql = appendSql(topic.id, chunks.size)
+        val sql = appendSql(topic.id, chunks.size, multiplePartitions)
         connection.prepareStatement(sql).use { statement ->
             var parameter = 1
             val crc = CRC32C()
@@ -77,19 +79,22 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
     }
 }
 
-internal fun appendSql(id: Long, count: Int): String {
+internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean): String {
     val input = List(count) { "(?::int,?::int,?::int,?::bytea[],?::bytea[],?::text[],?::int[])" }.joinToString()
+    val locks = if (!multiplePartitions) "" else """,
+        locked AS MATERIALIZED (
+            SELECT partition_id FROM jpgmq.heads
+            WHERE topic_id = $id AND partition_id IN (SELECT p FROM want)
+            ORDER BY partition_id FOR NO KEY UPDATE
+        )"""
+    val join = if (multiplePartitions) " JOIN locked l ON l.partition_id = w.p" else ""
     return """
         WITH input(p, preceding, bytes, keys, vals, headers, prints) AS MATERIALIZED (VALUES $input),
         want AS MATERIALIZED (
             SELECT p, sum(cardinality(keys)) AS n FROM input GROUP BY p
-        ), locked AS MATERIALIZED (
-            SELECT partition_id FROM jpgmq.heads
-            WHERE topic_id = $id AND partition_id IN (SELECT p FROM want)
-            ORDER BY partition_id FOR NO KEY UPDATE
-        ), moved AS (
+        )$locks, moved AS (
             UPDATE jpgmq.heads h SET next_offset = h.next_offset + w.n
-            FROM want w JOIN locked l ON l.partition_id = w.p
+            FROM want w$join
             WHERE h.topic_id = $id AND h.partition_id = w.p
             RETURNING h.partition_id AS p, h.next_offset - w.n AS base, h.segment
         ), stored AS (

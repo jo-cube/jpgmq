@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.flywaydb.core.Flyway
 import java.sql.Connection
+import java.sql.SQLException
 import java.time.Duration
 import javax.sql.DataSource
 
@@ -55,7 +56,12 @@ public object Jpgmq {
             }
         }
         if (created != null) {
-            createLog(connection, created)
+            try {
+                createLog(connection, created)
+            } catch (e: SQLException) {
+                if (config.compression != Compression.LZ4 || e.message?.contains("lz4", ignoreCase = true) != true) throw e
+                throw SQLException("${e.message} Roll back and use Compression.OFF for servers without LZ4.", e.sqlState, e)
+            }
             return created
         }
 
@@ -88,12 +94,12 @@ public object Jpgmq {
             statement.execute(
                 """
                 CREATE TABLE $log (
-                    slot smallint NOT NULL,
-                    partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
                     base_offset bigint NOT NULL CHECK (base_offset >= 0),
                     last_offset bigint NOT NULL,
-                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND 1048576),
                     appended_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                    partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
+                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND 1048576),
+                    slot smallint NOT NULL,
                     keys bytea[] $storage NOT NULL,
                     vals bytea[] $storage NOT NULL,
                     headers text[] $storage,

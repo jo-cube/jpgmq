@@ -173,4 +173,28 @@ internal class PublishingTest : StorageFixture() {
             }
         }
     }
+
+    @Test fun `only distinct partitions need ordered locking even with many chunks`() {
+        val locks = mutableListOf<Boolean>()
+        val probe = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val c = source.connection
+                return object : Connection by c {
+                    override fun prepareStatement(sql: String): java.sql.PreparedStatement {
+                        locks.add("FOR NO KEY UPDATE" in sql)
+                        return c.prepareStatement(sql)
+                    }
+                }
+            }
+        }
+        Publisher(probe).use { p ->
+            p.publish(item())
+            p.publish(List(501) { item() })
+            p.publish(listOf(item(1), item()))
+            db.execute("DELETE FROM jpgmq.heads WHERE partition_id=2")
+            rejected { p.publish(List(501) { item(2) }) }
+        }
+        assertEquals("0", scalar("SELECT count(*) FROM jpgmq.log_${topic.id} WHERE partition_id=2"))
+        assertEquals(listOf(false, false, true, false), locks)
+    }
 }

@@ -47,10 +47,16 @@ count. Select `Partitioner.MURMUR3` for unsigned Murmur3. Null keys move as
 a batch. An explicit zero-based partition overrides both. Values may be null.
 Keys, values and encoded headers together must fit 1 MiB per record. A call
 can contain up to 8,192 records and 16 MiB. At most 64 immediate publishes
-can run concurrently per publisher. The publisher snapshots binary inputs.
+can run concurrently per publisher. This bounds workers and checkout requests
+even with an unpooled data source. Additional callers wait up to `maxBlock`
+for a slot. Timeout or closure before admission means `NOT_COMMITTED`. An
+interrupted admission leaves no pending result. The publisher snapshots
+binary inputs.
 
 `PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
-The library never retries. Retrying an uncertain write can duplicate it.
+A PostgreSQL rejection such as a lock timeout or full disk is
+`NOT_COMMITTED`. A lost reply, server termination or unclear outcome after
+dispatch is `UNKNOWN`. The library never retries. Retrying an uncertain write can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
 publisher leaves the pool open.

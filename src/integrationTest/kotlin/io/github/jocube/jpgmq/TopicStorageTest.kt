@@ -57,4 +57,33 @@ internal class TopicStorageTest : StorageFixture() {
             }
         }
     }
+
+    @Test fun `fixed width log fields are packed before arrays`() {
+        assertEquals(listOf("base_offset", "last_offset", "appended_at", "partition_id", "bytes", "slot"),
+            db.query("SELECT attname FROM pg_attribute WHERE attrelid='jpgmq.log_${topic.id}_0'::regclass AND attnum BETWEEN 1 AND 6 ORDER BY attnum"))
+    }
+
+    @Test fun `missing lz4 explains how to create an uncompressed topic`() {
+        source.connection.use { c ->
+            c.autoCommit = false
+            val fault = object : java.sql.Connection by c {
+                override fun createStatement(): java.sql.Statement {
+                    val ddl = c.createStatement()
+                    return object : java.sql.Statement by ddl {
+                        override fun execute(sql: String): Boolean {
+                            if ("COMPRESSION lz4" in sql) throw SQLException("compression method lz4 not supported", "0A000")
+                            return ddl.execute(sql)
+                        }
+                    }
+                }
+            }
+            val config = TopicConfig("plain", 1)
+            val e = assertThrows(SQLException::class.java) { Jpgmq.createTopic(fault, config) }
+            assertEquals("0A000", e.sqlState)
+            assertTrue("Compression.OFF" in e.message!!, e.message)
+            c.rollback()
+            Jpgmq.createTopic(fault, config.copy(compression = Compression.OFF))
+            c.commit()
+        }
+    }
 }

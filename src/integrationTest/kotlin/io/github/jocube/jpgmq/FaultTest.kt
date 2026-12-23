@@ -168,4 +168,28 @@ internal class FaultTest : StorageFixture() {
         assertEquals(2, closes.get())
         assertEquals(if (reject) 0 else 1, count())
     }
+
+    @Test fun `lock timeout is a rejection and consumes nothing`() {
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT * FROM jpgmq.heads WHERE partition_id=0 FOR UPDATE") }
+            oneSlot(source) { connectionInitSql = "SET lock_timeout='100ms'" }.use { pool ->
+                Publisher(pool).use { p ->
+                    val error = assertThrows(PublicationException::class.java) { p.publish(item) }
+                    assertEquals("55P03", error.sqlState)
+                    assertEquals(0, count())
+                    gate.rollback()
+                    assertEquals(0L, p.publish(item).offset)
+                    assertEquals(PublicationOutcome.NOT_COMMITTED, error.outcome)
+                }
+            }
+        }
+    }
+
+    @Test fun `resource rejection differs from uncertain completion`() {
+        for (state in listOf("40003", "08007", "57P01", "ZZ999", null, "53100")) {
+            val e = failed(SQLException("injected", state), dispatched = true)
+            assertEquals(if (state == "53100") PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN, e.outcome, state)
+        }
+    }
 }
