@@ -200,7 +200,6 @@ configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configuration
 dependencies {
     add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
     add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
-    add(benchmark.runtimeOnlyConfigurationName, "org.slf4j:slf4j-simple:2.0.20")
 }
 
 kotlin.target.compilations.named("benchmark") {
@@ -233,9 +232,9 @@ tasks.register<JavaExec>("agentValidation") {
 
 tasks.register<JavaExec>("benchmark") {
     group = "verification"
-    description = "Runs bounded PostgreSQL delivery, maintenance and storage profiles; defaults to quick."
+    description = "Measures bounded PostgreSQL publishing profiles."
     classpath = benchmark.runtimeClasspath
-    mainClass = "io.github.jocube.jpgmq.DeliveryBenchmark"
+    mainClass = "io.github.jocube.jpgmq.PublishingBenchmark"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }
