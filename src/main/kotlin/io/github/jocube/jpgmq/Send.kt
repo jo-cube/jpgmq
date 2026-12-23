@@ -39,7 +39,7 @@ public class SendFuture internal constructor(
     }
 }
 
-internal const val SEND_LIMIT = 500
+private const val SEND_LIMIT = 2000
 
 internal class Batch(val topic: Topic) {
     val started = System.nanoTime()

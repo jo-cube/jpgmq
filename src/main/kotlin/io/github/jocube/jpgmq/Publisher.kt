@@ -192,7 +192,7 @@ public class Publisher @JvmOverloads constructor(
             }
             buffered += message.charge
             val result = batch.add(message)
-            if (batch.messages.size == SEND_LIMIT || batch.bytes >= config.batchSize) ready(batch)
+            if (batch.messages.size == 500 || batch.bytes >= config.batchSize) ready(batch)
             result
         }
         if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }

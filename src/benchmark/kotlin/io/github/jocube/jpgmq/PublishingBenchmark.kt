@@ -4,12 +4,15 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.PreparedStatement
 import java.time.Duration
 import java.util.Random
 import java.util.UUID
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 import kotlin.math.ceil
 
 private data class Case(
@@ -19,6 +22,8 @@ private data class Case(
     val writers: Int = 1,
     val random: Boolean = false,
     val async: Boolean = false,
+    val defaults: Boolean = false,
+    val topics: Int = 1,
 )
 
 private val cases = listOf(
@@ -26,6 +31,8 @@ private val cases = listOf(
     Case("eight-json", 1600, writers = 8), Case("32-json", 300, 32),
     Case("32-random", 300, 32, random = true), Case("500-json", 100, 500),
     Case("send-json", 40000, async = true),
+    Case("send-default", 40000, async = true, defaults = true),
+    Case("send-alternating", 40000, async = true, defaults = true, topics = 2),
 )
 
 private fun payload(n: Int, random: Random?): ByteArray {
@@ -45,20 +52,35 @@ private fun runCase(c: Case, quick: Boolean, pool: HikariDataSource, observer: C
     val count = if (quick) minOf(c.calls, if (c.async) 1500 else if (c.size == 500) 4 else 24) else c.calls
     val warmup = if (c.async) minOf(count, 5000) else maxOf(c.writers * 8, count / 5)
     val partitions = if (c.size == 500) 8 else 1
-    val topic = pool.connection.use { db ->
+    val topics = pool.connection.use { db ->
         db.autoCommit = false
-        Jpgmq.createTopic(db, TopicConfig(c.name, partitions)).also { db.commit() }
+        List(c.topics) { i -> Jpgmq.createTopic(db, TopicConfig("${c.name}-$i", partitions)) }.also { db.commit() }
     }
     val rng = if (c.random) Random(16) else null
     val data = List(maxOf(count, warmup)) { call ->
         List(c.size) { row ->
             val n = call * c.size + row
             val key = "key-${n.toString().padStart(8, '0')}".toByteArray()
-            PublishRecord(topic, payload(n, rng), key, partition = row % partitions)
+            PublishRecord(topics[call % c.topics], payload(n, rng), key, partition = row % partitions)
         }
     }
     val durations = LongArray(maxOf(count, warmup))
-    val producer = Publisher(pool, PublisherConfig(linger = Duration.ofMillis(5), batchSize = 1048576))
+    val statements = AtomicInteger()
+    val source = object : DataSource by pool {
+        override fun getConnection(): Connection {
+            val db = pool.connection
+            return object : Connection by db {
+                override fun prepareStatement(sql: String): PreparedStatement {
+                    val statement = db.prepareStatement(sql)
+                    return object : PreparedStatement by statement {
+                        override fun executeQuery() = statement.executeQuery().also { statements.incrementAndGet() }
+                    }
+                }
+            }
+        }
+    }
+    val producer = if (c.defaults) Publisher(source)
+        else Publisher(source, PublisherConfig(linger = Duration.ofMillis(5), batchSize = 1048576))
     fun saturated(total: Int) {
         val pending = ArrayDeque<SendFuture>()
         for (index in 0 until total) {
@@ -93,6 +115,7 @@ private fun runCase(c: Case, quick: Boolean, pool: HikariDataSource, observer: C
     }
     try {
         run(warmup)
+        statements.set(0)
         val before = observer.wal()
         val turns = Meter.trips.get()
         val replies = delay?.replies?.get()
@@ -106,14 +129,17 @@ private fun runCase(c: Case, quick: Boolean, pool: HikariDataSource, observer: C
         val sorted = durations.copyOf(count).sortedArray()
         fun percentile(p: Double) = sorted[ceil(p * count).toInt() - 1]
         val stored = observer.createStatement().use { s ->
-            s.executeQuery("SELECT sum(next_offset) FROM jpgmq.heads WHERE topic_id=${topic.id}").use {
-                check(it.next())
-                it.getLong(1)
+            topics.sumOf { topic ->
+                s.executeQuery("SELECT sum(next_offset) FROM jpgmq.heads WHERE topic_id=${topic.id}").use {
+                    check(it.next())
+                    it.getLong(1).also { n -> check(n == (warmup + count).toLong() * c.size / c.topics) }
+                }
             }
         }
+        check(if (c.async) statements.get() in 1..count else statements.get() == count)
         check(stored == (warmup + count).toLong() * c.size)
         check(wal in 1..(128L shl 20) && trips > 0 && sorted.first() > 0)
-        println(listOf("RESULT", c.name, count, messages, wal, elapsed, percentile(.50), percentile(.99), trips, ready, stored).joinToString(" "))
+        println(listOf("RESULT", c.name, count, messages, wal, elapsed, percentile(.50), percentile(.99), trips, ready, stored, statements.get()).joinToString(" "))
     } finally {
         workers.shutdownNow()
         producer.close()
@@ -124,6 +150,8 @@ internal object PublishingBenchmark {
     @JvmStatic fun main(args: Array<String>) {
         val quick = args.isEmpty() || args.first() == "quick"
         require(quick || args.first() == "sample")
+        val requested = args.drop(1) - "delay"
+        val selected = if (requested.isEmpty()) cases else requested.map { name -> cases.single { it.name == name } }
         val port = System.getenv("JPGMQ_TEST_PORT")?.toInt() ?: 55432
         val name = "bench_" + UUID.randomUUID().toString().replace("-", "")
         val password = "jpgmq-test"
@@ -148,7 +176,7 @@ internal object PublishingBenchmark {
                             Jpgmq.initialize(pool)
                             List(8) { pool.connection }.forEach { it.close() }
                             DriverManager.getConnection("$url:$port/$name", name, password).use { observer ->
-                                for (case in cases) runCase(case, quick, pool, observer, latency)
+                                for (case in selected) runCase(case, quick, pool, observer, latency)
                             }
                         }
                     }

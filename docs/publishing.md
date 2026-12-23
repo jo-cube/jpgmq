@@ -56,7 +56,8 @@ binary inputs.
 `PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
 A PostgreSQL rejection such as a lock timeout or full disk is
 `NOT_COMMITTED`. A lost reply, server termination or unclear outcome after
-dispatch is `UNKNOWN`. The library never retries. Retrying an uncertain write can duplicate it.
+dispatch is `UNKNOWN`. The library never retries. Retrying an uncertain write
+can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
 publisher leaves the pool open.
@@ -77,8 +78,8 @@ Publisher(pool).use { producer ->
 
 One sender per publisher gathers each topic independently and preserves
 admission order within a partition. A ready topic can pass another topic
-that is still waiting for linger. Mixing immediate
-publishes with sends can put the immediate record first. A failed batch
+that is still waiting for linger. Mixing immediate publishes with sends can put
+the immediate record first. A failed batch
 affects only its own receipts. Inspect each receipt even after flushing.
 `get()` wraps storage failures in `ExecutionException`. Cancelling a stage
 does not cancel publication. Callbacks and dependent stages can run in any
@@ -89,11 +90,12 @@ does not wait for them. Bound any work and outstanding observers you attach.
 16 KiB batch target, 32 MiB buffer and one minute maximum wait for space.
 The charge includes payload and encoded headers plus 64 bytes per record.
 This bounds admitted work including in-flight data, not exact JVM heap usage.
-Reaching `batchSize` makes the batch ready without waiting for linger.
-While the sender is busy, that batch can keep growing up to 500 records
+Reaching `batchSize` or 500 records makes the batch ready without waiting
+for linger. While the sender is busy, it can keep growing up to 2,000 records
 or 16 MiB of charged bytes. Buffer pressure, flush and close also make
-pending batches ready. A buffer timeout means the record was never accepted. An interrupted admission
-has no pending result. Avoid holding the last pool connection during a wait.
+pending batches ready. A buffer timeout means the record was never accepted.
+An interrupted admission has no pending result. Avoid holding the last
+pool connection during a wait.
 
 `flush()` waits for sends admitted before the call. `close()` rejects new
 work, drains accepted sends and waits for active calls. Both accept a
@@ -117,6 +119,7 @@ cannot represent as UTF-8 text (including NUL) display as SQL null in the
 text columns. The byte columns are authoritative. Headers are an ordered
 JSON array of name and value pairs, null if absent. Repeated names are
 preserved. A value is a string for UTF-8 text without NUL, otherwise an
-object such as `{"hex":"00ff"}`. See the [stored format](internals/storage.md). Lookup checks all partitions unless you supply a partition.
+object such as `{"hex":"00ff"}`. See the [stored format](internals/storage.md).
+Lookup checks all partitions unless you supply a partition.
 With key lookup disabled the function scans the log. With it enabled,
 the index still has to scan prints and visibility can require heap visits.

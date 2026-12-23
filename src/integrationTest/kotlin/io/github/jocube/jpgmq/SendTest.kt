@@ -294,4 +294,45 @@ internal class SendTest : StorageFixture() {
             assertEquals(2, probe.calls.get())
         }
     }
+
+    @Test fun `a full backlog yields to another ready topic and flush fences the remainder`() {
+        val other = create(TopicConfig("other", 1))
+        val gates = List(5) { Gate(source) }
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                gates[calls.get() - 1].execute(connection, statement)
+        }
+        Publisher(probe).use { p ->
+            try {
+                p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+                gates[0].entered.pass()
+                val first = List(2000) { p.send(item()) }
+                val next = p.send(PublishRecord(other, ByteArray(16384)))
+                val rest = List(300) { p.send(item()) }
+                val flush = FutureTask { p.flush() }
+                val waiter = Thread.startVirtualThread(flush)
+                eventually { waiter.state == Thread.State.TIMED_WAITING }
+                val later = p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+                gates[0].proceed.countDown()
+                gates[1].entered.pass()
+                gates[1].proceed.countDown()
+                gates[2].entered.pass()
+                assertTrue(first.all { it.isDone })
+                assertFalse(next.isDone)
+                gates[2].proceed.countDown()
+                gates[3].entered.pass()
+                assertTrue(next.isDone)
+                assertFalse(rest.first().isDone)
+                assertFalse(flush.isDone)
+                gates[3].proceed.countDown()
+                gates[4].entered.pass()
+                flush.get(5, SECONDS)
+                assertEquals(2300L, rest.last().get().offset)
+                assertFalse(later.isDone)
+                gates[4].proceed.countDown()
+                assertEquals(2301L, later.get(5, SECONDS).offset)
+            } finally { gates.forEach { it.proceed.countDown() } }
+        }
+        assertEquals(5, probe.calls.get())
+    }
 }
