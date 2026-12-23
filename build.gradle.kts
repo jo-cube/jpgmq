@@ -130,13 +130,10 @@ if (providers.gradleProperty("publishRelease").orNull == "true") {
 }
 
 val flywayVersion = "13.12.1"
-val telemetryVersion = "1.68.0"
 
 dependencies {
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
-    implementation("io.opentelemetry:opentelemetry-api:$telemetryVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
     runtimeOnly("org.postgresql:postgresql:42.7.14")
 }
@@ -152,7 +149,6 @@ testing {
                 implementation(project())
                 implementation("org.postgresql:postgresql:42.7.14")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
-                implementation("io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
                 implementation("com.zaxxer:HikariCP:7.1.0")
             }
             targets.all {
@@ -189,6 +185,9 @@ val benchmark = sourceSets.create("benchmark") {
     compileClasspath += sourceSets.main.get().output
     runtimeClasspath += sourceSets.main.get().output
 }
+// The standalone agent application requires the consumer and instrumentation APIs.
+kotlin.sourceSets.named("benchmark") { kotlin.exclude("**/AgentValidation.kt") }
+
 val validationAgent = configurations.create("validationAgent") {
     isCanBeConsumed = false
     isTransitive = false
@@ -202,7 +201,6 @@ dependencies {
     add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
     add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
     add(benchmark.runtimeOnlyConfigurationName, "org.slf4j:slf4j-simple:2.0.20")
-    add(benchmark.implementationConfigurationName, "io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
 }
 
 kotlin.target.compilations.named("benchmark") {

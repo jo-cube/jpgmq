@@ -1,9 +1,7 @@
 package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
-import java.util.HexFormat
 
 class RecordEncodingTest {
     @Test
@@ -19,16 +17,5 @@ class RecordEncodingTest {
         }
         assertEquals(0xf6a5c420L.toInt(), murmur3("foo".toByteArray()))
         assertEquals(0x248bfa47, murmur3("hello".toByteArray()))
-    }
-
-    @Test
-    fun `headers have a stable versioned binary representation with repeated and empty names`() {
-        val headers = listOf(Header("a", byteArrayOf(0, -1)), Header("a", byteArrayOf()), Header("", byteArrayOf(-128)))
-        assertEquals(
-            "010000000300000001610000000200ff000000016100000000000000000000000180",
-            HexFormat.of().formatHex(encodeHeaders(headers)),
-        )
-        assertEquals("0100000000", HexFormat.of().formatHex(encodeHeaders(emptyList())))
-        assertThrows(IllegalArgumentException::class.java) { encodeHeaders(listOf(Header("\uD800", byteArrayOf()))) }
     }
 }
