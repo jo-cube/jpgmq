@@ -23,14 +23,22 @@ internal fun StorageFixture.consumer(
     maxPollRecords = limit
 }).also { it.subscribe(topic) }
 
+internal fun StorageFixture.keyFor(p: Int): ByteArray? = if (!topic.compacted) null else
+    generateSequence(0) { it + 1 }.map { it.toString().toByteArray() }
+        .first { (murmur2(it) and Int.MAX_VALUE) % topic.config.partitions == p }
+
 internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) {
     Publisher(source).use { producer ->
         producer.publish(List(count) { PublishRecord(topic, ByteArray(bytes) { it.toByte() },
-            headers = listOf(Header("x", byteArrayOf(-1))), partition = p) })
+            key = keyFor(p), headers = listOf(Header("x", byteArrayOf(-1))), partition = p.takeUnless { topic.compacted }) })
     }
 }
 
-internal class ConsumerTest : StorageFixture() {
+internal class CompactConsumerTest : ConsumerTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class ConsumerTest : StorageFixture() {
     private fun saved(p: Int = 0) = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=$p").toLong()
 
     @Test fun `commit after durable seek is local unless a delivery was discarded`() {
@@ -59,7 +67,7 @@ internal class ConsumerTest : StorageFixture() {
             val a = c.poll(ZERO)
             assertEquals(listOf(0L, 1L), a.map { it.offset })
             assertArrayEquals(byteArrayOf(-1), a.first().headers.single().value)
-            assertNull(a.first().key)
+            assertArrayEquals(keyFor(0), a.first().key)
             assertArrayEquals(byteArrayOf(0, 1, 2, 3), a.first().value)
             pool.calls.set(0)
             val b = c.poll(ZERO)
@@ -132,72 +140,6 @@ internal class ConsumerTest : StorageFixture() {
         }
     }
 
-    @Test fun `rolling back after expiry reports the missing prefix from the saved position`() {
-        publish(3)
-        consumer(limit = 1).use { c ->
-            val first = c.poll(ZERO)
-            c.poll(ZERO)
-            c.poll(ZERO)
-            publish()
-            db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
-            assertEquals(3L, assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.from)
-            assertThrows(IllegalStateException::class.java) { c.commit(first) { error("abandon") } }
-            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
-            assertEquals(0L, gap.from)
-            assertEquals(4L, gap.until)
-            assertEquals(0L, saved())
-        }
-    }
-
-    @Test fun `an abandoned gap cannot override a subsequent seek`() {
-        publish()
-        consumer().use { it.poll(ZERO) }
-        db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
-        val pool = FetchGate(source)
-        consumer(pool).use { c ->
-            val wait = FutureTask { runCatching { c.poll(ZERO) } }
-            Thread.startVirtualThread(wait)
-            try {
-                pool.entered.pass()
-                c.wakeup()
-                assertInstanceOf(WakeupException::class.java, wait.get(5, SECONDS).exceptionOrNull())
-            } finally { pool.proceed.countDown() }
-            c.seekToEnd(0)
-            assertTrue(c.poll(ZERO).isEmpty())
-        }
-    }
-
-    @Test fun `a hole in the middle ends delivery and requires a durable decision`() {
-        repeat(3) { publish() }
-        db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=1")
-        consumer().use { c ->
-            val prefix = c.poll(ZERO)
-            assertEquals(listOf(0L), prefix.map { it.offset })
-            c.commit(prefix)
-            repeat(2) {
-                val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
-                assertEquals("workers", e.groupId)
-                assertEquals(topic, e.topic)
-                assertEquals(0, e.partition)
-                assertEquals(1L, e.from)
-                assertEquals(2L, e.until)
-            }
-            c.seek(0, 2)
-            assertThrows(CommitException::class.java) { c.commit(prefix) }
-        }
-        consumer().use { c ->
-            assertEquals(2L, c.poll(ZERO).single().offset)
-            c.seekToEnd(0)
-            assertTrue(c.poll(ZERO).isEmpty())
-            c.seekToBeginning(0)
-            assertEquals(0L, c.poll(ZERO).single().offset)
-            c.seek(0, 7)
-            val failure = assertThrows(DataLossException::class.java) { c.poll(ZERO) }
-            assertEquals(3L, failure.head)
-            c.seekToEnd(0)
-        }
-    }
-
     @Test fun `giant first row clips at restart and its buffered suffix survives truncate`() {
         publish(4, bytes = 220000)
         consumer(limit = 2).use { c ->
@@ -213,6 +155,10 @@ internal class ConsumerTest : StorageFixture() {
             assertEquals(3L, c.poll(ZERO).single().offset)
         }
         consumer().use { c ->
+            if (topic.compacted) {
+                assertThrows(java.sql.SQLException::class.java) { c.poll(ZERO) }
+                return
+            }
             val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(3L, e.from)
             assertEquals(4L, e.until)
@@ -329,5 +275,75 @@ private class FetchGate(source: DataSource) : Intercept(source) {
             proceed.pass()
         }
         return rows
+    }
+}
+
+internal class TimeBasedGapTest : StorageFixture() {
+    private fun saved() = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=0").toLong()
+
+    @Test fun `rolling back after expiry reports the missing prefix from the saved position`() {
+        publish(3)
+        consumer(limit = 1).use { c ->
+            val first = c.poll(ZERO)
+            c.poll(ZERO)
+            c.poll(ZERO)
+            publish()
+            db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+            assertEquals(3L, assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.from)
+            assertThrows(IllegalStateException::class.java) { c.commit(first) { error("abandon") } }
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(0L, gap.from)
+            assertEquals(4L, gap.until)
+            assertEquals(0L, saved())
+        }
+    }
+
+    @Test fun `an abandoned gap cannot override a subsequent seek`() {
+        publish()
+        consumer().use { it.poll(ZERO) }
+        db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+        val pool = FetchGate(source)
+        consumer(pool).use { c ->
+            val wait = FutureTask { runCatching { c.poll(ZERO) } }
+            Thread.startVirtualThread(wait)
+            try {
+                pool.entered.pass()
+                c.wakeup()
+                assertInstanceOf(WakeupException::class.java, wait.get(5, SECONDS).exceptionOrNull())
+            } finally { pool.proceed.countDown() }
+            c.seekToEnd(0)
+            assertTrue(c.poll(ZERO).isEmpty())
+        }
+    }
+
+    @Test fun `a hole in the middle ends delivery and requires a durable decision`() {
+        repeat(3) { publish() }
+        db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=1")
+        consumer().use { c ->
+            val prefix = c.poll(ZERO)
+            assertEquals(listOf(0L), prefix.map { it.offset })
+            c.commit(prefix)
+            repeat(2) {
+                val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+                assertEquals("workers", e.groupId)
+                assertEquals(topic, e.topic)
+                assertEquals(0, e.partition)
+                assertEquals(1L, e.from)
+                assertEquals(2L, e.until)
+            }
+            c.seek(0, 2)
+            assertThrows(CommitException::class.java) { c.commit(prefix) }
+        }
+        consumer().use { c ->
+            assertEquals(2L, c.poll(ZERO).single().offset)
+            c.seekToEnd(0)
+            assertTrue(c.poll(ZERO).isEmpty())
+            c.seekToBeginning(0)
+            assertEquals(0L, c.poll(ZERO).single().offset)
+            c.seek(0, 7)
+            val failure = assertThrows(DataLossException::class.java) { c.poll(ZERO) }
+            assertEquals(3L, failure.head)
+            c.seekToEnd(0)
+        }
     }
 }

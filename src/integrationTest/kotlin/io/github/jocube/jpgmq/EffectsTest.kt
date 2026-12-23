@@ -11,7 +11,11 @@ import java.time.Duration.ZERO
 import java.util.concurrent.CompletionException
 import javax.sql.DataSource
 
-internal class EffectsTest : StorageFixture() {
+internal class CompactEffectsTest : EffectsTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class EffectsTest : StorageFixture() {
     @BeforeEach fun effects() {
         db.execute("CREATE TABLE effects (n int primary key)")
         publish(2)

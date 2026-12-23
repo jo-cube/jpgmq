@@ -56,6 +56,12 @@ internal class EnvironmentTest : StorageFixture() {
                             }
                         }
                     }
+                    consumer(app, name).use { reader ->
+                        reader.poll(ZERO)
+                        reader.seekToBeginning(0) { it.createStatement().use { s -> s.execute("SELECT 1") } }
+                        reader.commit(reader.poll(ZERO))
+                        assertTrue(reader.isCaughtUp())
+                    }
                     continue
                 }
                 Publisher(app).use { p ->

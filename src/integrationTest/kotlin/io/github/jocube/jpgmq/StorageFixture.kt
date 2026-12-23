@@ -8,13 +8,14 @@ import java.util.concurrent.TimeUnit
 
 @Timeout(35)
 internal abstract class StorageFixture {
+    open val policy = CleanupPolicy.DELETE
     val db = TestDatabase()
     val source = db.dataSource()
     lateinit var topic: Topic
 
     @BeforeEach fun initialize() {
         Jpgmq.initialize(source)
-        topic = create(TopicConfig("events", 4))
+        topic = create(TopicConfig("events", 4) { cleanupPolicy = policy })
     }
 
     @AfterEach fun cleanup() = db.close()

@@ -198,11 +198,15 @@ CREATE TABLE jpgmq.assignments (
 
 CREATE VIEW jpgmq.consumer_lag AS
 SELECT g.name AS group_id, t.name AS topic, a.partition_id AS partition, a.member_id,
-       a.position, h.next_offset AS head, h.next_offset - a.position AS distance, m.lease_until
+       a.position, h.next_offset AS head, h.next_offset - a.position AS distance, m.lease_until,
+       a.started_at, a.start_target, a.restarts, f.compacted_to, f.forgotten_to, f.expired_to,
+       CASE WHEN a.eligible THEN greatest(0, greatest(a.start_target,f.compacted_to)-a.position) END AS rebuild_distance,
+       a.eligible AND a.position>=a.start_target AND a.position>=f.compacted_to AS caught_up
 FROM jpgmq.assignments a
 JOIN jpgmq.groups g ON g.id = a.group_id
 JOIN jpgmq.topics t ON t.id = a.topic_id
 JOIN jpgmq.heads h USING (topic_id, partition_id)
+LEFT JOIN jpgmq.floors f USING (topic_id, partition_id)
 LEFT JOIN jpgmq.members m USING (group_id, member_id);
 
 CREATE TABLE jpgmq.segments (

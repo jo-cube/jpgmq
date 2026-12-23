@@ -5,7 +5,11 @@ import org.junit.jupiter.api.Test
 import org.postgresql.ds.PGSimpleDataSource
 import java.time.Duration.ZERO
 
-internal class TripTest : StorageFixture() {
+internal class CompactTripTest : TripTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class TripTest : StorageFixture() {
     @Test fun `warm JDBC turns include driver traffic with auto commit disabled`() {
         val measured = db.proxied(db.port) as PGSimpleDataSource
         measured.socketFactory = Meter::class.java.name
@@ -22,7 +26,7 @@ internal class TripTest : StorageFixture() {
                     assertEquals(2000, raw.networkTimeout)
                 }
             }
-            val record = PublishRecord(topic, null, partition = 0)
+            val record = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
             val config = PublisherConfig { requestTimeout = java.time.Duration.ofSeconds(1) }
             Publisher(pool, config).use { p ->
                 p.publish(record)
@@ -57,8 +61,13 @@ internal class TripTest : StorageFixture() {
                 turns("lost reply", 2) { c.commit(batch) }
                 turns("seek end", 2) { c.seekToEnd(0) }
                 c.seek(0, 0)
-                db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
-                turns("gap", 1) { assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) } }
+                if (topic.compacted) {
+                    turns("restart", 1) { c.seekToBeginning(0) }
+                    turns("clear", 3) { c.seekToBeginning(0) {} }
+                } else {
+                    db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+                    turns("gap", 1) { assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) } }
+                }
             }
             turns("cleanup", 1) { maintain(pool) }
         }

@@ -11,7 +11,11 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
-internal class RecoveryTest : StorageFixture() {
+internal class CompactRecoveryTest : RecoveryTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class RecoveryTest : StorageFixture() {
     private fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE partition_id=0")
 
     @Test fun `lost reply after commit or seek is resolved without rewinding later deliveries`() {

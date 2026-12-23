@@ -50,6 +50,18 @@ internal class Consumption(
         }
     }
 
+    fun assignment(): Set<Int> = positions.keys.toSet()
+
+    fun caughtUp(partition: Int?): Boolean {
+        check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
+        if (pending != null || readFailure != null || positions.isEmpty()) return false
+        fun ready(cursor: Cursor): Boolean {
+            val target = cursor.target ?: return false
+            return cursor.saved == cursor.delivered && cursor.delivered >= target && cursor.delivered >= cursor.floor
+        }
+        return if (partition == null) positions.values.all(::ready) else positions[partition]?.let(::ready) == true
+    }
+
     fun heartbeat() {
         val current = member ?: return
         // Trigger an assignment read even if renewal blocks or fails.

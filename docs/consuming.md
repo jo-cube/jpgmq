@@ -146,3 +146,15 @@ durable receipt before repeating work. Only changes in this transaction
 are atomic with progress. Explicit SQL COMMIT can independently commit
 effects and is unsupported. The consumer refuses to acknowledge that
 ended transaction. Close the consumer outside the block.
+
+## Local progress
+
+assignment() returns a copy of the last observed set of partition numbers,
+empty before the first poll. It cannot detect a takeover before a membership
+check. A subsequent commit still fences stale ownership.
+
+For compacted topics, isCaughtUp(partition) checks one assigned partition.
+isCaughtUp() requires a nonempty assignment and checks them all. Neither
+method queries PostgreSQL. Both reject time-based topics. A later poll can
+make the answer false again. See [rebuilding](rebuilding.md) for the state
+and acknowledgement requirements.

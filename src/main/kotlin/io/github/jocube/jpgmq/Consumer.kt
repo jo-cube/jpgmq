@@ -112,6 +112,24 @@ public class Consumer(
         }
     }
 
+    /** Local ownership as of the last completed assignment check. */
+    public fun assignment(): Set<Int> = inspect { assignment() }
+
+    /** Acknowledged through both the initial target and the last observed compaction boundary. */
+    public fun isCaughtUp(partition: Int): Boolean = inspect { caughtUp(partition) }
+
+    /** True for a nonempty assignment when every partition is caught up. */
+    public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
+
+    private fun <T> inspect(action: Consumption.() -> T): T = exclusive {
+        // A timed-out poll can still be updating cursors. Leave its outcome for poll.
+        lock.withLock { reading }?.handle { _, _ -> Unit }?.join()
+        lock.withLock {
+            check(leaving == null) { "Consumer closed." }
+            subscribed().action()
+        }
+    }
+
     public fun wakeup(): Unit = lock.withLock {
         wake = true
         changed.signalAll()

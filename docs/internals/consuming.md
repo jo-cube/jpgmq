@@ -128,3 +128,18 @@ The update samples D, F and N again and increments the restart count.
 If the reply is lost, compare the count after fencing. The position can
 be identical after a rollback and a commit. Other seeks disable rebuild
 eligibility even when the requested position is unchanged.
+
+## Readiness
+
+Only an eligible run with K = C and C ≥ max(B, F) qualifies. The buffered
+end carries no acknowledgement. A later read can observe a larger F and
+withdraw the claim. In particular a partial pass through latest can skip
+the earlier value of a key whose replacement lies ahead. Crossing F
+includes those replacements. Reaching B also covers the head sampled
+when starting. Together with the marker and age checks this establishes
+per-partition state at C, provided state and position move together.
+Age expiry does not generate deletes.
+
+The client checks local cursors and the last observed ownership. SQL sees
+saved positions only. On a new assignment invalidate the old deliveries
+and load the stored bounds, qualification and restart count along with K.

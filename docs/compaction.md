@@ -93,3 +93,9 @@ to the head. Inspect on the primary in short READ COMMITTED statements.
 When auditing across truncation, lock the topic's log in ACCESS SHARE
 mode in a transaction before taking the snapshot. End the transaction
 promptly so that cleanup can reuse the oldest table.
+
+A new group can [rebuild a table](rebuilding.md) from retained values
+and the newer log. Choose deleteRetention long enough for readers to
+catch up after a pause. Forgotten markers can force a fresh rebuild.
+Age expiry has no deletion event, so COMPACT_DELETE may leave extra
+values in a reader's table.

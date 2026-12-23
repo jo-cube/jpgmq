@@ -9,7 +9,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
-internal class MembershipTest : StorageFixture() {
+internal class CompactMembershipTest : MembershipTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class MembershipTest : StorageFixture() {
     private fun group(reset: AutoOffsetReset = AutoOffsetReset.LATEST) =
         Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, topic)
 
@@ -43,16 +47,20 @@ internal class MembershipTest : StorageFixture() {
     }
 
     @Test fun `latest is saved before delivery and earliest starts at retained history`() {
-        fun write() = Publisher(source).use { it.publish(PublishRecord(topic, null, partition = 0)) }
+        fun write() = publish()
         write()
         group().join()
         write()
         db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
         val b = group(AutoOffsetReset.EARLIEST).join()
         assertEquals(4, owned(b))
-        db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=0")
+        if (topic.compacted) {
+            rotate()
+            maintain(source)
+        } else db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=0")
         Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic).join()
-        assertEquals(listOf("1", "1"), db.query("SELECT position FROM jpgmq.consumer_lag WHERE partition=0"))
+        assertEquals(if (topic.compacted) listOf("0", "1") else listOf("1", "1"),
+            db.query("SELECT position FROM jpgmq.consumer_lag WHERE partition=0 ORDER BY position"))
     }
 
     @Test fun `heartbeat queued before expiry cannot revive the member after the lock`() {

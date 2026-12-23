@@ -14,7 +14,11 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 
-internal class ConsumerFaultTest : StorageFixture() {
+internal class CompactConsumerFaultTest : ConsumerFaultTest() {
+    override val policy = CleanupPolicy.COMPACT
+}
+
+internal open class ConsumerFaultTest : StorageFixture() {
     @Test fun `max poll expires despite a running heartbeat and a new identity rejoins`() {
         publish()
         val pool = StatementBarrier(source, "SET lease_until")
@@ -127,30 +131,7 @@ internal class ConsumerFaultTest : StorageFixture() {
         }
     }
 
-    @Test fun `old snapshot during truncate sees explicit expiry instead of a false empty read`() {
-        publish()
-        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
-        val m = g.join()
-        rotate()
-        expire(0)
-        source.connection.use { c ->
-            // Fix the old snapshot without opening the leaf. The production query
-            // normally acquires ACCESS SHARE when planning, so emulate the earlier
-            // snapshot with a repeatable-read diagnostic transaction.
-            c.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
-            c.autoCommit = false
-            c.createStatement().use { it.execute("SELECT * FROM jpgmq.heads") }
-            assertEquals(topic.id, maintain(source))
-            val diagnostic = object : Connection by c {
-                override fun prepareStatement(sql: String): PreparedStatement =
-                    c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
-            }
-            val page = readPage(diagnostic, m, "snapshot", emptyMap(), 0, 500, MIB)!!
-            assertEquals(0L, page.expired!!.from)
-            assertEquals(1L, page.expired!!.until)
-            c.rollback()
-        }
-    }
+
 }
 
 private class StatementBarrier(private val source: DataSource, private val phase: String) : DataSource by source {
@@ -178,6 +159,33 @@ private class StatementBarrier(private val source: DataSource, private val phase
                 release.pass()
                 return s
             }
+        }
+    }
+}
+
+internal class TimeBasedTruncateTest : StorageFixture() {
+    @Test fun `old snapshot during truncate sees explicit expiry instead of a false empty read`() {
+        publish()
+        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
+        val m = g.join()
+        rotate()
+        expire(0)
+        source.connection.use { c ->
+            // Fix the old snapshot without opening the leaf. The production query
+            // normally acquires ACCESS SHARE when planning, so emulate the earlier
+            // snapshot with a repeatable-read diagnostic transaction.
+            c.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+            c.autoCommit = false
+            c.createStatement().use { it.execute("SELECT * FROM jpgmq.heads") }
+            assertEquals(topic.id, maintain(source))
+            val diagnostic = object : Connection by c {
+                override fun prepareStatement(sql: String): PreparedStatement =
+                    c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
+            }
+            val page = readPage(diagnostic, m, "snapshot", emptyMap(), 0, 500, MIB)!!
+            assertEquals(0L, page.expired!!.from)
+            assertEquals(1L, page.expired!!.until)
+            c.rollback()
         }
     }
 }

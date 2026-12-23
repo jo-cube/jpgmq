@@ -2,6 +2,8 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.time.Duration.ZERO
 
@@ -56,5 +58,36 @@ internal class CompactReadTest : CompactFixture() {
             assertTrue("partition 0 missing log offset 1" in error.message!!, error.message)
             assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
         }
+    }
+
+    @Test fun `an old snapshot that meets truncate is retried under read locks`() {
+        state()
+        put(item("key"))
+        val config = ConsumerConfig("old") { autoOffsetReset = AutoOffsetReset.EARLIEST }
+        val member = Membership(source, config, topic).join()
+        rotate()
+        var attempts = 0
+        val page = source.readWithRetry(member) { connection ->
+            val c = if (++attempts == 1) {
+                // Establish the pre-fold snapshot before the leaf is opened.
+                connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+                connection.autoCommit = false
+                connection.createStatement().use { it.execute("SELECT * FROM jpgmq.heads") }
+                steps(2)
+                object : Connection by connection {
+                    override fun prepareStatement(sql: String): PreparedStatement =
+                        connection.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
+                }
+            } else {
+                connection.createStatement().use { s ->
+                    s.executeQuery("SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND mode='AccessShareLock' " +
+                        "AND relation='${log}_0'::regclass").use { r -> r.next(); assertEquals(1, r.getInt(1)) }
+                }
+                connection
+            }
+            readPage(c, member, config.groupId, emptyMap(), 0, 500, MIB)
+        }
+        assertEquals(2, attempts)
+        assertEquals(0L, page!!.records.single().single().offset)
     }
 }

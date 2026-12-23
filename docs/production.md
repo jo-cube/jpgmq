@@ -174,7 +174,7 @@ GRANT UPDATE(first_segment, write_segment, next_partition, opened_at, next_run,
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
 
 -- Inspect
-GRANT SELECT ON jpgmq.compaction TO jpgmq_app;
+GRANT SELECT ON jpgmq.compaction, jpgmq.consumer_lag TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
     jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
     jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text) TO jpgmq_app;
