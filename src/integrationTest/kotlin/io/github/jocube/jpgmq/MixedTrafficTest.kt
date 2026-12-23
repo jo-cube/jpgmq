@@ -5,125 +5,201 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import java.sql.Connection
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Duration.ZERO
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sql.DataSource
 
 internal class MixedTrafficTest : StorageFixture() {
-    private val stored = mutableMapOf<Pair<Int, Long>, String>()
-    private val committed = mutableMapOf<Pair<Int, Long>, String>()
-    private val missing = mutableSetOf<Pair<Int, Long>>()
-    private val next = LongArray(4)
-    private var rollbacks = 0
+    private data class Offset(val partition: Int, val n: Long)
+    private val confirmed = ConcurrentHashMap<Offset, String>()
+    private val missing = ConcurrentHashMap.newKeySet<Offset>()
+    private val rollbacks = AtomicInteger()
+    private class Rollback : RuntimeException()
 
-    private fun consume(reader: Consumer, fail: Boolean = false, abandon: Boolean = false): Boolean {
+    @Test @Timeout(15)
+    fun `every stored offset has one committed effect or an explicit gap under competition`() {
+        topic = create(TopicConfig("mixed", 4, retention = Duration.ofMillis(450)))
+        // Deliberately no uniqueness constraint. A broken fence must leave evidence.
+        db.execute("CREATE TABLE effects (p int, n bigint, payload text)")
+        forceTakeover()
+        FaultProxy(db.port).use { proxy ->
+            HikariDataSource(HikariConfig().apply {
+                dataSource = db.proxied(proxy.port)
+                maximumPoolSize = 14
+                connectionTimeout = 1200
+                validationTimeout = 500
+            }).use { pool ->
+                Publisher(pool).use { publisher ->
+                    Maintenance(pool, Duration.ofMillis(15)).use {
+                        Maintenance(pool, Duration.ofMillis(20)).use {
+                            compete(proxy, pool, publisher)
+                        }
+                    }
+                }
+            }
+        }
+        // All remote work is over. Expire any abandoned leases and drain without faults.
+        db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+        consumer().use { reader ->
+            var steps = 0
+            while (consume(reader)) check(++steps < 1000)
+        }
+        verifyOffsets()
+    }
+
+    private fun forceTakeover() {
+        Publisher(source).use { it.publish(PublishRecord(topic, "seed".toByteArray(), partition = 3)) }
+        consumer().use { old ->
+            val batch = old.poll(ZERO)
+            try {
+                old.commit(batch) { c ->
+                    record(c, batch)
+                    consumer().use { replacement -> assertTrue(consume(replacement)) }
+                }
+            } catch (e: CommitException) {
+                assertEquals(CommitOutcome.NOT_COMMITTED, e.outcome)
+            }
+        }
+    }
+
+    private fun compete(proxy: FaultProxy, pool: DataSource, publisher: Publisher) {
+        val end = System.nanoTime() + SECONDS.toNanos(4)
+        var killed = 0
+        Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+            val readers = List(4) { index ->
+                tasks.submit {
+                    var turn = 0
+                    while (System.nanoTime() < end) {
+                        tolerateDisconnect {
+                            val config = ConsumerConfig("workers", AutoOffsetReset.EARLIEST, 29 + index,
+                                sessionTimeout = Duration.ofMillis(1100))
+                            Consumer(pool, config).use { reader ->
+                                reader.subscribe(topic)
+                                repeat(30) {
+                                    if (System.nanoTime() >= end) return@use
+                                    tolerateDisconnect { consume(reader, ++turn % 17 == 0) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val writers = List(3) { writer ->
+                tasks.submit {
+                    for (turn in 0 until 450) {
+                        if (System.nanoTime() >= end) break
+                        tolerateDisconnect { write(pool, publisher, writer, turn) }
+                        Thread.sleep(5)
+                    }
+                }
+            }
+            proxy.enabled = true
+            try {
+                while (System.nanoTime() < end) {
+                    Thread.sleep(150)
+                    killed += db.query("""
+                        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                        WHERE datname=current_database() AND application_name='mixed'
+                        ORDER BY pid LIMIT 1
+                    """).count { it == "t" }
+                }
+            } finally {
+                proxy.enabled = false
+            }
+            for (job in writers + readers) job.get(4, SECONDS)
+        }
+        val faults = listOf(killed, proxy.lostRequests.get(), proxy.lostReplies.get(), proxy.late.get(), rollbacks.get())
+        println("kills, lost requests, lost replies, late requests, rollbacks = $faults")
+        assertTrue(faults.all { it > 0 })
+    }
+
+    private inline fun tolerateDisconnect(action: () -> Unit) {
+        try {
+            action()
+        } catch (_: Rollback) {
+            rollbacks.incrementAndGet()
+        } catch (_: CommitException) {
+            // Rejection or unresolved outcome. Always poll again.
+        } catch (e: SQLException) {
+            if (e.sqlState?.startsWith("08") != true && e.sqlState != "57P01" &&
+                e !is java.sql.SQLTransientConnectionException) throw e
+        }
+    }
+
+    private fun write(pool: DataSource, publisher: Publisher, writer: Int, turn: Int) {
+        val input = List(16) { n -> PublishRecord(topic, "$writer-$turn-$n".toByteArray(), partition = n % 4) }
+        val results = when (writer) {
+            0 -> publisher.publish(input)
+            1 -> input.map { publisher.send(it) }.map {
+                try { it.get(3, SECONDS) } catch (e: ExecutionException) { throw e.cause!! }
+            }
+            else -> pool.transaction { publisher.publish(it, input) }
+        }
+        results.forEachIndexed { n, r ->
+            check(confirmed.put(Offset(r.partition, r.offset), input[n].value!!.decodeToString()) == null)
+        }
+    }
+
+    private fun consume(reader: Consumer, fail: Boolean = false): Boolean {
         val batch = try {
             reader.poll(ZERO)
         } catch (gap: ExpiredMessagesException) {
-            assertEquals(next[gap.partition], gap.from)
-            assertTrue(gap.until > gap.from)
-            reader.seek(gap.partition, gap.until)
-            for (offset in gap.from until gap.until) check(missing.add(gap.partition to offset))
-            next[gap.partition] = gap.until
+            check(gap.from < gap.until)
+            try {
+                reader.seek(gap.partition, gap.until)
+            } catch (e: CommitException) {
+                if (e.outcome != CommitOutcome.UNKNOWN) throw e
+                // The range was reported even if the seek reply never arrived.
+            }
+            for (n in gap.from until gap.until) missing.add(Offset(gap.partition, n))
             return true
         }
         if (batch.isEmpty()) return false
-        if (abandon) return true
-        val expected = next.copyOf()
-        for (record in batch) {
-            assertEquals(expected[record.partition]++, record.offset)
-            assertEquals(stored.getValue(record.partition to record.offset), record.value!!.decodeToString())
+        reader.commit(batch) { c ->
+            record(c, batch)
+            if (fail) throw Rollback()
         }
-        try {
-            reader.commit(batch) { c ->
-                c.prepareStatement("INSERT INTO effects VALUES (?,?,?)").use { s ->
-                    for (record in batch) {
-                        s.setInt(1, record.partition)
-                        s.setLong(2, record.offset)
-                        s.setString(3, record.value!!.decodeToString())
-                        s.addBatch()
-                    }
-                    s.executeBatch()
-                }
-                if (fail) throw Injected()
-            }
-        } catch (_: Injected) {
-            rollbacks++
-            return true
-        }
-        expected.copyInto(next)
-        for (r in batch) check(committed.put(r.partition to r.offset, r.value!!.decodeToString()) == null)
         return true
     }
 
-    private class Injected : RuntimeException()
-
-    @Test @Timeout(50) fun `mixed transactions and turnover account for every offset and effect`() {
-        topic = create(TopicConfig("mixed", 4, retention = Duration.ofMillis(520)))
-        db.execute("CREATE TABLE effects (p int, n bigint, payload text, PRIMARY KEY(p,n))")
-        HikariDataSource(HikariConfig().apply {
-            dataSource = source
-            maximumPoolSize = 8
-            connectionTimeout = 3000
-        }).use { pool ->
-            Publisher(pool).use { publisher ->
-                consumer(pool, limit = 11).use { a ->
-                    assertTrue(a.poll(ZERO).isEmpty())
-                    Executors.newVirtualThreadPerTaskExecutor().use { workers ->
-                        Maintenance(pool, Duration.ofMillis(20)).use {
-                            val start = System.nanoTime()
-                            var round = 0
-                            do {
-                                val lists = List(3) { writer ->
-                                    List(8) { n -> PublishRecord(topic, "$round-$writer-$n".toByteArray(), partition = n % 4) }
-                                }
-                                val jobs = lists.mapIndexed { writer, list ->
-                                    workers.submit<List<PublishedRecord>> {
-                                        when (writer) {
-                                            0 -> publisher.publish(list)
-                                            1 -> list.map { publisher.send(it) }.map { it.get(5, SECONDS) }
-                                            else -> pool.transaction { c -> publisher.publish(c, list) }
-                                        }
-                                    }
-                                }
-                                for ((i, job) in jobs.withIndex()) {
-                                    job.get(8, SECONDS).forEachIndexed { n, result ->
-                                        check(stored.put(result.partition to result.offset, lists[i][n].value!!.decodeToString()) == null)
-                                    }
-                                }
-                                when (round % 12) {
-                                    0 -> consume(a, fail = true)
-                                    1 -> consumer(pool, limit = 7).use { b ->
-                                        consume(b)
-                                        consume(a)
-                                    }
-                                    2 -> {
-                                        consume(a, abandon = true)
-                                        // Simulate a dead client after handoff. No more renewals for that UUID.
-                                        db.execute("UPDATE jpgmq.members SET lease_until='-infinity' WHERE topic_id=${topic.id}")
-                                        consumer(pool, limit = 7).use { b -> consume(b) }
-                                    }
-                                    else -> consume(a)
-                                }
-                                round++
-                            } while (round < 600 && System.nanoTime() - start < SECONDS.toNanos(4))
-                        }
-                    }
-                    var steps = 0
-                    while (consume(a)) check(++steps <= stored.size + 10)
-                }
+    private fun record(c: Connection, batch: ConsumerBatch) {
+        val last = mutableMapOf<Int, Long>()
+        c.prepareStatement("INSERT INTO effects VALUES (?,?,?)").use { s ->
+            for (r in batch) {
+                last.put(r.partition, r.offset)?.let { assertEquals(it + 1, r.offset) }
+                s.setInt(1, r.partition)
+                s.setLong(2, r.offset)
+                s.setString(3, r.value!!.decodeToString())
+                s.addBatch()
             }
+            s.executeBatch()
         }
-        val turns = scalar("SELECT write_segment FROM jpgmq.topics WHERE id=${topic.id}").toInt()
-        assertTrue(turns >= 4, "only $turns rotations")
-        assertTrue(rollbacks > 0)
-        assertTrue(missing.isNotEmpty())
-        assertEquals(stored.keys, committed.keys + missing)
-        assertEquals(stored.size, committed.size + missing.size)
-        assertEquals(committed.map { (k, v) -> "${k.first}/${k.second}/$v" }.toSet(),
-            db.query("SELECT p||'/'||n||'/'||payload FROM effects").toSet())
-        assertEquals("0", scalar("SELECT sum(distance) FROM jpgmq.consumer_lag"))
-        println("turns=$turns stored=${stored.size} effects=${committed.size} missing=${missing.size} rollbacks=$rollbacks")
+    }
+
+    private fun verifyOffsets() {
+        // Heads include commits whose replies the writers never received.
+        val stored = db.query("SELECT next_offset FROM jpgmq.heads WHERE topic_id=${topic.id} ORDER BY partition_id")
+            .flatMapIndexed { p, head -> (0 until head.toLong()).map { Offset(p, it) } }.toSet()
+        val handled = mutableSetOf<Offset>()
+        for (row in db.query("SELECT p||'/'||n||'/'||payload FROM effects")) {
+            val (p, n, value) = row.split('/', limit = 3)
+            val key = Offset(p.toInt(), n.toLong())
+            check(handled.add(key)) { "Duplicate effect at $key" }
+            confirmed[key]?.let { assertEquals(it, value) }
+        }
+        val turns = scalar("SELECT first_segment FROM jpgmq.topics WHERE id=${topic.id}").toInt()
+        println("emptied=$turns stored=${stored.size} confirmed=${confirmed.size} handled=${handled.size} missing=${missing.size}")
+        assertTrue(turns > 0 && confirmed.isNotEmpty() && handled.size > 1)
+        assertTrue(stored.containsAll(confirmed.keys))
+        assertTrue(handled.intersect(missing).isEmpty())
+        assertEquals(stored, handled + missing)
+        assertEquals("0", scalar("SELECT sum(abs(distance)) FROM jpgmq.consumer_lag"))
     }
 }

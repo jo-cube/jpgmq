@@ -10,7 +10,7 @@ import javax.sql.DataSource
 
 internal class TestDatabase(oldServer: Boolean = false) : AutoCloseable {
     val name = "jpgmq_test_${UUID.randomUUID().toString().replace("-", "")}"
-    private val port = System.getenv(if (oldServer) "JPGMQ_TEST_OLD_PORT" else "JPGMQ_TEST_PORT")
+    val port = System.getenv(if (oldServer) "JPGMQ_TEST_OLD_PORT" else "JPGMQ_TEST_PORT")
         ?.toInt() ?: if (oldServer) 55433 else 55432
     private val sources = mutableListOf<BorrowedDataSource>()
     private val admin = source("postgres", "postgres", "jpgmq-test")
@@ -27,6 +27,12 @@ internal class TestDatabase(oldServer: Boolean = false) : AutoCloseable {
                 }
             }
         }
+    }
+
+    fun proxied(proxyPort: Int): DataSource = source(name, name, "jpgmq-test").apply {
+        setPortNumbers(intArrayOf(proxyPort))
+        applicationName = "mixed"
+        socketTimeout = 2
     }
 
     fun dataSource(password: String = "jpgmq-test"): BorrowedDataSource =
