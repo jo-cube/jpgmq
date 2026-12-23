@@ -22,6 +22,7 @@ internal class PauseTest : CompactFixture() {
         publish(12, 3)
         val pool = Intercept(source)
         val options = ConsumerConfig("brake") {
+            automaticCleanup = false // Count only foreground statements.
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 1
         }
@@ -53,6 +54,7 @@ internal class PauseTest : CompactFixture() {
         publish(4, bytes = 400)
         val pool = Intercept(source)
         Consumer(pool, ConsumerConfig("budget") {
+            automaticCleanup = false // Count only foreground statements.
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 1
             fetchMaxBytes = if (fits) 2048 else 1024
@@ -149,6 +151,7 @@ internal class PauseTest : CompactFixture() {
         steps(2)
         val pool = Intercept(source)
         Consumer(pool, ConsumerConfig("g") {
+            automaticCleanup = false // Count only foreground statements.
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 1
         }).use { c ->

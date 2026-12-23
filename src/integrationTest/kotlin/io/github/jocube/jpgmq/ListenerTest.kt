@@ -20,6 +20,7 @@ import javax.sql.DataSource
 internal class ListenerTest : StorageFixture() {
     private val last get() = TopicPartition(topic, 3)
     private val config = ConsumerConfig("workers") {
+        automaticCleanup = false // Count only the read and close statements.
         autoOffsetReset = AutoOffsetReset.EARLIEST
         maxPollRecords = 1
         fetchMaxBytes = 1

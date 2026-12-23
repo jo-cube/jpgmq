@@ -55,7 +55,7 @@ internal class BoundaryTest : StorageFixture() {
                 return statement.executeQuery()
             }
         }
-        Consumer(pool, ConsumerConfig("g")).use { c ->
+        Consumer(pool, ConsumerConfig("g") { automaticCleanup = false }).use { c ->
             c.subscribe(listOf(topic, log))
             c.poll(ZERO)
             val all = c.assignment()

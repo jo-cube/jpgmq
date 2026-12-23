@@ -95,6 +95,7 @@ internal class ConcurrentGroupsTest : StorageFixture() {
 
     private fun reader(group: String, pool: DataSource, subscription: List<Topic>) =
         Consumer(pool, ConsumerConfig(group) {
+            automaticCleanup = false // This test sets the initial compaction boundary.
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 2
         }).also { it.subscribe(subscription) }

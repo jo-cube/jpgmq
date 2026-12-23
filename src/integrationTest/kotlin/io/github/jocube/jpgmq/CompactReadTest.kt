@@ -9,6 +9,7 @@ import java.time.Duration.ZERO
 
 internal open class CompactReadTest : CompactFixture() {
     private fun reader(bytes: Int, limit: Int = 500) = Consumer(source, ConsumerConfig("workers") {
+        automaticCleanup = false
         autoOffsetReset = AutoOffsetReset.EARLIEST
         fetchMaxBytes = bytes
         maxPollRecords = limit
