@@ -67,7 +67,7 @@ internal fun readSql(id: Long): String = """
         SELECT o.p,o.wrapped,l.*,greatest(l.bytes, (l.last_offset-l.base_offset+1)::int * 64) AS charge
         FROM (SELECT * FROM owned WHERE n>f ORDER BY wrapped,p) o
         LEFT JOIN LATERAL (
-            SELECT base_offset,last_offset,bytes,appended_at,keys,vals,headers FROM jpgmq.log_$id
+            SELECT base_offset,last_offset,bytes,slot FROM jpgmq.log_$id
             WHERE partition_id=o.p AND last_offset>=o.f ORDER BY last_offset LIMIT ?
         ) l ON true
         ORDER BY o.wrapped,o.p,l.last_offset LIMIT ?
@@ -77,11 +77,19 @@ internal fun readSql(id: Long): String = """
     ), page AS MATERIALIZED (
         -- Otherwise a nested loop can repeat the entire log scan for each assignment.
         SELECT * FROM sized WHERE last_offset IS NULL OR prior_bytes<?
+    ), ordered AS (
+        SELECT me.retry,o.p,o.g,o.k,o.f,o.n,o.wrapped,s.p AS candidate,s.base_offset,s.last_offset,s.slot,s.charge
+        FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON o.p=s.p
+        ORDER BY o.wrapped,o.p,s.last_offset
     )
-    SELECT me.retry,o.p,o.g,o.k,o.f,o.n,s.p,s.base_offset,s.last_offset,s.appended_at,s.keys,s.vals,s.headers,
-           NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed',s.charge
-    FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON o.p=s.p
-    ORDER BY o.wrapped,o.p,s.last_offset
+    SELECT o.retry,o.p,o.g,o.k,o.f,o.n,o.candidate,o.base_offset,o.last_offset,l.appended_at,l.keys,l.vals,l.headers,
+           NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed',o.charge
+    FROM ordered o LEFT JOIN LATERAL (
+        -- Keep payloads out of the window, stored page and sorts.
+        SELECT appended_at,keys,vals,headers FROM jpgmq.log_$id
+        WHERE partition_id=o.p AND last_offset=o.last_offset AND slot=o.slot LIMIT 1
+    ) l ON true
+    ORDER BY o.wrapped,o.p,o.last_offset
 """.trimIndent()
 
 internal fun readPage(

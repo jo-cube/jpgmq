@@ -27,8 +27,14 @@ first choice after a delivery. The lateral scan only runs for partitions
 with a head beyond the end of the local buffer. It starts at last_offset
 at least that end. The SQL window charges preceding rows only, counting
 the greater of encoded bytes and 64 bytes per record. The first row
-always fits. To avoid sorting a poll's worth of full log rows per fetch,
-estimate a physical row limit from the last page's average charge.
+always fits. Sort and size only row metadata. Once in delivery order,
+look up each selected payload by partition, last offset and slot in the
+same snapshot. The lateral limit keeps these lookups after the sort
+and the slot identifies the leaf even after a ring wrap.
+
+Estimate a physical row limit from the last page's average charge.
+Cap it at 16,384 to leave 256 bytes per candidate for each 4 MiB sort,
+including tuple and sort overhead even for single-message rows.
 Start with a full row of tiny records, or single records for a budget
 smaller than that. Estimates can shorten a page but never bypass its
 byte window. Each poll rotates a partly consumed partition to the back.

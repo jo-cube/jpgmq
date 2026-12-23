@@ -146,7 +146,7 @@ BEGIN
     FOR t IN SELECT id, slots FROM jpgmq.topics LOOP
         EXECUTE format('GRANT INSERT(slot, partition_id, base_offset, last_offset,
             bytes, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
-        EXECUTE format('GRANT SELECT(partition_id, base_offset, last_offset, bytes,
+        EXECUTE format('GRANT SELECT(partition_id, base_offset, last_offset, slot, bytes,
             appended_at, keys, vals, headers) ON jpgmq.log_%s TO jpgmq_app', t.id);
         FOR i IN 0..t.slots - 1 LOOP
             EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);

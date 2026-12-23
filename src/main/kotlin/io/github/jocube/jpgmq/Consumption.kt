@@ -81,7 +81,8 @@ internal class Consumption(
             val current = member ?: group.join().also { member = it }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
-            val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else 1 + (budget - 1) / rowCharge
+            val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else
+                minOf(16_384, 1 + (budget - 1) / rowCharge)
             // A failed recheck must not make an old suffix locally deliverable.
             staged = true
             recheck = false
