@@ -12,6 +12,31 @@ import java.sql.Types
 import java.time.Duration
 
 internal open class ReadPlanTest : StorageFixture() {
+    @org.junit.jupiter.api.Test
+    fun `a new group after analyze does not rescan its locked assignments for every update`() {
+        val large = create(TopicConfig("large", 512))
+        repeat(4) { Membership(source, ConsumerConfig("old$it"), listOf(large)).join() }
+        db.execute("ANALYZE jpgmq.assignments")
+        val member = Membership(source, ConsumerConfig("fresh"), listOf(large)).join()
+        source.connection.use { c ->
+            c.autoCommit = false
+            c.prepareStatement("EXPLAIN (ANALYZE, TIMING OFF) $sharingSql").use { s ->
+                s.setObject(1, LongArray(512) { large.id }, Types.ARRAY)
+                s.setObject(2, IntArray(512) { it }, Types.ARRAY)
+                s.setArray(3, c.createArrayOf("uuid", Array(512) { member.id }))
+                s.setArray(4, c.createArrayOf("uuid", arrayOfNulls<java.util.UUID>(512)))
+                s.setLong(5, member.group)
+                s.executeQuery().use { plan ->
+                    while (plan.next()) {
+                        val line = plan.getString(1)
+                        if ("Rows Removed by Join Filter" in line) assertTrue(line.substringAfterLast(' ').toLong() < 512 * 32, line)
+                    }
+                }
+            }
+            c.rollback()
+        }
+    }
+
     @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
     fun `only reads prepare early and disabled preparation stays disabled`(cleanup: CleanupPolicy) {
         if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })

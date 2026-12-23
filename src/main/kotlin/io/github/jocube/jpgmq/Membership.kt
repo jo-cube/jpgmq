@@ -167,21 +167,12 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
                 }
             }
         }
-        val moved = if (changes.isEmpty()) 0 else c.prepareStatement("""
-            WITH wanted(t,p,m,n) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[],?::uuid[])),
-            ready AS MATERIALIZED (
-                SELECT a.topic_id,a.partition_id,w.m,w.n FROM jpgmq.assignments a
-                JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p WHERE a.group_id=$group
-                ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a SKIP LOCKED
-            )
-            UPDATE jpgmq.assignments a SET member_id=r.m,next_member_id=r.n,
-                generation=generation+(a.member_id IS DISTINCT FROM r.m)::int
-            FROM ready r WHERE a.group_id=$group AND (a.topic_id,a.partition_id)=(r.topic_id,r.partition_id)
-        """).use {
+        val moved = if (changes.isEmpty()) 0 else c.prepareStatement(sharingSql).use {
             it.setObject(1, changes.map { change -> change.topic }.toLongArray(), Types.ARRAY)
             it.setObject(2, changes.map { change -> change.partition }.toIntArray(), Types.ARRAY)
             it.setArray(3, c.createArrayOf("uuid", changes.map { change -> change.owner.current }.toTypedArray()))
             it.setArray(4, c.createArrayOf("uuid", changes.map { change -> change.owner.next }.toTypedArray()))
+            it.setLong(5, group)
             it.executeUpdate()
         }
         val retry = moved != changes.size
@@ -239,6 +230,21 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         }
     }
 }
+
+// Carry the whole primary key through the lock. Repeating the group
+// constant in the UPDATE makes a newly joined group look like one row
+// after ANALYZE and can rescan every locked row for every assignment.
+internal const val sharingSql: String = """
+    WITH wanted(t,p,m,n) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[],?::uuid[])),
+    ready AS MATERIALIZED (
+        SELECT a.group_id,a.topic_id,a.partition_id,w.m,w.n FROM jpgmq.assignments a
+        JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p WHERE a.group_id=?
+        ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a SKIP LOCKED
+    )
+    UPDATE jpgmq.assignments a SET member_id=r.m,next_member_id=r.n,
+        generation=generation+(a.member_id IS DISTINCT FROM r.m)::int
+    FROM ready r WHERE (a.group_id,a.topic_id,a.partition_id)=(r.group_id,r.topic_id,r.partition_id)
+"""
 
 private data class Owner(val current: UUID?, val next: UUID?)
 private data class Transfer(val topic: Long, val partition: Int, val owner: Owner)

@@ -65,6 +65,9 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
         val proof = if (compact.isEmpty()) "" else
             ",${fields("f","h","d","started_at","target","restarts","tail")},l.appended_at,l.key,l.value,l.headers"
         val topic = if (single) "" else ",o.t"
+        // Every page row has an owner. FULL preserves empty owners and
+        // requires a hash or merge join even when group statistics are stale.
+        val join = if (single) "LEFT" else "FULL"
         return """
             $membership, input AS (
                 SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
@@ -93,7 +96,7 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
                 SELECT * FROM sized WHERE prior<?
             ), ordered AS (
                 SELECT me.retry,o.*,s.slot,s.b,s.e,s.charge $initial
-                FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON (o.t,o.p)=(s.t,s.p)
+                FROM me LEFT JOIN (owned o $join JOIN page s ON (o.t,o.p)=(s.t,s.p)) ON true
                 ORDER BY o.wrapped,o.t,o.p,s.e
             )
             SELECT o.retry,o.p,${fields("g","k","c","n")},CASE WHEN o.leaving THEN -4 ELSE o.slot END,CASE WHEN o.slot<>-1 THEN o.b END,o.e,

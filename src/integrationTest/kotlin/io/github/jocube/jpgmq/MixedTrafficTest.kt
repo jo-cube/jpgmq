@@ -64,6 +64,7 @@ internal class MixedTrafficTest : StorageFixture() {
             try {
                 old.commit(batch) { c ->
                     record(c, batch)
+                    db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
                     consumer().use { replacement -> assertTrue(consume(replacement)) }
                 }
             } catch (e: CommitException) {
