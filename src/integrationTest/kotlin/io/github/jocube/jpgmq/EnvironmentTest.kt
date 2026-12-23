@@ -75,7 +75,13 @@ internal class EnvironmentTest : StorageFixture() {
                 }
                 consumer(app, name).use { c ->
                     c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
-                    c.seekToEnd(TopicPartition(topic, 0))
+                    val all = c.assignment()
+                    val ends = c.endOffsets(all)
+                    assertEquals(all.associateWith { 1L }, ends)
+                    c.seekToBeginning(all)
+                    assertEquals(c.beginningOffsets(all), all.associateWith(c::committed))
+                    c.seekToEnd(all)
+                    assertEquals(ends, all.associateWith(c::position))
                 }
                 due()
                 repeat(3) { assertEquals(topic.id, maintain(app)) }

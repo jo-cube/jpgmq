@@ -60,6 +60,8 @@ wait. Detection requires the kernel to see the disconnect. A silent link
 or a live proxy can hide it. No timeout can undo an already committed write.
 Bound retries and reconcile uncertain results.
 Close and flush wait 30 seconds by default and accept a Duration override.
+Bound rebalance callbacks separately. Close cannot preempt user code on
+the caller’s thread. Keep polling even with all partitions paused.
 
 For transaction pooling, keep each transaction on one backend. No runtime
 operation needs session state between transactions. Use pgJDBC
@@ -82,6 +84,7 @@ connections. Only an idle publisher dispatches early at the byte target.
 Longer linger lets spare workers gather more of a burst before writing.
 
 Budget one fetch per consumer plus one crossing row (at most 4 MiB).
+When using pause, allow another fetchMaxBytes across paused partitions.
 The 1 MiB default can cover several polls of small messages and matches
 the normal maximum row size. Try a larger budget on distant links with
 large records. Each record counts for at least 64 bytes.
@@ -162,7 +165,8 @@ GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, member_id, topics, lease_until), DELETE,
     UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, start_target, eligible, restarts),
-    UPDATE(member_id, next_member_id, generation, position, started_at, start_target, eligible, restarts) ON jpgmq.assignments TO jpgmq_app;
+    UPDATE(member_id, next_member_id, generation, position, started_at, start_target, eligible, restarts, boundary_seek)
+    ON jpgmq.assignments TO jpgmq_app;
 
 -- Clean up
 GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint, integer) TO jpgmq_app;
