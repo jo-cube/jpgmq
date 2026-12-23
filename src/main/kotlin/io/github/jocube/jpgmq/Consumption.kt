@@ -262,7 +262,8 @@ internal class Consumption(
         }
         if (!continuation || member == null) lastPoll = System.nanoTime()
         var balanced = false
-        repeat(7) {
+        // Each resumed group needs at most one additional proof query.
+        repeat(7 + minOf(chunks.size, pauses.checking.size)) {
             val current = member ?: group.join().also { member = it }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes

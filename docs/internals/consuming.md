@@ -233,8 +233,9 @@ Only the next handoff can update this picture. A negative input offset
 suppresses candidates for a paused or revoking owner while retaining the
 membership row, head and announcement. Pause moves the suffix to a separate
 budget. Charge at least 64 bytes per record, key and value lengths, and
-a conservative allowance for escaped headers. Dropping a suffix rewinds
-the fetched boundary to C. Release, reset and seek discard affected pages.
+a conservative allowance for escaped headers. Keep the longest prefix
+that fits. For a partial suffix rewind the fetched boundary to one past
+the last kept offset. For an empty one rewind to C. Release, reset and seek discard affected pages.
 
 A retained page proves the interval through its fetched boundary, including
 any observed markers. Before handing a resumed compacted suffix back,

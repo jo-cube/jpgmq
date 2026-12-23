@@ -376,4 +376,38 @@ internal class ListenerTest : StorageFixture() {
             }
         }
     }
+
+    @Test fun `close retries never queue more ownership checks behind an abandoned read`() {
+        val pool = FetchGate(source)
+        val c = owner(pool)
+        var calls = 0
+        c.subscribe(topic, object : ConsumerRebalanceListener {
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) { calls++ }
+        })
+        try {
+            c.poll(Duration.ofMillis(100))
+            pool.entered.pass()
+            repeat(8) { assertThrows(TimeoutException::class.java) { c.close(ZERO) } }
+            pool.calls.set(0)
+        } finally {
+            pool.proceed.countDown()
+            c.close()
+        }
+        assertEquals(1, calls)
+        // One or two checks (the first can finish before retry), plus
+        // the group lock query on leave.
+        assertTrue(pool.calls.get() in 2..3, "queries=${pool.calls}")
+    }
+
+    @Test fun `a failed shutdown callback propagates after leaving and does not repeat`() {
+        val failure = SQLException("shutdown")
+        val c = owner()
+        c.subscribe(topic, object : ConsumerRebalanceListener {
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) { throw failure }
+        })
+        c.poll(ZERO)
+        assertSame(failure, runCatching { c.close() }.exceptionOrNull())
+        c.close()
+        assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
+    }
 }

@@ -29,17 +29,28 @@ internal class Pauses(private val limit: Int) {
         checking.remove(p)
         val records = buffered.firstOrNull { it.first().topicPartition == p } ?: return
         buffered.remove(records)
-        val charge = records.sumOf { record ->
-            val headers = record.headers.sumOf { 16L + 6L * it.name.length + 6L * it.value.size }
-            maxOf(64L, headers + (record.key?.size ?: 0) + (record.value?.size ?: 0))
+        var charge = 0L
+        var keep = 0
+        for (record in records) {
+            val headers = record.headers.sumOf { 20L + 6L * it.name.length + 6L * it.value.size }
+            val size = maxOf(64L, headers + (record.key?.size ?: 0) + (record.value?.size ?: 0))
+            if (bytes + charge + size > limit) break
+            charge += size
+            keep++
         }
-        if (bytes + charge <= limit) {
-            held[p] = Held(records, charge)
-            bytes += charge
-        } else {
+        if (keep == 0) {
             cursor.fetched = cursor.delivered
             cursor.skipTo = 0
+            return
         }
+        // The fetch window admits one last row over budget. Keep the
+        // proven prefix so toggling pause never rereads that whole window.
+        if (keep < records.size) {
+            while (records.size > keep) records.removeLast()
+            cursor.fetched = records.last().offset + 1
+        }
+        held[p] = Held(records, charge)
+        bytes += charge
     }
 
     fun resume(p: TopicPartition, buffered: ArrayDeque<ArrayDeque<ConsumerRecord>>) {

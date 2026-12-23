@@ -65,6 +65,9 @@ internal class PauseTest : CompactFixture() {
             assertEquals(setOf(first), snapshot)
             assertEquals(0, pool.calls.get())
             assertEquals(1L, c.poll(ZERO).single().offset)
+            assertEquals(2L, c.poll(ZERO).single().offset)
+            assertEquals(0, pool.calls.get())
+            assertEquals(3L, c.poll(ZERO).single().offset)
             assertEquals(if (fits) 0 else 1, pool.calls.get())
         }
     }

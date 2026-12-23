@@ -34,6 +34,7 @@ public class Consumer(
     private var callback: Thread? = null
     private var closing = false
     private var wake = false
+    private var checkingClose: CompletableFuture<Unit>? = null
     private var leaving: CompletableFuture<Unit>? = null
     private var reading: CompletableFuture<Unit>? = null
     private val maxPause = minOf(config.fetchMaxWait.toNanos(), config.maxPollInterval.toNanos() / 3)
@@ -331,31 +332,7 @@ public class Consumer(
             closing = true
             changed.signalAll()
             val state = subscription
-            if (state?.notices != null) {
-                while (busy != null) {
-                    val left = end - System.nanoTime()
-                    if (left <= 0) throw TimeoutException("Consumer still in use. Call close again to finish.")
-                    changed.awaitNanos(left)
-                }
-                if (leaving == null) {
-                    busy = Thread.currentThread()
-                    try {
-                        val check = submit { state.prepareClose() }
-                        while (!check.isDone) {
-                            val left = end - System.nanoTime()
-                            if (left <= 0) throw TimeoutException("Checking ownership. Call close again to finish.")
-                            changed.awaitNanos(left)
-                        }
-                        try {
-                            check.result()
-                            while (true) notify(state, state.notice(closing = true) ?: break, closing = true)
-                        } catch (error: Throwable) { failure = error }
-                    } finally {
-                        busy = null
-                        changed.signalAll()
-                    }
-                }
-            }
+            if (state?.notices != null) failure = notifyClose(state, end)
             leaving ?: run {
                 heartbeats.shutdown()
                 val task = submit { subscription?.leave() }
@@ -368,8 +345,37 @@ public class Consumer(
             !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
             throw TimeoutException("Consumer still closing. Call close again to wait.")
         }
-        done.result()
+        try { done.result() } catch (error: Throwable) {
+            if (failure == null) throw error
+            if (error !== failure) failure.addSuppressed(error)
+        }
         failure?.let { throw it }
+    }
+
+    // A timed-out closer can be replaced by another caller. Keep at most
+    // one check queued behind an abandoned read. Recheck if it completed
+    // while nobody was waiting, since the lease may have expired meanwhile.
+    private fun notifyClose(state: Consumption, end: Long): Throwable? {
+        fun await() {
+            val left = end - System.nanoTime()
+            if (left <= 0) throw TimeoutException("Consumer still in use. Call close again to finish.")
+            changed.awaitNanos(left)
+        }
+        while (busy != null) await()
+        if (leaving != null) return null
+        busy = Thread.currentThread()
+        try {
+            val check = checkingClose?.takeUnless { it.isDone }
+                ?: submit { state.prepareClose() }.also { checkingClose = it }
+            while (!check.isDone) await()
+            return runCatching {
+                check.result()
+                while (true) notify(state, state.notice(closing = true) ?: break, closing = true)
+            }.exceptionOrNull()
+        } finally {
+            busy = null
+            changed.signalAll()
+        }
     }
 }
 
