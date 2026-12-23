@@ -13,7 +13,7 @@ import javax.net.SocketFactory
 // Count request/response turns, including any driver housekeeping on a measured connection.
 // A request may span many writes. The first subsequent read starts one response.
 internal class Meter : SocketFactory() {
-    companion object { val trips = AtomicLong() }
+    companion object { val trips = AtomicLong(); val phase = ThreadLocal<AtomicLong>() }
 
     override fun createSocket(): Socket = MeasuredSocket()
 
@@ -29,7 +29,7 @@ internal class Meter : SocketFactory() {
 
         override fun getInputStream(): InputStream = object : InputStream() {
             val raw = super@MeasuredSocket.getInputStream()
-            fun turn() { if (pending) trips.incrementAndGet(); pending = false }
+            fun turn() { if (pending) { trips.incrementAndGet(); phase.get()?.incrementAndGet() }; pending = false }
             override fun read(): Int { turn(); return raw.read() }
             override fun read(b: ByteArray, off: Int, len: Int): Int { turn(); return raw.read(b, off, len) }
             override fun available(): Int = raw.available()

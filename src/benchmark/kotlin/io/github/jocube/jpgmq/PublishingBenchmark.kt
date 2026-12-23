@@ -35,7 +35,7 @@ private val cases = listOf(
     Case("send-alternating", 40000, async = true, defaults = true, topics = 2),
 )
 
-private fun payload(n: Int, random: Random?): ByteArray {
+internal fun payload(n: Int, random: Random?): ByteArray {
     if (random != null) return ByteArray(256).also(random::nextBytes)
     val json = """{"event":"order.updated","id":$n,"customer":${n % 173},"state":"shipped","destination":"Bengaluru","notes":""""
     return (json + "Delivery requested during normal business hours. ".repeat(4).take(254 - json.length) + "\"}").toByteArray()

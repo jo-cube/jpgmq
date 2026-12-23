@@ -50,3 +50,33 @@ which explicitly cycles through eight. The `send-json` case uses a
 2,000 records or 16 MiB of charged bytes per statement. These finite
 workloads do not establish steady-state capacity, cleanup cost or a
 production latency bound.
+
+## Consuming benchmark
+
+The ConsumingBenchmark entry point expects a disposable PostgreSQL 18
+database owned by the dedicated role of the same name, bench_ followed
+by 32 lowercase hexadecimal digits. Use the local fixture password and
+set JPGMQ_TEST_PORT. Never point it at a shared database. Arguments are
+quick or sample, direct or delay, repetition number (1 through 3) and the
+database name. The direct first run creates backlogs reused by subsequent
+runs. Start each JVM with two active processors and a 512 MiB heap.
+Use a new database for each implementation and each profile.
+
+Each PATH line contains the case, messages (consumer count for idle),
+elapsed ns, WAL bytes, socket turns and delayed exchanges. The last three
+groups of five are poll, commit and publish measurements, each giving
+calls, p50 ns, p99 ns, JDBC statements and turns. For idle, the first
+group counts consumer activity and the third counts maintenance. The
+turn cases charge the maintenance statements to the first group. WAL
+includes concurrent cluster activity. Measure alone on a durable fixture.
+
+Backlogs have 8 partitions and 256-byte JSON values. After an initial
+500-record poll and commit the sample drains 100,000 messages with a
+commit per poll. The live test publishes 32 per call concurrently with
+the reader. The effects test inserts each message separately. Each idle
+observation lasts 20 seconds per population, one group per consumer.
+The ring study changes the schema default **only in the disposable
+benchmark database** before topic creation. It compares one occupied
+segment, half and all, then repeats after VACUUM ANALYZE. Turn timing
+covers opening, moving eight heads, closing and emptying. Aging the
+test data is excluded.
