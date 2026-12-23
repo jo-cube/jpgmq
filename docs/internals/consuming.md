@@ -16,3 +16,48 @@ next join does it. There is deliberately no cascading foreign key to a
 member. Every owner change increments the generation, including release
 to nobody. A lease controls permission to read. Acknowledgement rights
 end when ownership changes.
+
+## Reading
+
+Each ordinary read is one snapshot of membership, assignments and heads,
+with no tuple locks. A rotated partition order gives the next partition
+first choice after a delivery. The lateral scan only runs for partitions
+with a head beyond the end of the local buffer. It starts at last_offset
+at least that end. The window charges only preceding bytes and records.
+A 512 KiB budget always allows the first row. One fetch can exceed the
+budget by at most one 1 MiB row. An ordinary handoff retains at most one
+partial row across the entire consumer. There are at most 8,192 requested
+records plus one row per fetch. Decoded headers, arrays and JDBC buffers
+add overhead. Interrupted handoffs retain a staged page and do not fetch
+more until it has been handed off or discarded.
+
+No candidate due to a limit is different from a candidate with no row.
+Only the latter proves exhaustion up to the snapshot head. Clip just
+the first covering row. Stop before every discontinuity, even in the
+middle of a result. Recheck ownership before using buffered records.
+A page is private to the worker until a successful handoff moves the
+delivered cursor. Only an acknowledgement moves the durable cursor.
+
+The idle retry delay doubles from 10 ms to one second. A continuous
+long poll at the cap costs about 60 reads and four heartbeat statements
+per minute at defaults. Short explicit polls can cost more.
+
+## Acknowledging
+
+The consumer holds separate saved, delivered and fetched offsets. Batch
+tokens capture the cumulative delivered frontier and an epoch. A seek,
+rejection or revocation discards the epoch. One auto-commit statement locks
+the affected assignment rows in partition order, validates member,
+generation and last observed saved position on **all** locked versions,
+then advances all or none. There is no subsequent member or group lock.
+
+A locked reread of an unchanged position does not exclude a delayed write.
+On lost reply, lock in the same order and set generation g+1 for this
+member at g or g+1. Holding a row makes recovery wait for an earlier writer.
+Getting there first fences the delayed writer. A repeated recovery cannot
+increment again or undo a newer write. Going away and returning needs at
+least two owner changes. Thus one retained assignment proves the outcome
+of an atomic move, whereas no retained row proves nothing. Seeking to the
+already saved position is idempotent. An unresolved fence blocks further
+delivery. Recovery uses a five second statement timeout in addition to the
+pool and transport limits. It never extends a lease.

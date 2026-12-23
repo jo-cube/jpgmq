@@ -124,3 +124,5 @@ object such as `{"hex":"00ff"}`. See the [stored format](internals/storage.md).
 Lookup checks all partitions unless you supply a partition.
 With key lookup disabled the function scans the log. With it enabled,
 the index still has to scan prints and visibility can require heap visits.
+
+See [consuming](consuming.md) for group starts, replay and explicit acknowledgements.

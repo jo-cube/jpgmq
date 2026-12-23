@@ -1,0 +1,187 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.time.Duration.ZERO
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
+import javax.sql.DataSource
+
+internal class RecoveryTest : StorageFixture() {
+    private fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE partition_id=0")
+
+    @Test fun `lost reply after commit or seek is resolved without rewinding later deliveries`() {
+        publish(5)
+        val faults = LostReplies(source)
+        consumer(faults, limit = 1).use { c ->
+            val first = c.poll(ZERO)
+            val second = c.poll(ZERO)
+            faults.loseWrite = true
+            c.commit(first)
+            assertEquals("2/1", state())
+            c.commit(second)
+            assertEquals("2/2", state())
+            faults.loseWrite = true
+            c.seek(0, 4)
+            assertEquals("3/4", state())
+            assertEquals(4L, c.poll(ZERO).single().offset)
+        }
+    }
+
+    @Test fun `no delivery until a lost recovery reply is settled and the fence can repeat`() {
+        publish(2)
+        val faults = LostReplies(source)
+        consumer(faults, limit = 1).use { c ->
+            val a = c.poll(ZERO)
+            faults.loseWrite = true
+            faults.recoveries = 2
+            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
+            assertEquals("2/1", state())
+            assertThrows(IllegalStateException::class.java) { c.seek(0, 0) }
+            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
+            assertEquals(1L, c.poll(ZERO).single().offset)
+            c.commit()
+            assertEquals("2/2", state())
+            assertThrows(CommitException::class.java) { c.commit(a) }
+        }
+    }
+
+    @Test fun `the same member after a round trip through another owner is no evidence`() {
+        publish()
+        val faults = LostReplies(source)
+        consumer(faults).use { c ->
+            val a = c.poll(ZERO)
+            faults.loseWrite = true
+            faults.beforeRecovery = {
+                consumer().use { b -> b.poll(ZERO) }
+                // Force a round trip for the particular partition, too.
+                db.execute("UPDATE jpgmq.assignments SET generation=generation+2 WHERE partition_id=0")
+            }
+            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
+            assertTrue(c.poll(ZERO).isEmpty())
+        }
+    }
+
+    @Test fun `one retained partition proves the whole commit when a second was taken`() {
+        publish()
+        publish(p = 3)
+        val faults = LostReplies(source)
+        consumer(faults).use { a ->
+            consumer().use { b ->
+                val batch = a.poll(ZERO)
+                faults.loseWrite = true
+                faults.beforeRecovery = { assertTrue(b.poll(ZERO).isEmpty()) }
+                a.commit(batch)
+                assertEquals("2/1", state())
+                assertThrows(CommitException::class.java) { a.commit(batch) }
+            }
+        }
+    }
+
+    @Test fun `a disconnected commit or seek arriving after recovery cannot overwrite K`() {
+        publish(4)
+        for (seek in listOf(false, true)) {
+            val faults = Delayed(source)
+            consumer(faults, "g-$seek", 1).use { c ->
+                val a = c.poll(ZERO)
+                faults.delay = "SET position=h.target"
+                val failure = delayed(faults) { if (seek) c.seek(0, 3) else c.commit(a) }
+                assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
+                assertThrows(CommitException::class.java) { c.commit(a) }
+                assertEquals(0L, c.poll(ZERO).single().offset)
+                c.commit()
+            }
+        }
+    }
+
+    @Test fun `first recovery can arrive after a second and new work`() {
+        publish(3)
+        val faults = Delayed(source)
+        consumer(faults, limit = 1).use { c ->
+            val a = c.poll(ZERO)
+            faults.loseWrite = true
+            faults.delay = "SET generation=h.g+1"
+            delayed(faults, beforeRelease = {
+                assertEquals(1L, c.poll(ZERO).single().offset)
+                c.commit()
+                assertEquals("2/2", state())
+            }) { c.commit(a) }
+            assertEquals("2/2", state())
+            assertEquals(2L, c.poll(ZERO).single().offset)
+        }
+    }
+
+    private fun delayed(faults: Delayed, beforeRelease: () -> Unit = {}, action: () -> Unit): CommitException =
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(1717)") }
+            val sent = FutureTask { assertThrows(CommitException::class.java) { action() } }
+            Thread.startVirtualThread(sent)
+            val failure = try {
+                waitForBlocker(gate)
+                sent.get(6, SECONDS).also {
+                    assertEquals("1", scalar("SELECT count(*) FROM pg_locks WHERE pid=${faults.pid} AND NOT granted"))
+                    beforeRelease()
+                }
+            } finally { gate.commit() }
+            eventually { scalar("SELECT count(*) FROM pg_stat_activity WHERE pid=${faults.pid}") == "0" }
+            failure
+        }
+}
+
+private class LostReplies(source: DataSource) : Intercept(source) {
+    var loseWrite = false
+    var recoveries = 0
+    var beforeRecovery = {}
+    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+        val sql = statement.toString()
+        val recovery = "SET generation=h.g+1" in sql
+        if (recovery) beforeRecovery()
+        val rows = statement.executeQuery()
+        if (loseWrite && "SET position=h.target" in sql) {
+            loseWrite = false
+            throw SQLException("Lost write reply", "08006")
+        }
+        if (recovery && recoveries > 0) {
+            recoveries--
+            throw SQLException("Lost recovery reply", "08006")
+        }
+        return rows
+    }
+}
+
+// Delay the actual statement before row locking. A table SHARE lock would
+// also stop the recovery UPDATE. Keep the original parameter order and plan dependency.
+private class Delayed(private val source: DataSource) : DataSource by source {
+    var delay: String? = null
+    var loseWrite = false
+    @Volatile var pid = 0
+
+    override fun getConnection(): Connection {
+        val c = source.connection
+        return object : Connection by c {
+            override fun prepareStatement(sql: String): PreparedStatement {
+                if (delay?.let { it in sql } == true) {
+                    delay = null
+                    pid = c.createStatement().use { it.executeQuery("SELECT pg_backend_pid()").use { r -> r.next(); r.getInt(1) } }
+                    c.setNetworkTimeout(Runnable::run, 800)
+                    return c.prepareStatement(sql.replace("SELECT * FROM unnest", "SELECT w.* FROM " +
+                        "(SELECT pg_advisory_xact_lock_shared(1717)) barrier CROSS JOIN unnest"))
+                }
+                val statement = c.prepareStatement(sql)
+                if (!loseWrite || "SET position=h.target" !in sql) return statement
+                loseWrite = false
+                return object : PreparedStatement by statement {
+                    override fun executeQuery(): ResultSet {
+                        statement.executeQuery().close()
+                        throw SQLException("No reply", "08006")
+                    }
+                }
+            }
+        }
+    }
+}

@@ -55,3 +55,5 @@ message and batch limits. The format requires fresh pre-release storage.
 ```json
 [["type","application/json"],["a",""],["a",{"hex":"00ff"}],["a","{\"hex\":\"00ff\"}"]]
 ```
+
+The [consumer protocol](consuming.md) describes assignments, leases and progress.

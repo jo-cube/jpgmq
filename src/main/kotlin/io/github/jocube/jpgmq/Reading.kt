@@ -1,0 +1,150 @@
+package io.github.jocube.jpgmq
+
+import java.sql.Connection
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.sql.Types
+import java.time.Instant
+
+public class ConsumerRecord internal constructor(
+    public val topic: Topic,
+    public val partition: Int,
+    public val offset: Long,
+    public val timestamp: Instant,
+    public val key: ByteArray?,
+    public val value: ByteArray?,
+    public val headers: List<Header>,
+)
+
+public class ExpiredMessagesException internal constructor(
+    public val groupId: String,
+    public val topic: Topic,
+    public val partition: Int,
+    public val from: Long,
+    public val until: Long,
+) : SQLException("Group $groupId lost ${topic.config.name} partition $partition offsets [$from, $until). Seek explicitly.")
+
+public class DataLossException internal constructor(
+    public val groupId: String,
+    public val topic: Topic,
+    public val partition: Int,
+    public val position: Long,
+    public val head: Long,
+) : SQLException("Database lost data for group $groupId, ${topic.config.name} partition $partition. Position $position exceeds head $head.")
+
+internal data class Cursor(var generation: Long, var saved: Long, var delivered: Long = saved, var fetched: Long = saved)
+
+internal class Page {
+    val positions = linkedMapOf<Int, Cursor>()
+    val records = ArrayDeque<ConsumerRecord>()
+    var expired: ExpiredMessagesException? = null
+    var rebalance = false
+    var loss: DataLossException? = null
+}
+
+// Return metadata even for an idle or newly empty assignment. A null log row inside
+// candidates proves exhaustion. A partition outside the budget has no candidate.
+internal fun readSql(id: Long): String = """
+    WITH me AS MATERIALIZED (
+        SELECT group_id,member_id,rebalance OR EXISTS (
+            SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.topic_id=$id
+            AND x.lease_until<=statement_timestamp()
+        ) AS retry
+        FROM jpgmq.members m WHERE group_id=? AND member_id=? AND topic_id=$id
+        AND lease_until>statement_timestamp()
+    ), input AS (
+        SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[]) i(p,g,f)
+    ), owned AS MATERIALIZED (
+        SELECT a.partition_id AS p,a.generation AS g,a.position AS k,
+               coalesce(i.f,a.position) AS f,h.next_offset AS n,a.partition_id < ? AS wrapped
+        FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
+        JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
+        LEFT JOIN input i ON i.p=a.partition_id AND i.g=a.generation
+        WHERE a.topic_id=$id
+    ), candidates AS (
+        SELECT o.p,o.wrapped,l.*,greatest(o.f,l.base_offset) AS start_at
+        FROM (SELECT * FROM owned WHERE n>f ORDER BY wrapped,p) o
+        LEFT JOIN LATERAL (
+            SELECT base_offset,last_offset,bytes,appended_at,keys,vals,headers FROM jpgmq.log_$id
+            WHERE partition_id=o.p AND last_offset>=o.f ORDER BY last_offset LIMIT ?
+        ) l ON true
+        ORDER BY o.wrapped,o.p,l.last_offset LIMIT ?
+    ), sized AS (
+        SELECT *,sum(bytes) OVER w - bytes AS prior_bytes,
+               sum((last_offset-start_at+1)::int) OVER w - (last_offset-start_at+1) AS prior_count
+        FROM candidates WINDOW w AS (ORDER BY wrapped,p,last_offset ROWS UNBOUNDED PRECEDING)
+    )
+    SELECT me.retry,o.p,o.g,o.k,o.f,o.n,s.p,s.base_offset,s.last_offset,s.appended_at,s.keys,s.vals,s.headers,
+           NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'
+    FROM me LEFT JOIN owned o ON true LEFT JOIN sized s ON o.p=s.p
+        AND (s.last_offset IS NULL OR (s.prior_bytes<? AND s.prior_count<?))
+    ORDER BY o.wrapped,o.p,s.last_offset
+""".trimIndent()
+
+internal fun readPage(
+    c: Connection,
+    member: Member,
+    groupId: String,
+    positions: Map<Int, Cursor>,
+    first: Int,
+    limit: Int,
+    budget: Int = 512 * 1024,
+): Page? = c.prepareStatement(readSql(member.topic.id)).use { s ->
+    s.setLong(1, member.group)
+    s.setObject(2, member.id)
+    s.setObject(3, positions.keys.toIntArray(), Types.ARRAY)
+    s.setObject(4, positions.values.map { it.generation }.toLongArray(), Types.ARRAY)
+    s.setObject(5, positions.values.map { it.fetched }.toLongArray(), Types.ARRAY)
+    s.setInt(6, first)
+    s.setInt(7, limit)
+    s.setInt(8, limit)
+    s.setInt(9, budget)
+    s.setInt(10, limit)
+    s.executeQuery().use { rows ->
+        if (!rows.next()) return null
+        val page = Page()
+        page.rebalance = rows.getBoolean(1)
+        check(rows.getBoolean(14)) { "Poll requires READ COMMITTED on the primary." }
+        var stopped = false
+        do {
+            val p = rows.getInt(2)
+            if (rows.wasNull()) continue
+            val cursor = page.positions.getOrPut(p) {
+                Cursor(rows.getLong(3), rows.getLong(4), fetched = rows.getLong(5))
+            }
+            val head = rows.getLong(6)
+            if (cursor.fetched > head) {
+                page.loss = DataLossException(groupId, member.topic, p, cursor.fetched, head)
+                stopped = true
+                continue
+            }
+            if (stopped || rows.getObject(7) == null) continue
+            val base = rows.getLong(8)
+            val missing = rows.wasNull()
+            val last = rows.getLong(9)
+            val firstRow = cursor.fetched == rows.getLong(5)
+            if (missing || base > cursor.fetched) {
+                if (page.records.isEmpty()) {
+                    page.expired = ExpiredMessagesException(groupId, member.topic, p, cursor.fetched, if (missing) head else base)
+                }
+                stopped = true
+                continue
+            }
+            check(firstRow || base == cursor.fetched) { "Overlapping log rows in partition $p at $base" }
+            check(last in cursor.fetched until head) { "Invalid row end $last for partition $p" }
+            val timestamp = rows.getTimestamp(10).toInstant()
+            val keys = rows.elements(11)
+            val values = rows.elements(12)
+            val headers = rows.getArray(13)?.array as Array<*>?
+            for (offset in cursor.fetched..last) {
+                val i = (offset - base).toInt()
+                page.records.add(ConsumerRecord(member.topic, p, offset, timestamp, keys[i] as ByteArray?,
+                    values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
+            }
+            cursor.fetched = last + 1
+        } while (rows.next())
+        page
+    }
+}
+
+private fun ResultSet.elements(column: Int): Array<*> = getArray(column).array as Array<*>

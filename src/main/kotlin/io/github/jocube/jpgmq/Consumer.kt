@@ -1,0 +1,176 @@
+package io.github.jocube.jpgmq
+
+import org.slf4j.LoggerFactory
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
+import javax.sql.DataSource
+import kotlin.concurrent.withLock
+
+public class WakeupException internal constructor() : RuntimeException("Consumer woken up.")
+
+public class Consumer(
+    private val dataSource: DataSource,
+    private val config: ConsumerConfig,
+) : AutoCloseable {
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("jpgmq-consumer").factory())
+    private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("jpgmq-heartbeat").factory())
+    private var subscription: Consumption? = null
+    private var busy = false
+    private var wake = false
+    private var leaving: CompletableFuture<Unit>? = null
+    private var reading: CompletableFuture<Unit>? = null
+    private var backoff = 10L
+
+    public fun subscribe(topic: Topic): Unit = exclusive {
+        lock.withLock {
+            check(leaving == null) { "Consumer closed." }
+            check(subscription == null) { "Already subscribed." }
+            val state = Consumption(dataSource, config, topic)
+            subscription = state
+            val interval = minOf(config.sessionTimeout, config.maxPollInterval).toNanos() / 3
+            heartbeats.scheduleWithFixedDelay({
+                try { state.heartbeat() } catch (error: Exception) {
+                    LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
+                }
+            }, interval, interval, NANOSECONDS)
+        }
+    }
+
+    /** Zero performs one immediate attempt. Waiting between attempts holds no connection. */
+    @Throws(InterruptedException::class)
+    public fun poll(timeout: Duration): ConsumerBatch = exclusive {
+        require(!timeout.isNegative)
+        val end = if (timeout.isZero) null else System.nanoTime() + timeout.toNanos()
+        val state = subscribed()
+        lock.withLock {
+            checkPoll()
+            // An abandoned fetch must finish before the next worker can recheck ownership.
+            reading?.let { if (!awaitRead(it, end)) return@exclusive emptyBatch() }
+            var batch: ConsumerBatch
+            do {
+                checkPoll()
+                val read = submit { state.fetch() }
+                reading = read
+                if (!awaitRead(read, end)) return@exclusive emptyBatch()
+                checkPoll()
+                batch = state.deliver()
+                if (batch.isNotEmpty() || end == null) {
+                    backoff = 10
+                    return@exclusive batch
+                }
+                val left = end - System.nanoTime()
+                if (left <= 0) return@exclusive batch
+                val pause = minOf(left, backoff * 1_000_000, config.maxPollInterval.toNanos() / 3)
+                backoff = minOf(1000L, backoff * 2)
+                changed.awaitNanos(pause)
+                checkPoll()
+            } while (end - System.nanoTime() > 0)
+            batch
+        }
+    }
+
+    private fun emptyBatch() = ConsumerBatch(emptyList(), Any(), emptyMap())
+
+    private fun awaitRead(read: CompletableFuture<Unit>, end: Long?): Boolean {
+        while (!read.isDone) {
+            checkPoll()
+            if (end == null) changed.await() else {
+                val remaining = end - System.nanoTime()
+                if (remaining <= 0) return false
+                changed.awaitNanos(remaining)
+            }
+        }
+        reading = null
+        read.result()
+        return true
+    }
+
+    private fun checkPoll() {
+        check(leaving == null) { "Consumer closed." }
+        if (Thread.interrupted()) throw InterruptedException()
+        if (wake) {
+            wake = false
+            throw WakeupException()
+        }
+    }
+
+    public fun wakeup(): Unit = lock.withLock {
+        wake = true
+        changed.signalAll()
+    }
+
+    public fun commit(): Unit = write { commit(null) }
+
+    public fun commit(batch: ConsumerBatch): Unit = write { commit(batch) }
+
+    public fun seek(partition: Int, offset: Long): Unit = write { seek(partition, offset, false) }
+
+    public fun seekToBeginning(partition: Int): Unit = write { seek(partition, null, true) }
+
+    public fun seekToEnd(partition: Int): Unit = write { seek(partition, null, false) }
+
+    private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
+
+    private inline fun <T> exclusive(action: () -> T): T {
+        lock.withLock {
+            check(leaving == null) { "Consumer closed." }
+            check(!busy) { "Concurrent consumer use. Only wakeup and close can run during another call." }
+            busy = true
+        }
+        try { return action() } finally { lock.withLock { busy = false; changed.signalAll() } }
+    }
+
+    private fun write(action: Consumption.() -> Unit) = exclusive {
+        val task = lock.withLock {
+            val state = subscribed()
+            submit { state.action() }
+        }
+        task.result()
+    }
+
+    private fun submit(action: () -> Unit): CompletableFuture<Unit> {
+        check(leaving == null) { "Consumer closed." }
+        val future = CompletableFuture<Unit>()
+        worker.execute {
+            try { action(); future.complete(Unit) } catch (error: Throwable) { future.completeExceptionally(error) }
+            finally { lock.withLock { changed.signalAll() } }
+        }
+        return future
+    }
+
+    override fun close(): Unit = close(Duration.ofSeconds(30))
+
+    @Throws(TimeoutException::class)
+    public fun close(timeout: Duration) {
+        require(!timeout.isNegative)
+        val end = System.nanoTime() + timeout.toNanos()
+        val done = lock.withLock {
+            leaving ?: run {
+                heartbeats.shutdown()
+                val task = submit { subscription?.leave() }
+                leaving = task
+                worker.shutdown()
+                changed.signalAll()
+                task
+            }
+        }
+        if (!worker.awaitTermination(end - System.nanoTime(), NANOSECONDS) ||
+            !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
+            throw TimeoutException("Consumer still closing. Call close again to wait.")
+        }
+        done.result()
+    }
+}
+
+internal fun <T> CompletableFuture<T>.result(): T = try {
+    join()
+} catch (error: CompletionException) {
+    throw error.cause!!
+}

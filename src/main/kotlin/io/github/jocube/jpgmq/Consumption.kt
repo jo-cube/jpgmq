@@ -1,0 +1,175 @@
+package io.github.jocube.jpgmq
+
+import java.util.Collections
+import javax.sql.DataSource
+
+public class ConsumerBatch internal constructor(
+    records: List<ConsumerRecord>,
+    internal val epoch: Any,
+    internal val ends: Map<Int, Long>,
+) : List<ConsumerRecord> by Collections.unmodifiableList(records)
+
+// Only the serial database worker mutates this state, except for the handoff to
+// the waiting thread, after fetch completed and before it admits any more work.
+internal class Consumption(
+    private val source: DataSource,
+    private val config: ConsumerConfig,
+    topic: Topic,
+) {
+    private val group = Membership(source, config, topic)
+    @Volatile private var member: Member? = null
+    @Volatile private var lastPoll = System.nanoTime()
+    private var epoch = Any()
+    private val positions = mutableMapOf<Int, Cursor>()
+    private val buffered = ArrayDeque<ConsumerRecord>()
+    private var staged = false
+    private var first = 0
+    private var expired: ExpiredMessagesException? = null
+    private var pending: Change? = null
+
+    private fun reset() {
+        epoch = Any()
+        buffered.clear()
+        staged = false
+        for (cursor in positions.values) {
+            cursor.delivered = cursor.saved
+            cursor.fetched = cursor.saved
+        }
+    }
+
+    fun heartbeat() {
+        val current = member ?: return
+        val left = config.maxPollInterval.toNanos() - (System.nanoTime() - lastPoll)
+        if (left > 0) group.heartbeat(current, left / 1_000_000)
+    }
+
+    fun leave() {
+        val current = member ?: return
+        member = null
+        positions.clear()
+        expired = null
+        reset()
+        group.rebalance(current)
+    }
+
+    fun fetch() {
+        pending?.let { resolve(it, null) }
+        val now = System.nanoTime()
+        if (now - lastPoll >= config.maxPollInterval.toNanos()) leave()
+        lastPoll = now
+        var balanced = false
+        repeat(5) {
+            val current = member ?: group.join().also { member = it }
+            val limit = if (staged || expired != null) 0 else minOf(config.maxPollRecords, MAX_RECORDS) - buffered.size
+            val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, maxOf(0, limit)) }
+            if (page == null) {
+                leave()
+                return@repeat
+            }
+            if (page.rebalance && !balanced) {
+                group.rebalance()
+                balanced = true
+                return@repeat
+            }
+            if (positions.any { (p, old) ->
+                    val seen = page.positions[p]
+                    seen == null || old.generation != seen.generation || old.saved != seen.saved
+                }) {
+                val gap = expired
+                if (gap != null && positions[gap.partition]?.generation != page.positions[gap.partition]?.generation) {
+                    expired = null
+                }
+                positions.clear()
+                reset()
+                return@repeat
+            }
+            for ((p, seen) in page.positions) {
+                val cursor = positions.getOrPut(p) { seen }
+                cursor.fetched = seen.fetched
+            }
+            page.loss?.let { reset(); throw it }
+            buffered.addAll(page.records)
+            staged = buffered.isNotEmpty()
+            if (!staged && page.expired != null) expired = page.expired
+            expired?.let { throw it }
+            return
+        }
+        error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
+    }
+
+    fun deliver(): ConsumerBatch {
+        val count = minOf(config.maxPollRecords, buffered.size)
+        val records = List(count) {
+            buffered.removeFirst().also { record ->
+                positions.getValue(record.partition).delivered = record.offset + 1
+                first = record.partition + 1
+            }
+        }
+        staged = false
+        return ConsumerBatch(records, epoch, positions.mapValues { it.value.delivered })
+    }
+
+    fun commit(batch: ConsumerBatch?) {
+        if (batch != null && batch.ends.isEmpty()) return
+        if (batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
+        val moves = positions.mapNotNull { (p, cursor) ->
+            val target = if (batch == null) cursor.delivered else batch.ends[p] ?: return@mapNotNull null
+            if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)
+        }
+        if (moves.isNotEmpty()) save(Change(checkNotNull(member), moves))
+    }
+
+    fun seek(p: Int, position: Long?, beginning: Boolean) {
+        check(pending == null) { "Unresolved write. Poll before seeking." }
+        val cursor = requireNotNull(positions[p]) { "Partition $p is not assigned. Poll first." }
+        val current = checkNotNull(member)
+        val target = position ?: source.borrow { boundary(it, current.topic, p, beginning) }
+        require(target >= 0) { "Negative position." }
+        save(Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true))
+        if (expired?.partition == p) expired = null
+        reset()
+    }
+
+    private fun save(change: Change) {
+        val accepted = try {
+            source.borrow { change.apply(it) }
+        } catch (error: Throwable) {
+            resolve(change, error)
+            return
+        }
+        if (!accepted) reject("Assignment changed. Poll again.")
+        for (move in change.moves) positions.getValue(move.partition).saved = move.target
+    }
+
+    private fun reject(reason: String): Nothing {
+        reset()
+        throw CommitException(CommitOutcome.NOT_COMMITTED, IllegalStateException(reason))
+    }
+
+    private fun resolve(change: Change, failure: Throwable?) {
+        val saved = try {
+            source.borrow { change.recover(it) }
+        } catch (error: Throwable) {
+            pending = change
+            reset()
+            if (failure != null && failure !== error) error.addSuppressed(failure)
+            throw CommitException(CommitOutcome.UNKNOWN, error)
+        }
+        pending = null
+        for (move in change.moves) {
+            val cursor = positions.getValue(move.partition)
+            saved[move.partition]?.let {
+                cursor.generation = move.generation + 1
+                cursor.saved = it
+            }
+        }
+        val retained = change.moves.filter { it.partition in saved }
+        val stored = retained.isNotEmpty() && retained.all { saved[it.partition] == it.target }
+        if (stored && change.seek && expired?.partition == change.moves.single().partition) expired = null
+        if (failure == null || !stored || saved.size != change.moves.size) reset()
+        if (failure != null && !stored) {
+            val unchanged = retained.isNotEmpty() && retained.all { saved[it.partition] == it.saved }
+            throw CommitException(if (unchanged) CommitOutcome.NOT_COMMITTED else CommitOutcome.UNKNOWN, failure)
+        }
+    }
+}

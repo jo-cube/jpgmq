@@ -1,0 +1,65 @@
+# Consuming a time-based topic
+
+Use a writable READ COMMITTED pool with auto-commit on and finite pool,
+statement and network timeouts. Use the same durable primary as the publisher.
+The application closes the pool after closing its handles.
+
+```kotlin
+Consumer(pool, ConsumerConfig("invoices", AutoOffsetReset.EARLIEST)).use { reader ->
+    reader.subscribe(topic)
+    val batch = reader.poll(Duration.ofSeconds(5))
+    for (record in batch) process(record)
+    reader.commit(batch)
+}
+```
+
+Subscribe once to one Topic. The first poll joins the group. Group names
+use the topic name rules. The first join saves every partition's starting
+position before delivery. The default LATEST skips existing messages.
+EARLIEST starts at the first retained offset, or the head if empty.
+Only the first join chooses. Consumers in different groups read independently.
+
+Poll returns a list of ConsumerRecord with topic, partition, offset, timestamp,
+nullable byte keys and values, and ordered headers. It may return fewer than
+maxPollRecords (default 500). Zero timeout requests one attempt. Waiting for
+data releases the connection. Interrupt or call wakeup from another thread
+to stop waiting. Catch InterruptedException or WakeupException and poll
+again. A wakeup issued in advance affects the next poll. Use one caller at
+a time. Concurrent calls other than wakeup and close are errors.
+
+A commit certifies **all** deliveries through that batch. commit() includes
+everything delivered. Older or repeated commits within that run do nothing.
+After a crash, messages since the last saved position can repeat. Make
+external operations idempotent. Use topic, partition and offset as identity.
+
+A joining consumer can take partitions immediately. A poll already in
+flight can still deliver their records. The old owner can no longer save
+progress there. Losing any partition invalidates outstanding batches and
+rewinds retained partitions too. The heartbeat runs independently, normally
+every 15 seconds. After sessionTimeout (45 seconds) without renewal or
+maxPollInterval (five minutes) without polling, another member can take over.
+An expired, unreplaced owner can still commit. The next poll rejoins.
+
+## Handling failures
+
+- ExpiredMessagesException names the missing range [from, until). Stop,
+  rebuild or explicitly decide to skip. seek(partition, until) resumes after
+  that gap. seekToBeginning(partition) replays retained history and
+  seekToEnd(partition) skips to the head. Seeking saves immediately and
+  invalidates outstanding batches. Without a decision the error repeats.
+- DataLossException means the head went backwards relative to the requested
+  position. Check failover and restore the authoritative history. A mistaken
+  seek beyond the end can also cause this error.
+- CommitException with NOT_COMMITTED means the move failed. Discard all
+  outstanding batches and poll again. UNKNOWN means the outcome could not
+  be proved. Reconcile external work before retrying. Poll settles an
+  unfinished fence before any further delivery. After takeover even a new
+  owner at the target offset cannot prove who committed.
+- For a database error check connectivity and pool deadlines and retry poll.
+  Always close the consumer. close() waits up to 30 seconds. close(timeout)
+  can report TimeoutException while operations finish. Call close again to
+  join the workers before disposing of the pool. A failed leave expires
+  by lease even if its reply was lost.
+
+See the [protocol](internals/consuming.md) and inspect jpgmq.consumer_lag
+for the saved next position, head, distance, owner and lease deadline.

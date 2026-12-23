@@ -1,0 +1,85 @@
+package io.github.jocube.jpgmq
+
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.SQLException
+import java.sql.Types
+
+public enum class CommitOutcome { NOT_COMMITTED, UNKNOWN }
+
+public class CommitException internal constructor(
+    public val outcome: CommitOutcome,
+    cause: Throwable,
+) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
+
+internal data class Move(val partition: Int, val generation: Long, val saved: Long, val target: Long)
+
+internal class Change(val member: Member, val moves: List<Move>, val seek: Boolean = false) {
+    private val id = member.topic.id
+
+    private fun statement(c: Connection, sql: String): PreparedStatement {
+        val s = c.prepareStatement(sql)
+        try {
+            s.setObject(1, moves.map { it.partition }.toIntArray(), Types.ARRAY)
+            s.setObject(2, moves.map { it.generation }.toLongArray(), Types.ARRAY)
+            s.setObject(3, moves.map { it.saved }.toLongArray(), Types.ARRAY)
+            s.setObject(4, moves.map { it.target }.toLongArray(), Types.ARRAY)
+            s.setLong(5, member.group)
+            s.setObject(6, member.id)
+            return s
+        } catch (error: Throwable) {
+            runCatching { s.close() }.onFailure { error.addSuppressed(it) }
+            throw error
+        }
+    }
+
+    private val input get() = """
+        WITH wanted AS MATERIALIZED (
+            SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[],?::bigint[]) w(p,g,k,target)
+        ), held AS MATERIALIZED (
+            SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.partition_id=w.p
+            WHERE a.group_id=? AND a.topic_id=$id
+            ORDER BY a.partition_id FOR NO KEY UPDATE OF a
+        )
+    """
+
+    private val key = "(a.group_id,a.topic_id,a.partition_id)=(h.group_id,h.topic_id,h.partition_id)"
+
+    fun apply(c: Connection): Boolean = statement(c, """
+        $input, valid AS MATERIALIZED (
+            SELECT count(*)=(SELECT count(*) FROM wanted) AS ok
+            FROM held WHERE member_id=? AND generation=g AND position=k
+        ), moved AS (
+            UPDATE jpgmq.assignments a SET position=h.target
+            FROM held h,valid v WHERE $key AND v.ok RETURNING 1
+        )
+        SELECT count(*) FROM moved
+    """).use { s ->
+        s.executeQuery().use { r -> check(r.next()); r.getInt(1) == moves.size }
+    }
+
+    // The locked versions, including changes committed after our snapshot, decide.
+    // Write a fixed successor. A delayed repeat must never increment it again.
+    fun recover(c: Connection): Map<Int, Long> = statement(c, """
+        $input
+        UPDATE jpgmq.assignments a SET generation=h.g+1
+        FROM held h WHERE $key AND h.member_id=? AND h.generation IN (h.g,h.g+1)
+        RETURNING a.partition_id,a.position
+    """).use { s ->
+        s.queryTimeout = 5
+        s.executeQuery().use { r -> buildMap { while (r.next()) put(r.getInt(1), r.getLong(2)) } }
+    }
+}
+
+internal fun boundary(c: Connection, topic: Topic, p: Int, beginning: Boolean): Long {
+    val offset = if (beginning) """
+        coalesce((SELECT base_offset FROM jpgmq.log_${topic.id}
+                  WHERE partition_id=h.partition_id ORDER BY last_offset LIMIT 1),next_offset)
+    """ else "next_offset"
+    return c.prepareStatement("""
+        SELECT $offset FROM jpgmq.heads h WHERE topic_id=${topic.id} AND partition_id=? AND NOT pg_is_in_recovery()
+    """).use {
+        it.setInt(1, p)
+        it.executeQuery().use { r -> check(r.next()) { "Missing head or standby server." }; r.getLong(1) }
+    }
+}

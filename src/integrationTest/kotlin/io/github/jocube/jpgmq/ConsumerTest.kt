@@ -1,0 +1,219 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.time.Duration
+import java.time.Duration.ZERO
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
+import javax.sql.DataSource
+
+internal fun StorageFixture.consumer(
+    pool: DataSource = source,
+    group: String = "workers",
+    limit: Int = 500,
+    start: AutoOffsetReset = AutoOffsetReset.EARLIEST,
+): Consumer = Consumer(pool, ConsumerConfig(group, start, limit)).also { it.subscribe(topic) }
+
+internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) {
+    Publisher(source).use { producer ->
+        producer.publish(List(count) { PublishRecord(topic, ByteArray(bytes) { it.toByte() },
+            headers = listOf(Header("x", byteArrayOf(-1))), partition = p) })
+    }
+}
+
+internal class ConsumerTest : StorageFixture() {
+    private fun saved(p: Int = 0) = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=$p").toLong()
+
+    @Test fun `poll and cumulative commit cost one statement each and duplicates are local`() {
+        val pool = Intercept(source)
+        publish(7)
+        consumer(pool, limit = 2).use { c ->
+            val a = c.poll(ZERO)
+            assertEquals(listOf(0L, 1L), a.map { it.offset })
+            assertArrayEquals(byteArrayOf(-1), a.first().headers.single().value)
+            assertNull(a.first().key)
+            assertArrayEquals(byteArrayOf(0, 1, 2, 3), a.first().value)
+            pool.calls.set(0)
+            val b = c.poll(ZERO)
+            assertEquals(listOf(2L, 3L), b.map { it.offset })
+            assertEquals(1, pool.calls.get())
+            c.commit(b)
+            c.commit(a)
+            c.commit()
+            c.commit(b)
+            assertEquals(2, pool.calls.get())
+            assertEquals(4L, saved())
+            val d = c.poll(ZERO)
+            c.poll(ZERO)
+            c.commit(d)
+            assertEquals(6L, saved())
+            c.commit()
+            assertEquals(7L, saved())
+            assertTrue(c.poll(ZERO).isEmpty())
+        }
+    }
+
+    @Test fun `a hole in the middle ends delivery and requires a durable decision`() {
+        repeat(3) { publish() }
+        db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=1")
+        consumer().use { c ->
+            val prefix = c.poll(ZERO)
+            assertEquals(listOf(0L), prefix.map { it.offset })
+            c.commit(prefix)
+            repeat(2) {
+                val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+                assertEquals("workers", e.groupId)
+                assertEquals(topic, e.topic)
+                assertEquals(0, e.partition)
+                assertEquals(1L, e.from)
+                assertEquals(2L, e.until)
+            }
+            c.seek(0, 2)
+            assertThrows(CommitException::class.java) { c.commit(prefix) }
+        }
+        consumer().use { c ->
+            assertEquals(2L, c.poll(ZERO).single().offset)
+            c.seekToEnd(0)
+            assertTrue(c.poll(ZERO).isEmpty())
+            c.seekToBeginning(0)
+            assertEquals(0L, c.poll(ZERO).single().offset)
+            c.seek(0, 7)
+            val failure = assertThrows(DataLossException::class.java) { c.poll(ZERO) }
+            assertEquals(3L, failure.head)
+            c.seekToEnd(0)
+        }
+    }
+
+    @Test fun `giant first row clips at restart and its buffered suffix survives truncate`() {
+        publish(4, bytes = 220000)
+        consumer(limit = 2).use { c ->
+            assertEquals(listOf(0L, 1L), c.poll(ZERO).map { it.offset })
+            c.commit()
+        }
+        consumer(limit = 1).use { c ->
+            val a = c.poll(ZERO)
+            assertEquals(2L, a.single().offset)
+            db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+            c.commit(a)
+            assertEquals(3L, saved())
+            assertEquals(3L, c.poll(ZERO).single().offset)
+        }
+        consumer().use { c ->
+            val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(3L, e.from)
+            assertEquals(4L, e.until)
+        }
+    }
+
+    @Test fun `a hot partition cannot starve its neighbours or lose their outstanding work`() {
+        repeat(3) { publish() }
+        publish(p = 1)
+        consumer(limit = 1).use { c ->
+            assertEquals(0, c.poll(ZERO).single().partition)
+            assertEquals(1, c.poll(ZERO).single().partition)
+            c.commit()
+            assertEquals(1L, saved(0))
+            assertEquals(1L, saved(1))
+        }
+    }
+
+    @Test fun `losing one partition rejects the whole acknowledgement and rewinds retained partitions`() {
+        repeat(4) { publish(p = it) }
+        consumer().use { a ->
+            val all = a.poll(ZERO)
+            assertEquals(4, all.size)
+            consumer().use { b ->
+                assertEquals(2, b.poll(ZERO).size)
+                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit(all) }.outcome)
+                assertEquals("0", scalar("SELECT sum(position) FROM jpgmq.assignments"))
+                assertEquals(2, a.poll(ZERO).size)
+                assertThrows(CommitException::class.java) { a.commit(all) }
+                assertEquals(2, a.poll(ZERO).size)
+            }
+            assertEquals(2, a.poll(ZERO).size)
+            a.commit()
+            assertEquals("4", scalar("SELECT sum(position) FROM jpgmq.assignments"))
+        }
+    }
+
+    @Test fun `an ended lease can acknowledge before replacement and the next poll rejoins`() {
+        publish(2)
+        consumer(limit = 1).use { c ->
+            val batch = c.poll(ZERO)
+            val old = scalar("SELECT member_id FROM jpgmq.members")
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+            c.commit(batch)
+            assertEquals(1L, c.poll(ZERO).single().offset)
+            assertNotEquals(old, scalar("SELECT member_id FROM jpgmq.members"))
+        }
+    }
+
+    @Test fun `interrupt after fetch retains the undelivered record on either caller thread`() {
+        publish(2)
+        for (virtual in listOf(false, true)) {
+            val pool = FetchGate(source)
+            consumer(pool, "g-$virtual", 1).use { c ->
+                val read = FutureTask { runCatching { c.poll(ZERO) } }
+                val thread = if (virtual) Thread.startVirtualThread(read) else Thread.ofPlatform().start(read)
+                try {
+                    pool.entered.pass()
+                    assertThrows(IllegalStateException::class.java) { c.commit() }
+                    thread.interrupt()
+                    assertInstanceOf(InterruptedException::class.java, read.get(5, SECONDS).exceptionOrNull())
+                } finally { pool.proceed.countDown() }
+                assertEquals(0L, c.poll(ZERO).single().offset)
+                assertEquals(1L, c.poll(ZERO).single().offset)
+            }
+        }
+    }
+
+    @Test fun `deadline returns while the worker still owns a fetched page`() {
+        publish()
+        val pool = FetchGate(source)
+        consumer(pool).use { c ->
+            try {
+                val empty = c.poll(Duration.ofMillis(100))
+                assertTrue(empty.isEmpty())
+                pool.entered.pass()
+            } finally { pool.proceed.countDown() }
+            assertEquals(0L, c.poll(ZERO).single().offset)
+        }
+    }
+
+    @Test fun `wakeup and close release the waiting caller without lending its socket to anyone else`() {
+        val pool = FetchGate(source)
+        val c = consumer(pool)
+        val read = FutureTask { runCatching { c.poll(Duration.ofSeconds(10)) } }
+        Thread.startVirtualThread(read)
+        try {
+            pool.entered.pass()
+            c.wakeup()
+            assertInstanceOf(WakeupException::class.java, read.get(5, SECONDS).exceptionOrNull())
+            assertThrows(TimeoutException::class.java) { c.close(ZERO) }
+        } finally {
+            pool.proceed.countDown()
+            c.close()
+        }
+        assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
+        source.assertReleased()
+    }
+}
+
+private class FetchGate(source: DataSource) : Intercept(source) {
+    val entered = CountDownLatch(1)
+    val proceed = CountDownLatch(1)
+    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+        val rows = statement.executeQuery()
+        if ("WITH me AS" in statement.toString()) {
+            entered.countDown()
+            proceed.pass()
+        }
+        return rows
+    }
+}
