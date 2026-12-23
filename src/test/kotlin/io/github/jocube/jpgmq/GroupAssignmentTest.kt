@@ -33,6 +33,14 @@ class GroupAssignmentTest {
     }
 
     @Test
+    fun `poll limit must fit in one request`() {
+        ConsumerConfig("g", maxPollRecords = 8192)
+        for (n in listOf(0, -1, 8193, Int.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g", maxPollRecords = n) }
+        }
+    }
+
+    @Test
     fun `joining and leaving moves only the necessary partitions`() {
         val a = members[0]
         val b = members[1]

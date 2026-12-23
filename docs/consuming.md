@@ -21,7 +21,7 @@ Only the first join chooses. Consumers in different groups read independently.
 
 Poll returns a list of ConsumerRecord with topic, partition, offset, timestamp,
 nullable byte keys and values, and ordered headers. It may return fewer than
-maxPollRecords (default 500). Zero timeout requests one attempt. Waiting for
+maxPollRecords (1 to 8,192, default 500). Zero timeout requests one attempt. Waiting for
 data releases the connection. Interrupt or call wakeup from another thread
 to stop waiting. Catch InterruptedException or WakeupException and poll
 again. A wakeup issued in advance affects the next poll. Use one caller at

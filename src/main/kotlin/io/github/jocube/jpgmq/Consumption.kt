@@ -60,7 +60,7 @@ internal class Consumption(
         var balanced = false
         repeat(5) {
             val current = member ?: group.join().also { member = it }
-            val limit = if (staged || expired != null) 0 else minOf(config.maxPollRecords, MAX_RECORDS) - buffered.size
+            val limit = if (staged || expired != null) 0 else config.maxPollRecords - buffered.size
             val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, maxOf(0, limit)) }
             if (page == null) {
                 leave()

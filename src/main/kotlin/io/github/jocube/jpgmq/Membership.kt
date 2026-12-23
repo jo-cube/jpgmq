@@ -20,7 +20,7 @@ public data class ConsumerConfig @JvmOverloads constructor(
         require(groupId.matches(Regex("[A-Za-z0-9._-]{1,249}")) && groupId != "." && groupId != "..") {
             "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
         }
-        require(maxPollRecords > 0)
+        require(maxPollRecords in 1..MAX_RECORDS) { "maxPollRecords must be between 1 and $MAX_RECORDS." }
         for (timeout in listOf(sessionTimeout, maxPollInterval, fetchMaxWait)) {
             require(timeout > Duration.ZERO && timeout <= Duration.ofDays(1) && timeout.nano % 1_000_000 == 0) {
                 "Use positive whole milliseconds up to one day."
