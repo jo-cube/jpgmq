@@ -388,6 +388,33 @@ internal class SendTest : StorageFixture() {
         }
     }
 
+    @Test fun `a spare worker takes a full batch without splitting another topic early`() {
+        val growing = create(TopicConfig("growing", 1))
+        val full = create(TopicConfig("full", 1))
+        val gate = Gate(source)
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                if (calls.get() == 1) gate.execute(connection, statement) else statement.executeQuery()
+        }
+        Publisher(probe, PublisherConfig {
+            linger = Duration.ofSeconds(20)
+            batchSize = 64
+            maxInFlightRequests = 2
+        }).use { p ->
+            try {
+                p.send(item())
+                gate.entered.pass()
+                val first = p.send(PublishRecord(growing, null))
+                val second = List(MAX_RECORDS) { p.send(PublishRecord(full, null)) }.last()
+                assertEquals(MAX_RECORDS - 1L, second.get(5, SECONDS).offset)
+                assertFalse(first.isDone)
+                p.send(PublishRecord(growing, null))
+            } finally { gate.proceed.countDown() }
+            p.flush()
+            assertEquals(3, probe.calls.get())
+        }
+    }
+
     @Test fun `parallel topics preserve order and flush waits for a blocked prefix`() {
         val other = create(TopicConfig("other", 1))
         val first = Gate(source)

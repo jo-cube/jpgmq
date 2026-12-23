@@ -67,12 +67,14 @@ public class SendFuture internal constructor(
     }
 }
 
+internal enum class Readiness { GATHERING, TARGET, READY }
+
 internal class Batch(val topic: Topic) {
     val started = System.nanoTime()
     val work = Work()
     val messages = ArrayList<Message>()
     var bytes = 0L
-    var queued = false
+    var readiness = Readiness.GATHERING
 
     fun accepts(message: Message): Boolean =
         messages.size < MAX_RECORDS && bytes + message.charge <= MAX_CALL_BYTES

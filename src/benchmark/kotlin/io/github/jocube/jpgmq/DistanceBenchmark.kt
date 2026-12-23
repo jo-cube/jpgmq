@@ -34,7 +34,7 @@ internal object DistanceSettings {
 internal object DistanceBenchmark {
     @JvmStatic fun main(args: Array<String>) {
         val (mode, delay, capacity) = args
-        require(mode == "sample" || mode == "smoke")
+        require(mode in listOf("sample", "defaults", "smoke"))
         val ms = delay.toLong()
         val size = capacity.toInt()
         require(ms in listOf(0L, 10L, 20L) && size in listOf(1, 2, 5, 50))
@@ -63,13 +63,13 @@ internal object DistanceBenchmark {
                             maximumPoolSize = size
                             minimumIdle = minOf(size, 5)
                             connectionTimeout = 5000
-                            isAutoCommit = mode == "sample"
+                            isAutoCommit = mode != "smoke"
                         }
                         HikariDataSource(config).use { pool ->
                             List(config.minimumIdle) { pool.connection }.forEach { it.close() }
                             println("PROFILE $mode $ms $size")
                             direct.connection.use { observer ->
-                                DistanceRun(observer, direct, Counted(pool), proxy).run(mode == "sample")
+                                DistanceRun(observer, direct, Counted(pool), proxy).run(mode)
                             }
                         }
                     }
@@ -124,7 +124,8 @@ private class DistanceRun(
         check(bytes in 0..128L * MIB)
     }
 
-    fun run(sample: Boolean) {
+    fun run(mode: String) {
+        val sample = mode != "smoke"
         val n = if (sample) 40000 else 4000
         if (sample) operations()
         val backlog = topic("backlog")
@@ -145,11 +146,12 @@ private class DistanceRun(
                 check(offset == n.toLong())
             }
         }
-        val profiles = if (sample) listOf(false, true) else listOf(false)
+        val profiles = if (mode == "sample") listOf(false, true) else listOf(false)
         for (packed in profiles) for (width in listOf(1, 20)) {
             val label = if (packed) "packed-$width" else "send-$width"
             val topics = List(width) { topic("$label-$it") }
-            Publisher(pool, DistanceSettings.producer(packed)).use { p ->
+            val producer = if (mode == "defaults") PublisherConfig() else DistanceSettings.producer(packed)
+            Publisher(pool, producer).use { p ->
                 fun window() {
                     val pending = List(4000) { p.send(record(topics[it % width])) }
                     p.flush()

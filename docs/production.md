@@ -40,8 +40,8 @@ At 10 ms per trip, 500 records and one commit per poll, even free local
 processing cannot exceed 50,000 records/s. Increase the poll size or
 commit several batches together if replaying more after failure is acceptable.
 For many independent send topics, increase concurrency only with spare
-connections. More workers can split a burst into smaller writes. Raise
-the batch target and linger together if that happens.
+connections. Only an idle publisher dispatches early at the byte target.
+Longer linger lets spare workers gather more of a burst before writing.
 
 Budget one fetch per consumer plus one crossing row (at most 4 MiB).
 The 4 MiB default allows several polls without reserving a large fraction

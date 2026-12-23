@@ -209,19 +209,21 @@ public class Publisher @JvmOverloads constructor(
             }
             buffered += message.charge
             val result = batch.add(message)
-            if (batch.messages.size == MAX_RECORDS || batch.bytes >= config.batchSize) ready(batch)
+            if (batch.messages.size == MAX_RECORDS || batch.bytes >= MAX_CALL_BYTES) ready(batch)
+            else if (batch.bytes >= config.batchSize && batch.readiness == Readiness.GATHERING) {
+                ready(batch, Readiness.TARGET)
+            }
             result
         }
         if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
         return receipt
     }
 
-    private fun ready(batch: Batch) {
-        if (!batch.queued) {
-            batch.queued = true
-            queue.addLast(batch)
-            changed.signalAll()
-        }
+    private fun ready(batch: Batch, state: Readiness = Readiness.READY) {
+        if (batch.readiness == Readiness.READY) return
+        if (batch.readiness == Readiness.GATHERING) queue.addLast(batch)
+        batch.readiness = state
+        changed.signalAll()
     }
 
     private fun sealAll() {
@@ -232,13 +234,17 @@ public class Publisher @JvmOverloads constructor(
     private fun takeBatch(): Batch? {
         lock.withLock {
             while (true) {
-                val oldest = open.values.firstOrNull { !it.queued }
+                val oldest = open.values.firstOrNull { it.readiness != Readiness.READY }
                 val delay = if (oldest == null) 0 else config.linger.toNanos() - (System.nanoTime() - oldest.started)
                 if (oldest != null && delay <= 0) {
                     ready(oldest)
                     continue
                 }
-                val index = queue.indexOfFirst { it.topic !in executing }
+                // A byte target can wake an idle publisher. Extra workers wait for
+                // linger, pressure, a hard limit or flush before splitting a burst.
+                val index = queue.indexOfFirst {
+                    it.topic !in executing && (executing.isEmpty() || it.readiness == Readiness.READY)
+                }
                 if (index >= 0) {
                     val batch = queue.removeAt(index)
                     open.remove(batch.topic, batch)

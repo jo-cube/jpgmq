@@ -102,9 +102,10 @@ does not wait for them. Bound any work and outstanding observers you attach.
 16 KiB batch target, 32 MiB buffer and one minute maximum wait for space.
 The charge includes payload and encoded headers plus 64 bytes per record.
 This bounds admitted work including in-flight data, not exact JVM heap usage.
-Reaching `batchSize` or 8,192 records makes the batch ready without waiting
-for linger. While the sender is busy, it can keep growing up to 8,192 records
-or 16 MiB of charged bytes. A full buffer makes all pending batches ready
+Reaching `batchSize` wakes an idle publisher. When a statement is already
+in flight, extra workers wait for linger, a hard limit, buffer pressure or
+flush. This keeps a burst together while another topic is being stored.
+A batch can grow to 8,192 records or 16 MiB of charged bytes. A full buffer makes all pending batches ready
 and lets them keep growing until the sender takes them. Flush and close
 seal pending batches. A buffer timeout means the record was never accepted.
 An interrupted admission has no pending result. Avoid holding the last

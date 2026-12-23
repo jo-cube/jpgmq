@@ -90,7 +90,7 @@ test data is excluded.
 Run the `io.github.jocube.jpgmq.DistanceBenchmark` main class on the benchmark
 runtime classpath with Java 25, two active processors and a 512 MiB heap.
 Reserve an isolated tmpfs fixture using compose.yaml alone and set
-`JPGMQ_TEST_PORT`. Arguments are `sample` or `smoke`, injected delay in ms
+`JPGMQ_TEST_PORT`. Arguments are `sample`, `defaults` or `smoke`, injected delay in ms
 (0, 10 or 20) and pool maximum (1, 2, 5 or 50). Include external time
 and memory limits. Each invocation creates and removes a separate database
 and role. Run alone. These profiles measure protocol and WAL costs, with
@@ -104,5 +104,6 @@ a successful reply at JDBC. Rotation excludes artificial aging and reports
 emptying separately. A sample drains 40,000 records of 256 repeating bytes
 with 500 per commit. Send flushes every 4,000 admissions across one or
 twenty topics with five workers. The packed cases allow a whole window to
-gather before flush. Smoke uses 4,000 records with auto-commit off and
+gather before flush. The defaults profile tests the unmodified publisher
+settings and omits the packed cases. Smoke uses 4,000 records with auto-commit off and
 warms at most five connections, even for the 50-slot pool.
