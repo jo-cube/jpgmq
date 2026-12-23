@@ -73,11 +73,13 @@ internal fun readSql(id: Long): String = """
         SELECT *,sum(bytes) OVER w - bytes AS prior_bytes,
                sum((last_offset-start_at+1)::int) OVER w - (last_offset-start_at+1) AS prior_count
         FROM candidates WINDOW w AS (ORDER BY wrapped,p,last_offset ROWS UNBOUNDED PRECEDING)
+    ), page AS MATERIALIZED (
+        -- Otherwise a nested loop can repeat the entire log scan for each assignment.
+        SELECT * FROM sized WHERE last_offset IS NULL OR (prior_bytes<? AND prior_count<?)
     )
     SELECT me.retry,o.p,o.g,o.k,o.f,o.n,s.p,s.base_offset,s.last_offset,s.appended_at,s.keys,s.vals,s.headers,
            NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'
-    FROM me LEFT JOIN owned o ON true LEFT JOIN sized s ON o.p=s.p
-        AND (s.last_offset IS NULL OR (s.prior_bytes<? AND s.prior_count<?))
+    FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON o.p=s.p
     ORDER BY o.wrapped,o.p,s.last_offset
 """.trimIndent()
 
