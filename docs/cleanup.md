@@ -52,7 +52,8 @@ partition. Query jpgmq.compaction to see progress and the remaining log.
 A sleeping topic stores the active leaf's insert counter and a deadline.
 The worker checks those hints in the catalog. A new insert normally wakes
 the topic when PostgreSQL flushes statistics. With delayed, disabled or
-reset statistics it can take up to another minute plus the worker interval
-to discover new work. Known expiry deadlines can wake the topic earlier.
+reset statistics the fallback check doubles from a minute to an hour. Allow that delay plus the worker interval
+to discover new work. Known turn, lag, retry and expiry deadlines can wake the topic earlier.
 A cancelled fold rolls back, halves its work limit and retries after
-backoff. If even one row cannot finish, check locks and timeouts.
+backoff on that partition. Other partitions and expiry can continue. Check
+fold_error, fold_failures and fold_retry_at in jpgmq.compaction. If even one row cannot finish, check locks and timeouts.

@@ -29,7 +29,9 @@ key. Each pass covers at most 100,000 messages and 64 MiB of original data
 in one partition. The first whole row always fits. Larger passes can combine
 more changes to a busy key before writing it once, at a cost in working
 memory for distinct keys. A cancelled fold reduces the next pass, down to
-one row. Successful folds gradually raise the limit again.
+one row. Folds start at 10,000 messages. The cleaner uses elapsed time to
+aim for a quarter of requestTimeout, at most doubling after a pass.
+Expiry has a separate limit of up to 10,000 rows.
 
 An early turn needs at least 10,000 messages or 64 MiB pending and the
 configured dirty ratio. Lower ratios compact more often and can rewrite
@@ -55,7 +57,7 @@ WHERE t.name = 'prices';
 If cleanup falls behind, check the topic's blocked_on, blocked_since,
 last_error, next_run and pass_limit. Finish long transactions, check for
 clock jumps and leave room for both the log and latest table. A key identity
-collision stops compaction. Preserve the log and investigate before moving
+collision stops folding that partition and can eventually fill the ring. Preserve the log and investigate before moving
 data to another topic. Never edit the floors or empty a leaf by hand.
 
 A marker for a previously unseen key is retained too. The cleaner starts

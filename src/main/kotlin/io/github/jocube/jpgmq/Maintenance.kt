@@ -69,8 +69,9 @@ internal fun maintain(
     after: Long = 0,
     requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT,
 ): Long? = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("SELECT jpgmq.maintain(?)").use { s ->
+    c.prepareStatement("SELECT jpgmq.maintain(?, ?)").use { s ->
         s.setLong(1, after)
+        s.setInt(2, requestTimeout.requestMillis())
         s.executeQuery().use { r ->
             check(r.next())
             r.getLong(1).takeUnless { r.wasNull() }

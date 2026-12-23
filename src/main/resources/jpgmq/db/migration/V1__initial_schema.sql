@@ -25,7 +25,9 @@ CREATE TABLE jpgmq.topics (
     fold_partition integer NOT NULL DEFAULT 0,
     marker_partition integer NOT NULL DEFAULT 0,
     age_partition integer NOT NULL DEFAULT 0,
-    pass_limit integer NOT NULL DEFAULT 100000 CHECK (pass_limit BETWEEN 1 AND 100000),
+    expiry_limit integer NOT NULL DEFAULT 10000 CHECK (expiry_limit BETWEEN 1 AND 10000),
+    idle_minutes integer NOT NULL DEFAULT 1 CHECK (idle_minutes BETWEEN 1 AND 60),
+    pass_limit integer NOT NULL DEFAULT 10000 CHECK (pass_limit BETWEEN 1 AND 100000),
     idle_leaf regclass,
     idle_inserts bigint,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -53,6 +55,9 @@ CREATE TABLE jpgmq.floors (
     forgotten_to bigint NOT NULL DEFAULT 0 CHECK (forgotten_to BETWEEN 0 AND compacted_to),
     expired_to bigint NOT NULL DEFAULT 0 CHECK (expired_to BETWEEN 0 AND compacted_to),
     waiting_since timestamptz,
+    fold_retry_at timestamptz,
+    fold_error text,
+    fold_failures integer NOT NULL DEFAULT 0,
     marker_seen_to bigint NOT NULL DEFAULT 0 CHECK (marker_seen_to BETWEEN 0 AND compacted_to),
     marker_seen_at timestamptz,
     live_keys bigint NOT NULL DEFAULT 0 CHECK (live_keys BETWEEN 0 AND compacted_to),
@@ -159,7 +164,7 @@ $$;
 
 CREATE VIEW jpgmq.compaction AS
 SELECT t.name AS topic, f.partition_id AS partition, f.compacted_to, f.forgotten_to, f.expired_to,
-       f.live_keys, h.next_offset-f.compacted_to AS pending
+       f.live_keys, h.next_offset-f.compacted_to AS pending, f.fold_error, f.fold_failures, f.fold_retry_at
 FROM jpgmq.floors f JOIN jpgmq.topics t ON t.id=f.topic_id
 JOIN jpgmq.heads h USING (topic_id,partition_id);
 
@@ -283,7 +288,8 @@ BEGIN
     IF written <> expected THEN
         RAISE EXCEPTION 'Key identity collision or incomplete fold in partition % at offset %', part, a;
     END IF;
-    UPDATE jpgmq.floors SET compacted_to=z, live_keys=live_keys+added, waiting_since=NULL
+    UPDATE jpgmq.floors SET compacted_to=z, live_keys=live_keys+added, waiting_since=NULL,
+        fold_retry_at=NULL, fold_error=NULL, fold_failures=0
     WHERE topic_id=t.id AND partition_id=part AND compacted_to=a;
     IF NOT FOUND THEN RAISE EXCEPTION 'Compaction boundary changed'; END IF;
 EXCEPTION WHEN cardinality_violation THEN
@@ -385,7 +391,7 @@ BEGIN
         SELECT (SELECT count(*) FROM due), count(*), max(record_offset)+1 FROM gone',
         CASE WHEN markers THEN 'compacted_at' ELSE 'appended_at' END, t.id,
         CASE WHEN markers THEN 'AND value IS NULL' ELSE '' END)
-        INTO expected, removed, z USING part,bound,least(t.pass_limit,10000),delay_ms;
+        INTO expected, removed, z USING part,bound,t.expiry_limit,delay_ms;
     IF removed<>expected OR removed=0 THEN RAISE EXCEPTION 'Expiry version changed in partition %',part; END IF;
     UPDATE jpgmq.floors SET live_keys=live_keys-removed,
         forgotten_to=CASE WHEN markers THEN z ELSE forgotten_to END,
@@ -397,7 +403,7 @@ $$;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
-CREATE FUNCTION jpgmq.maintain(after_id bigint) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
+CREATE FUNCTION jpgmq.maintain(after_id bigint, timeout_ms integer DEFAULT 30000) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -418,7 +424,13 @@ DECLARE
     inserts bigint;
     stamp timestamptz;
     expiry record;
-    wake timestamptz := statement_timestamp()+interval '1 minute';
+    wake timestamptz;
+    quiet integer;
+    elapsed numeric;
+    capacity numeric;
+    previous integer;
+    problem text;
+    consecutive integer;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
@@ -462,6 +474,9 @@ BEGIN
             -- the heads, and periodically check even if statistics are off.
             active := format('jpgmq.log_%s_%s',t.id,t.write_segment % t.slots)::regclass;
             inserts := pg_stat_get_tuples_inserted(active);
+            quiet := CASE WHEN active=t.idle_leaf AND inserts=t.idle_inserts
+                THEN least(60,2*t.idle_minutes) ELSE 1 END;
+            wake := statement_timestamp()+quiet*interval '1 minute';
             FOR i IN 0..4 LOOP
                 phase := (t.next_phase+i)%5;
                 IF phase=0 THEN
@@ -484,6 +499,7 @@ BEGIN
                             ),h.segment_start) ELSE h.segment_start END AS stop_at OFFSET 0
                         ) e
                         WHERE f.topic_id=$1 AND f.compacted_to<h.segment_start AND f.compacted_to<e.stop_at
+                          AND (f.fold_retry_at IS NULL OR f.fold_retry_at<=statement_timestamp())
                           AND (f.waiting_since IS NULL OR extract(epoch FROM statement_timestamp()-f.waiting_since)*1000 >= $5)
                         ORDER BY f.partition_id<$6, f.partition_id LIMIT 1', t.id)
                     INTO p, a, stop_at USING t.id, draining, t.write_segment, (t.write_segment-1)%t.slots,
@@ -499,7 +515,7 @@ BEGIN
                             EXECUTE format('SELECT appended_at FROM jpgmq.log_%s
                                 WHERE partition_id=$1 AND last_offset >= $2 ORDER BY last_offset LIMIT 1', t.id)
                             INTO STRICT stamp USING p, a;
-                            UPDATE jpgmq.floors SET waiting_since=stamp WHERE topic_id=t.id AND partition_id=p;
+                            UPDATE jpgmq.floors SET waiting_since=stamp, fold_retry_at=NULL WHERE topic_id=t.id AND partition_id=p;
                             action := 'wait';
                         END IF;
                     END IF;
@@ -513,7 +529,7 @@ BEGIN
                             WHERE topic_id=t.id AND partition_id=p;
                             action := 'observe';
                         ELSE
-                            attempted := least(t.pass_limit,10000);
+                            attempted := t.expiry_limit;
                             attempted := jpgmq.expire_prefix(t,p,phase=2);
                             action := 'expire';
                         END IF;
@@ -589,7 +605,7 @@ BEGIN
 
         IF t.cleanup_policy <> 'DELETE' THEN
             IF action IS NULL THEN
-                SELECT least(wake, min(waiting_since + interval '1 millisecond' *
+                SELECT least(wake, min(fold_retry_at), min(waiting_since + interval '1 millisecond' *
                     least(t.min_compaction_lag_millis, 3153600000000))) INTO wake
                 FROM jpgmq.floors WHERE topic_id=t.id;
                 IF t.write_segment-t.first_segment < t.slots-1 AND
@@ -604,14 +620,27 @@ BEGIN
                 (t.blocked_on LIKE 'partition %' AND draining AND action<>'move') OR
                 (t.blocked_on LIKE 'jpgmq.log_%' AND action<>'empty')
             ) THEN reason := t.blocked_on; END IF;
+            -- Reserve time for variance, transport and commit. A short tail
+            -- can grow a budget but cannot cut it unless it exceeded the goal.
+            IF action IN ('fold','expire') THEN
+                elapsed := greatest(0.001,extract(epoch FROM clock_timestamp()-statement_timestamp())*1000);
+                previous := CASE WHEN action='fold' THEN t.pass_limit ELSE t.expiry_limit END;
+                capacity := attempted::numeric*timeout_ms/(4*elapsed);
+                capacity := greatest(1,least(2*previous,capacity));
+                IF 4*elapsed<=timeout_ms THEN capacity := greatest(previous,capacity); END IF;
+            END IF;
+            IF t.last_error IS NOT NULL THEN
+                SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
+                WHERE topic_id=t.id AND fold_error IS NOT NULL ORDER BY fold_retry_at LIMIT 1;
+            END IF;
             UPDATE jpgmq.topics SET
                 next_phase=CASE WHEN action IS NULL THEN 0 ELSE (phase+1)%5 END,
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
                 marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
                 age_partition=CASE WHEN phase=3 AND action IS NOT NULL THEN p+1 ELSE age_partition END,
-                -- A reduced byte budget can bind before the record limit.
-                pass_limit=CASE WHEN action='fold' OR (action='expire' AND attempted>=pass_limit)
-                    THEN least(100000,pass_limit+greatest(1,pass_limit/4)) ELSE pass_limit END,
+                pass_limit=CASE WHEN action='fold' THEN least(100000,capacity)::int ELSE pass_limit END,
+                expiry_limit=CASE WHEN action='expire' THEN least(10000,capacity)::int ELSE expiry_limit END,
+                idle_minutes=CASE WHEN action IS NULL THEN quiet ELSE 1 END,
                 idle_leaf=CASE WHEN action IS NULL THEN active END,
                 idle_inserts=CASE WHEN action IS NULL THEN inserts END,
                 next_run=CASE WHEN retry THEN clock_timestamp()+interval '100 milliseconds'
@@ -621,7 +650,7 @@ BEGIN
                     WHEN reason=t.blocked_on THEN t.blocked_since ELSE clock_timestamp() END,
                 attempts=CASE WHEN reason IS NULL THEN 0 WHEN reason=t.blocked_on
                     THEN least(t.attempts+retry::int,1000) ELSE retry::int END,
-                last_error=NULL, failures=0
+                last_error=problem, failures=coalesce(consecutive,0)
             WHERE id=t.id;
         ELSIF reason IS NOT NULL OR t.blocked_on IS NOT NULL OR t.last_error IS NOT NULL THEN
             UPDATE jpgmq.topics SET last_error=NULL, failures=0, blocked_on=reason,
@@ -634,10 +663,23 @@ BEGIN
         END IF;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
+        -- The failed subtransaction has rolled back. Leave other partitions
+        -- and expiry runnable. Only a successful fold clears this error.
+        IF phase=1 AND attempted IS NOT NULL THEN
+            UPDATE jpgmq.floors SET fold_error=SQLSTATE || ' ' || SQLERRM,
+                fold_retry_at=clock_timestamp()+interval '1 second' * (1 << least(8,fold_failures)),
+                fold_failures=least(fold_failures+1,10)
+            WHERE topic_id=t.id AND partition_id=p RETURNING fold_failures INTO consecutive;
+            UPDATE jpgmq.topics SET idle_leaf=NULL, next_phase=2, fold_partition=p+1,
+                pass_limit=CASE WHEN SQLSTATE='57014' THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
+                last_error=SQLSTATE || ' ' || SQLERRM, failures=consecutive, next_run='-infinity'
+            WHERE id=t.id;
+            RETURN t.id;
+        END IF;
         UPDATE jpgmq.topics SET
             idle_leaf=NULL,
-            pass_limit=CASE WHEN SQLSTATE='57014' AND attempted IS NOT NULL
-                THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
+            expiry_limit=CASE WHEN SQLSTATE='57014' AND attempted IS NOT NULL
+                THEN greatest(1,expiry_limit/2) ELSE expiry_limit END,
             last_error=SQLSTATE || ' ' || SQLERRM, failures=least(t.failures+1,10),
             next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
         WHERE id=t.id;

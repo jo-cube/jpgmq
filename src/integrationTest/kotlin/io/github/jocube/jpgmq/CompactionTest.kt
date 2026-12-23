@@ -79,6 +79,7 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("1/0/0/1", floor())
         assertTrue(scalar("SELECT coalesce(last_error,'') FROM $catalog").contains("collision"))
         assertEquals("original", scalar("SELECT jpgmq.utf8(value) FROM $latest"))
+        maintain(source) // discover any remaining work before going idle
         assertNull(maintain(source))
     }
 
@@ -125,6 +126,7 @@ internal class CompactionTest : CompactFixture() {
 
     @Test fun `bytes can trigger an early turn and stop a pass before the next whole row`() {
         state()
+        db.execute("UPDATE jpgmq.topics SET pass_limit=100000 WHERE id=${topic.id}")
         // Construct full rows on the server to avoid copying 65 MiB across the wire.
         db.execute("""
             INSERT INTO $log (base_offset,last_offset,partition_id,slot,bytes,keys,vals,key_prints)
@@ -163,10 +165,11 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("0/0/0/0", floor())
         assertEquals("4", scalar("SELECT pass_limit FROM $catalog"))
         assertTrue(scalar("SELECT last_error FROM $catalog").startsWith("57014"))
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now()")
         wake()
         steps()
         assertEquals("4/0/0/4", floor())
-        assertEquals("5", scalar("SELECT pass_limit FROM $catalog"))
+        assertEquals("8", scalar("SELECT pass_limit FROM $catalog"))
         steps(2)
         assertEquals("8/0/0/8", floor())
     }
