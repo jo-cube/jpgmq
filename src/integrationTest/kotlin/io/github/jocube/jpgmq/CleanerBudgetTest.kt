@@ -18,9 +18,13 @@ internal class CleanerBudgetTest : CompactFixture() {
         write()
         rotate()
         db.execute("UPDATE jpgmq.topics SET fold_partition=1,next_phase=1 WHERE id=${topic.id}")
+        // The failed fold previously waited for its minimum lag. Its old
+        // deadline must not defeat the new retry time.
+        db.execute("UPDATE jpgmq.floors SET waiting_since=now()-interval '1 day' WHERE partition_id=1")
         maintain(source)
         fun collision() = assertTrue(scalar("SELECT coalesce(last_error,'') FROM $catalog").contains("collision"))
         collision()
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now()+interval '30 seconds' WHERE partition_id=1")
         repeat(10) { maintain(source) }
         assertEquals("3", scalar("SELECT count(*) FROM jpgmq.compaction WHERE partition<>1 AND pending=0 AND forgotten_to>0"))
         db.execute("UPDATE $latest SET appended_at=now()-interval '9 days' WHERE partition_id<>1")
@@ -28,6 +32,8 @@ internal class CleanerBudgetTest : CompactFixture() {
         repeat(5) { maintain(source) }
         assertEquals("3", scalar("SELECT count(*) FROM $floors AND expired_to>0"))
         collision()
+        assertEquals("t", scalar("SELECT next_run>=fold_retry_at FROM jpgmq.topics t " +
+            "JOIN jpgmq.floors f ON t.id=f.topic_id WHERE t.id=${topic.id} AND f.partition_id=1"))
         db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE partition_id=1")
         wake()
         maintain(source)

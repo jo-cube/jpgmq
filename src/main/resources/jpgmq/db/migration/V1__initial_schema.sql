@@ -674,7 +674,9 @@ BEGIN
         -- The failed subtransaction has rolled back. Leave other partitions
         -- and expiry runnable. Only a successful fold clears this error.
         IF phase=1 AND attempted IS NOT NULL THEN
-            UPDATE jpgmq.floors SET fold_error=SQLSTATE || ' ' || SQLERRM,
+            -- An elapsed minimum-lag deadline must not wake the topic
+            -- before this partition's retry. The next fold rechecks age.
+            UPDATE jpgmq.floors SET waiting_since=NULL, fold_error=SQLSTATE || ' ' || SQLERRM,
                 fold_retry_at=clock_timestamp()+interval '1 second' * (1 << least(8,fold_failures)),
                 fold_failures=least(fold_failures+1,10)
             WHERE topic_id=t.id AND partition_id=p RETURNING fold_failures INTO consecutive;
