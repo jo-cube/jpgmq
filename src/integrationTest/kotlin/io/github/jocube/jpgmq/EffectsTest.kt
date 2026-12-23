@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration.ZERO
+import java.util.concurrent.CompletionException
 import javax.sql.DataSource
 
 internal class EffectsTest : StorageFixture() {
@@ -54,6 +55,19 @@ internal class EffectsTest : StorageFixture() {
                     assertThrows(CommitException::class.java) { c.commit(b) { fail<Unit>("duplicate ran") } }
                     assertTrue(c.poll(ZERO).isEmpty())
                 }
+            }
+        }
+    }
+
+    @Test fun `block failures keep their identity even when completion exceptions have no cause`() {
+        consumer().use { c ->
+            for (cause in listOf(null, IllegalStateException("inner"))) {
+                val batch = c.poll(ZERO)
+                val error = CompletionException(cause)
+                assertSame(error, runCatching { c.commit(batch) { it.insert(); throw error } }.exceptionOrNull())
+                assertEquals(0, count())
+                assertEquals(0L, position())
+                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
             }
         }
     }

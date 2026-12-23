@@ -84,7 +84,7 @@ change transaction boundaries or settings, including through SQL.
 Savepoints inside the block are allowed. Releasing or rolling back your
 own savepoint leaves the rest of the transaction intact.
 
-A thrown error rolls back the transaction. Discard every outstanding
+A thrown error rolls back the transaction and reaches the caller unchanged. Discard every outstanding
 batch and poll again. The same applies if ownership changes and the
 acknowledgement is rejected. A lost reply is resolved like an ordinary
 commit. The library never retries a block. For UNKNOWN, check your own

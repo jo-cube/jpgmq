@@ -129,7 +129,7 @@ public class Consumer(
             Effects().run(offered.result(), block)
             returned.complete(Unit)
         } catch (error: Throwable) {
-            returned.completeExceptionally(error)
+            returned.fail(error)
         }
         task.result()
     }
@@ -163,7 +163,7 @@ public class Consumer(
         check(leaving == null) { "Consumer closed." }
         val future = CompletableFuture<Unit>()
         worker.execute {
-            try { action(); future.complete(Unit) } catch (error: Throwable) { future.completeExceptionally(error) }
+            try { action(); future.complete(Unit) } catch (error: Throwable) { future.fail(error) }
             finally { lock.withLock { changed.signalAll() } }
         }
         return future
@@ -193,7 +193,13 @@ public class Consumer(
     }
 }
 
-internal fun <T> CompletableFuture<T>.result(): T = try {
+// join rethrows a CompletionException verbatim. Always supply our own outer
+// exception so unwrapping it preserves even a user-thrown CompletionException.
+private fun CompletableFuture<*>.fail(error: Throwable) {
+    completeExceptionally(CompletionException(error))
+}
+
+private fun <T> CompletableFuture<T>.result(): T = try {
     join()
 } catch (error: CompletionException) {
     throw error.cause!!
