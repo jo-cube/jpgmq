@@ -7,7 +7,9 @@ all starts atomically with membership. A delayed join gets a fresh UUID
 and can leave an unrenewed lease. It cannot reinitialize existing starts.
 A leave removes just that incarnation and recomputes the distribution.
 Heartbeat locks just the member and checks expiry **after** waiting.
-It cannot insert a missing member or shorten a newer renewal.
+The client deducts checkout time from the remaining poll interval before
+binding the renewal. Network delays can still postpone the start of the
+server statement. It cannot insert a missing member or shorten a newer renewal.
 
 Sticky assignment retains existing owners up to their balanced shares.
 An assignment held by an acknowledgement is skipped. A retry flag on

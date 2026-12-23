@@ -109,7 +109,7 @@ internal class ConsumerFaultTest : StorageFixture() {
         source.connection.use { c ->
             c.autoCommit = false
             assertTrue(change.apply(c))
-            assertTrue(g.heartbeat(member, 45000))
+            assertTrue(g.heartbeat(member, System.nanoTime() + SECONDS.toNanos(45)))
             assertEquals(topic.id, maintain(source))
             c.rollback()
             c.createStatement().use {

@@ -41,8 +41,8 @@ internal class Consumption(
 
     fun heartbeat() {
         val current = member ?: return
-        val left = config.maxPollInterval.toNanos() - (System.nanoTime() - lastPoll)
-        if (left > 0) group.heartbeat(current, left / 1_000_000)
+        val deadline = lastPoll + config.maxPollInterval.toNanos()
+        if (deadline - System.nanoTime() > 0) group.heartbeat(current, deadline)
     }
 
     fun leave() {
