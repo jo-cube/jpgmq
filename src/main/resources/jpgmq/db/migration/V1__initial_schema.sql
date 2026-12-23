@@ -292,12 +292,13 @@ DECLARE
     dirty numeric;
     live numeric;
     elapsed numeric;
+    has_data boolean;
     full_size boolean;
 BEGIN
     SELECT sum(h.next_offset-f.compacted_to), sum(f.live_keys), bool_or(h.next_offset>h.segment_start)
-    INTO dirty, live, full_size
+    INTO dirty, live, has_data
     FROM jpgmq.heads h JOIN jpgmq.floors f USING (topic_id,partition_id) WHERE h.topic_id=t.id;
-    IF NOT full_size THEN RETURN false; END IF;
+    IF NOT has_data THEN RETURN false; END IF;
     elapsed := extract(epoch FROM clock_timestamp()-t.opened_at)*1000;
     IF elapsed >= t.max_compaction_lag_millis OR
         (t.cleanup_policy='COMPACT_DELETE' AND elapsed*(t.slots-2) >= t.retention_millis) THEN RETURN true; END IF;
@@ -436,14 +437,17 @@ BEGIN
 
     BEGIN
         SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
-        SELECT EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL)
-        INTO draining;
+        IF t.cleanup_policy = 'DELETE' AND
+            extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
+            action := 'empty';
+        ELSE
+            SELECT EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL)
+            INTO draining;
+        END IF;
         IF t.cleanup_policy = 'DELETE' THEN
-            IF extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
-                action := 'empty';
-            ELSIF draining THEN
+            IF draining THEN
                 action := 'move';
-            ELSIF t.write_segment-t.first_segment < t.slots-1 AND
+            ELSIF action IS NULL AND t.write_segment-t.first_segment < t.slots-1 AND
                     extract(epoch FROM clock_timestamp()-t.opened_at)*1000*(t.slots-2) >= t.retention_millis AND
                     EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) AND
                     NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
@@ -584,7 +588,8 @@ BEGIN
                 SELECT least(wake, min(waiting_since + interval '1 millisecond' *
                     least(t.min_compaction_lag_millis, 3153600000000))) INTO wake
                 FROM jpgmq.floors WHERE topic_id=t.id;
-                IF EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) THEN
+                IF t.write_segment-t.first_segment < t.slots-1 AND
+                    EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) THEN
                     wake := least(wake, t.opened_at + interval '1 millisecond' *
                         least(t.max_compaction_lag_millis, CASE WHEN t.cleanup_policy='COMPACT_DELETE'
                             THEN t.retention_millis::numeric/(t.slots-2) END, 3153600000000));
@@ -600,7 +605,8 @@ BEGIN
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
                 marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
                 age_partition=CASE WHEN phase=3 AND action IS NOT NULL THEN p+1 ELSE age_partition END,
-                pass_limit=CASE WHEN action IN ('fold','expire') AND attempted>=pass_limit
+                -- A reduced byte budget can bind before the record limit.
+                pass_limit=CASE WHEN action='fold' OR (action='expire' AND attempted>=pass_limit)
                     THEN least(100000,pass_limit+greatest(1,pass_limit/4)) ELSE pass_limit END,
                 idle_leaf=CASE WHEN action IS NULL THEN active END,
                 idle_inserts=CASE WHEN action IS NULL THEN inserts END,

@@ -1,4 +1,4 @@
-# Time-based cleanup
+# Cleanup
 
 Keep a Maintenance(pool) handle open for the lifetime of the application.
 Construction starts the worker. Multiple processes may each run one.
@@ -8,12 +8,12 @@ call close again. A stopped worker leaves data in place.
 
 The default idle interval is five seconds. Set a shorter `MaintenanceConfig { interval = Duration.ofSeconds(1) }` for short retention periods. At idle each worker
 makes about 12 single-statement checks per minute, returns the connection
-between checks and changes no rows. Only use the writable primary with
+between checks and changes no time-based rows. Only use the writable primary with
 either auto-commit setting, READ COMMITTED and bounded pool and socket waits.
 The [request timeout](production.md) applies to each maintenance statement.
 After a cancellation the worker waits one idle interval before retrying.
 
-Retention defaults to seven days. It is measured from segment closure.
+For DELETE, retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical
 tables (3 to 32,767, subject to server resources). At normal cadence
 the extra retention fraction is 1 / (segments − 2). More tables mean
@@ -39,3 +39,19 @@ in the current table. A failed step rolls back and records a database
 error for retry with increasing delays. Check connectivity and worker
 logs if the database cannot record the error. Never truncate a table or
 advance a segment by hand. See [storage](internals/storage.md).
+
+## Keyed topics
+
+The same worker handles both [compaction policies](compaction.md).
+It alternates movement, folding, marker removal, age expiry and emptying,
+cycling through partitions separately for each kind of data work. Only
+the oldest closed segment can be emptied. It must be fully folded in every
+partition. Query jpgmq.compaction to see progress and the remaining log.
+
+A sleeping topic stores the active leaf's insert counter and a deadline.
+The worker checks those hints in the catalog. A new insert normally wakes
+the topic when PostgreSQL flushes statistics. With delayed, disabled or
+reset statistics it can take up to another minute plus the worker interval
+to discover new work. Known expiry deadlines can wake the topic earlier.
+A cancelled fold rolls back, halves its work limit and retries after
+backoff. If even one row cannot finish, check locks and timeouts.

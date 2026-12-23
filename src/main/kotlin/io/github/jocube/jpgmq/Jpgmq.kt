@@ -169,6 +169,10 @@ public object Jpgmq {
                     "CREATE INDEX ON jpgmq.latest_$id (partition_id, record_offset) WHERE value IS NULL",
                 )
                 statement.executeUpdate(
+                    "UPDATE jpgmq.topics SET idle_leaf='${log}_0'::regclass, idle_inserts=0, " +
+                        "next_run=clock_timestamp()+interval '1 minute' WHERE id=$id",
+                )
+                statement.executeUpdate(
                     "INSERT INTO jpgmq.floors (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
                 )
             }
