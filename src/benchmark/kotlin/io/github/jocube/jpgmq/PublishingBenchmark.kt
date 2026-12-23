@@ -80,7 +80,10 @@ private fun runCase(c: Case, quick: Boolean, pool: HikariDataSource, observer: C
         }
     }
     val producer = if (c.defaults) Publisher(source)
-        else Publisher(source, PublisherConfig(linger = Duration.ofMillis(5), batchSize = 1048576))
+        else Publisher(source, PublisherConfig {
+            linger = Duration.ofMillis(5)
+            batchSize = 1048576
+        })
     fun saturated(total: Int) {
         val pending = ArrayDeque<SendFuture>()
         for (index in 0 until total) {

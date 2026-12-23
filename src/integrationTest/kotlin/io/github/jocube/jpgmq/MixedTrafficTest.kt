@@ -25,7 +25,7 @@ internal class MixedTrafficTest : StorageFixture() {
 
     @Test @Timeout(15)
     fun `every stored offset has one committed effect or an explicit gap under competition`() {
-        topic = create(TopicConfig("mixed", 4, retention = Duration.ofMillis(450)))
+        topic = create(TopicConfig("mixed", 4) { retention = Duration.ofMillis(450) })
         // Deliberately no uniqueness constraint. A broken fence must leave evidence.
         db.execute("CREATE TABLE effects (p int, n bigint, payload text)")
         forceTakeover()
@@ -78,8 +78,11 @@ internal class MixedTrafficTest : StorageFixture() {
                     var turn = 0
                     while (System.nanoTime() < end) {
                         tolerateDisconnect {
-                            val config = ConsumerConfig("workers", AutoOffsetReset.EARLIEST, 29 + index,
-                                sessionTimeout = Duration.ofMillis(1100))
+                            val config = ConsumerConfig("workers") {
+                                autoOffsetReset = AutoOffsetReset.EARLIEST
+                                maxPollRecords = 29 + index
+                                sessionTimeout = Duration.ofMillis(1100)
+                            }
                             Consumer(pool, config).use { reader ->
                                 reader.subscribe(topic)
                                 repeat(30) {

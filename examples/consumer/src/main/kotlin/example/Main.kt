@@ -43,7 +43,7 @@ fun main(args: Array<String>) = runBlocking {
         if (phase == "seed") Jpgmq.initialize(source) // Optional migration-only startup; start also initializes.
         Jpgmq.start(source).use {
             val topic = transaction(source) {
-                Jpgmq.createTopic(it, TopicConfig("events", 2, retention = Duration.ofDays(7)))
+                Jpgmq.createTopic(it, TopicConfig("events", 2) { retention = Duration.ofDays(7) })
             }
             val group = GroupConfig("workers", InitialOffset.EARLIEST)
             if (phase == "seed") {

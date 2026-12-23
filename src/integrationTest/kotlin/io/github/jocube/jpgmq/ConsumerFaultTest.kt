@@ -18,7 +18,10 @@ internal class ConsumerFaultTest : StorageFixture() {
     @Test fun `max poll expires despite a running heartbeat and a new identity rejoins`() {
         publish()
         val pool = StatementBarrier(source, "SET lease_until")
-        val config = ConsumerConfig("stopped", AutoOffsetReset.EARLIEST, maxPollInterval = Duration.ofMillis(750))
+        val config = ConsumerConfig("stopped") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            maxPollInterval = Duration.ofMillis(750)
+        }
         Consumer(pool, config).use { c ->
             c.subscribe(topic)
             pool.armed.set(true)
@@ -45,7 +48,10 @@ internal class ConsumerFaultTest : StorageFixture() {
         ).withIndex()) {
             val pool = StatementBarrier(source, phase)
             val name = "fault-$index"
-            val config = ConsumerConfig(name, AutoOffsetReset.EARLIEST, sessionTimeout = Duration.ofMillis(1500))
+            val config = ConsumerConfig(name) {
+                autoOffsetReset = AutoOffsetReset.EARLIEST
+                sessionTimeout = Duration.ofMillis(1500)
+            }
             val c = Consumer(pool, config)
             c.subscribe(topic)
             val batch = if (index == 0) null else c.poll(ZERO)
@@ -102,7 +108,7 @@ internal class ConsumerFaultTest : StorageFixture() {
 
     @Test fun `an acknowledgement and heartbeat never wait for cleanup or each other`() {
         publish()
-        val g = Membership(source, ConsumerConfig("locks", AutoOffsetReset.EARLIEST), topic)
+        val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
         val member = g.join()
         val change = Change(member, listOf(Move(0, 1, 0, 1)))
         due()
@@ -123,7 +129,7 @@ internal class ConsumerFaultTest : StorageFixture() {
 
     @Test fun `old snapshot during truncate sees explicit expiry instead of a false empty read`() {
         publish()
-        val g = Membership(source, ConsumerConfig("snapshot", AutoOffsetReset.EARLIEST), topic)
+        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
         val m = g.join()
         rotate()
         expire(0)

@@ -17,26 +17,29 @@ class GroupAssignmentTest {
             assertThrows(IllegalArgumentException::class.java) { ConsumerConfig(it) }
         }
         listOf(Duration.ZERO, Duration.ofMillis(-1), Duration.ofNanos(1), Duration.ofDays(1).plusMillis(1)).forEach {
-            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g", sessionTimeout = it) }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { sessionTimeout = it } }
         }
-        ConsumerConfig("a-._9", AutoOffsetReset.EARLIEST, sessionTimeout = Duration.ofMillis(1))
-        ConsumerConfig("g", sessionTimeout = Duration.ofDays(1))
+        ConsumerConfig("a-._9") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            sessionTimeout = Duration.ofMillis(1)
+        }
+        ConsumerConfig("g") { sessionTimeout = Duration.ofDays(1) }
     }
 
     @Test
     fun `fetch wait caps the idle delay in positive whole milliseconds`() {
         assertEquals(Duration.ofMillis(500), ConsumerConfig("g").fetchMaxWait)
-        ConsumerConfig("g", fetchMaxWait = Duration.ofMillis(1))
+        ConsumerConfig("g") { fetchMaxWait = Duration.ofMillis(1) }
         for (wait in listOf(Duration.ZERO, Duration.ofNanos(1), Duration.ofDays(2))) {
-            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g", fetchMaxWait = wait) }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { fetchMaxWait = wait } }
         }
     }
 
     @Test
     fun `poll limit must fit in one request`() {
-        ConsumerConfig("g", maxPollRecords = 8192)
+        ConsumerConfig("g") { maxPollRecords = 8192 }
         for (n in listOf(0, -1, 8193, Int.MAX_VALUE)) {
-            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g", maxPollRecords = n) }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { maxPollRecords = n } }
         }
     }
 

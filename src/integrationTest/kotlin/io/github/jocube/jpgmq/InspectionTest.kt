@@ -37,7 +37,10 @@ internal class InspectionTest : StorageFixture() {
     }
 
     @Test fun `lookup compares full keys on all hits and can limit partition`() {
-        val other = create(TopicConfig("X.y", 2, keyLookup = false, compression = Compression.OFF))
+        val other = create(TopicConfig("X.y", 2) {
+            keyLookup = false
+            compression = Compression.OFF
+        })
         Publisher(source).use { p ->
             for (t in listOf(topic, other)) {
                 for (i in 0..1) p.publish(PublishRecord(t, "🙂".toByteArray(), "a".toByteArray(), partition = i))

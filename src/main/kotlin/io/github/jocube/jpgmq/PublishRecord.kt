@@ -15,7 +15,12 @@ public class PublishRecord @JvmOverloads constructor(
     public val partition: Int? = null,
 )
 
-public data class PublishedRecord(public val topic: Topic, public val partition: Int, public val offset: Long)
+public class PublishedRecord(public val topic: Topic, public val partition: Int, public val offset: Long) {
+    override fun equals(other: Any?): Boolean = other is PublishedRecord &&
+        topic == other.topic && partition == other.partition && offset == other.offset
+
+    override fun hashCode(): Int = 31 * (31 * topic.hashCode() + partition) + offset.hashCode()
+}
 
 public enum class PublicationOutcome { NOT_COMMITTED, UNKNOWN }
 

@@ -34,7 +34,7 @@ internal class PublishingTest : StorageFixture() {
     }
 
     @Test fun `routing chooses one sticky partition per batch with explicit overrides`() {
-        val legacy = create(TopicConfig("legacy", 7, partitioner = Partitioner.MURMUR3))
+        val legacy = create(TopicConfig("legacy", 7) { partitioner = Partitioner.MURMUR3 })
         Publisher(source).use { p ->
             assertEquals(0, p.publish(PublishRecord(topic, null, "21".toByteArray())).partition)
             assertEquals((0xf6a5c420L % 7).toInt(), p.publish(PublishRecord(legacy, null, "foo".toByteArray())).partition)

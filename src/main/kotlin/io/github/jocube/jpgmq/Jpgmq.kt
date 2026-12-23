@@ -74,10 +74,12 @@ public object Jpgmq {
             statement.setString(1, config.name)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Concurrent topic creation is invisible. Retry the transaction." }
-                val stored = TopicConfig(
-                    rows.getString(4), rows.getInt(5), Duration.ofMillis(rows.getLong(6)),
-                    Partitioner.valueOf(rows.getString(7)), Compression.valueOf(rows.getString(8)), rows.getBoolean(9),
-                )
+                val stored = TopicConfig(rows.getString(4), rows.getInt(5)) {
+                    retention = Duration.ofMillis(rows.getLong(6))
+                    partitioner = Partitioner.valueOf(rows.getString(7))
+                    compression = Compression.valueOf(rows.getString(8))
+                    keyLookup = rows.getBoolean(9)
+                }
                 require(stored == config) { "Topic already exists with $stored. Requested $config." }
                 Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getInt(3))
             }

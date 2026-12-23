@@ -8,15 +8,31 @@ import javax.sql.DataSource
 
 public enum class AutoOffsetReset { LATEST, EARLIEST }
 
-public data class ConsumerConfig @JvmOverloads constructor(
+public class ConsumerConfig @JvmOverloads constructor(
     public val groupId: String,
-    public val autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST,
-    public val maxPollRecords: Int = 500,
-    public val sessionTimeout: Duration = Duration.ofSeconds(45),
-    public val maxPollInterval: Duration = Duration.ofMinutes(5),
-    public val fetchMaxWait: Duration = Duration.ofMillis(500),
+    configure: Configure<Options> = Configure {},
 ) {
+    public class Options internal constructor() {
+        public var autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST
+        public var maxPollRecords: Int = 500
+        public var sessionTimeout: Duration = Duration.ofSeconds(45)
+        public var maxPollInterval: Duration = Duration.ofMinutes(5)
+        public var fetchMaxWait: Duration = Duration.ofMillis(500)
+    }
+
+    public val autoOffsetReset: AutoOffsetReset
+    public val maxPollRecords: Int
+    public val sessionTimeout: Duration
+    public val maxPollInterval: Duration
+    public val fetchMaxWait: Duration
+
     init {
+        val options = configure.options(Options())
+        autoOffsetReset = options.autoOffsetReset
+        maxPollRecords = options.maxPollRecords
+        sessionTimeout = options.sessionTimeout
+        maxPollInterval = options.maxPollInterval
+        fetchMaxWait = options.fetchMaxWait
         require(groupId.matches(Regex("[A-Za-z0-9._-]{1,249}")) && groupId != "." && groupId != "..") {
             "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
         }

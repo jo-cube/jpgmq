@@ -26,7 +26,7 @@ internal class AdmissionTest : StorageFixture() {
                     return pool.connection
                 }
             }
-            Publisher(probe, PublisherConfig(maxBlock = timeout)).use { p ->
+            Publisher(probe, PublisherConfig { maxBlock = timeout }).use { p ->
                 Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
                     source.connection.use { gate ->
                         gate.autoCommit = false

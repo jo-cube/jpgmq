@@ -13,8 +13,8 @@ internal class TopicStorageTest : StorageFixture() {
         db.execute("UPDATE jpgmq.heads SET next_offset=9 WHERE partition_id=1")
         assertEquals(topic, create(c))
         for (other in listOf(
-            c.copy(partitions = 2), c.copy(retention = Duration.ofMillis(1)), c.copy(keyLookup = false),
-            c.copy(partitioner = Partitioner.MURMUR3), c.copy(compression = Compression.OFF),
+            TopicConfig(c.name, 2), TopicConfig(c.name, c.partitions) { retention = Duration.ofMillis(1) }, TopicConfig(c.name, c.partitions) { keyLookup = false },
+            TopicConfig(c.name, c.partitions) { partitioner = Partitioner.MURMUR3 }, TopicConfig(c.name, c.partitions) { compression = Compression.OFF },
         )) assertThrows(IllegalArgumentException::class.java) { create(other) }
         assertEquals(listOf("0", "9", "0", "0"), db.query("SELECT next_offset FROM jpgmq.heads ORDER BY partition_id"))
         assertThrows(SQLException::class.java) { db.execute("UPDATE jpgmq.heads SET next_offset=-1") }
@@ -31,7 +31,7 @@ internal class TopicStorageTest : StorageFixture() {
         assertEquals("l", scalar("SELECT attcompression FROM pg_attribute WHERE attrelid='${log}_0'::regclass AND attname='vals'"))
         source.connection.use {
             it.autoCommit = false
-            val temp = Jpgmq.createTopic(it, TopicConfig("temporary", 2, compression = Compression.OFF))
+            val temp = Jpgmq.createTopic(it, TopicConfig("temporary", 2) { compression = Compression.OFF })
             it.rollback()
             assertEquals("t", scalar("SELECT to_regclass('jpgmq.log_${temp.id}') IS NULL"))
             assertEquals("0", scalar("SELECT count(*) FROM jpgmq.heads WHERE topic_id=${temp.id}"))
@@ -42,7 +42,7 @@ internal class TopicStorageTest : StorageFixture() {
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
             repeat(3) { index ->
                 val config = TopicConfig("concurrent-$index", 1)
-                val next = if (index == 0) config else config.copy(partitions = 2)
+                val next = if (index == 0) config else TopicConfig(config.name, 2)
                 source.connection.use {
                     it.autoCommit = false
                     val first = Jpgmq.createTopic(it, config)
@@ -83,7 +83,7 @@ internal class TopicStorageTest : StorageFixture() {
             assertEquals("0A000", e.sqlState)
             assertTrue("Compression.OFF" in e.message!!, e.message)
             c.rollback()
-            Jpgmq.createTopic(fault, config.copy(compression = Compression.OFF))
+            Jpgmq.createTopic(fault, TopicConfig(config.name, 1) { compression = Compression.OFF })
             c.commit()
         }
     }

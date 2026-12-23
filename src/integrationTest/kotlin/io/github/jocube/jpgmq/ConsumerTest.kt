@@ -18,7 +18,10 @@ internal fun StorageFixture.consumer(
     group: String = "workers",
     limit: Int = 500,
     start: AutoOffsetReset = AutoOffsetReset.EARLIEST,
-): Consumer = Consumer(pool, ConsumerConfig(group, start, limit)).also { it.subscribe(topic) }
+): Consumer = Consumer(pool, ConsumerConfig(group) {
+    autoOffsetReset = start
+    maxPollRecords = limit
+}).also { it.subscribe(topic) }
 
 internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) {
     Publisher(source).use { producer ->
@@ -80,7 +83,7 @@ internal class ConsumerTest : StorageFixture() {
 
     @Test fun `a low fetch wait caps repeated empty reads`() {
         val pool = Intercept(source)
-        Consumer(pool, ConsumerConfig("quiet", fetchMaxWait = Duration.ofMillis(5))).use { c ->
+        Consumer(pool, ConsumerConfig("quiet") { fetchMaxWait = Duration.ofMillis(5) }).use { c ->
             c.subscribe(topic)
             c.poll(ZERO)
             pool.calls.set(0)

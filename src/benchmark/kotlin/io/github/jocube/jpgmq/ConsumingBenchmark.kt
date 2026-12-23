@@ -77,11 +77,11 @@ private class PathRun(
 
     private fun topic(name: String): Topic = pool.connection.use { c ->
         c.autoCommit = false
-        Jpgmq.createTopic(c, TopicConfig(name, 8, retention = Duration.ofDays(7))).also { c.commit() }
+        Jpgmq.createTopic(c, TopicConfig(name, 8) { retention = Duration.ofDays(7) }).also { c.commit() }
     }
 
     private fun reader(t: Topic): Consumer =
-        Consumer(consumerPool, ConsumerConfig("$prefix-g${serial++}", AutoOffsetReset.EARLIEST)).also { it.subscribe(t) }
+        Consumer(consumerPool, ConsumerConfig("$prefix-g${serial++}") { autoOffsetReset = AutoOffsetReset.EARLIEST }).also { it.subscribe(t) }
 
     private fun poll(c: Consumer, wait: Duration) = c.poll(wait)
     private fun rows(b: ConsumerBatch): List<ConsumerRecord> = b

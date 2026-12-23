@@ -18,8 +18,8 @@ final class JavaDeliveryTest extends StorageFixture {
             topic = Jpgmq.createTopic(c, new TopicConfig("java", 1));
             c.commit();
         }
-        try (var publisher = new Publisher(pool, new PublisherConfig(Duration.ZERO));
-             var consumer = new Consumer(pool, new ConsumerConfig("java", AutoOffsetReset.EARLIEST))) {
+        try (var publisher = new Publisher(pool, new PublisherConfig(o -> o.setLinger(Duration.ZERO)));
+             var consumer = new Consumer(pool, new ConsumerConfig("java", o -> o.setAutoOffsetReset(AutoOffsetReset.EARLIEST)))) {
             consumer.subscribe(topic);
             try {
                 publisher.publish(new PublishRecord(topic, null));

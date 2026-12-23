@@ -17,11 +17,14 @@ import java.util.concurrent.TimeoutException
 
 internal class SendTest : StorageFixture() {
     private fun item(n: Int = 0) = PublishRecord(topic, byteArrayOf(n.toByte()), partition = 0)
-    private val linger = PublisherConfig(linger = Duration.ofSeconds(20))
+    private fun waiting(change: PublisherConfig.Options.() -> Unit = {}) = PublisherConfig {
+        linger = Duration.ofSeconds(20)
+        change()
+    }
 
     @Test fun `batching snapshots records and wakes by bytes count or flush`() {
         val probe = Intercept(source)
-        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+        Publisher(probe, waiting { batchSize = 130 }).use { p ->
             val bytes = byteArrayOf(1)
             val first = p.send(PublishRecord(topic, bytes, partition = 0))
             bytes[0] = 2
@@ -32,7 +35,7 @@ internal class SendTest : StorageFixture() {
             val large = p.send(PublishRecord(topic, ByteArray(200)))
             large.get(6, SECONDS)
         }
-        Publisher(probe, linger.copy(batchSize = MIB)).use { p ->
+        Publisher(probe, waiting { batchSize = MIB }).use { p ->
             val records = List(500) { p.send(PublishRecord(topic, null, partition = it % 2)) }
             assertEquals(249L, records.last().get(6, SECONDS).offset)
             val pending = p.send(item())
@@ -54,7 +57,7 @@ internal class SendTest : StorageFixture() {
             }
         }
         val gate = Gate(pool)
-        Publisher(gate, PublisherConfig(linger = Duration.ZERO)).use { p ->
+        Publisher(gate, PublisherConfig { linger = Duration.ZERO }).use { p ->
             val receipt = p.send(item())
             val flush = FutureTask { p.flush() }
             try {
@@ -75,7 +78,10 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `a callback can refill a one record buffer using one connection`() {
         oneSlot(source).use { pool ->
-            val config = PublisherConfig(linger = Duration.ZERO, bufferMemory = 65)
+            val config = PublisherConfig {
+                linger = Duration.ZERO
+                bufferMemory = 65
+            }
             Publisher(pool, config).use { p ->
                 val done = CompletableFuture<Long>()
                 val first = p.send(item()) { _, error ->
@@ -98,7 +104,7 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `callbacks and chained stages can await siblings flush and close`() {
         val probe = Intercept(source)
-        Publisher(probe, linger).use { p ->
+        Publisher(probe, waiting()).use { p ->
             val done = CompletableFuture<Long>()
             lateinit var other: SendFuture
             val a = p.send(item()) { _, _ ->
@@ -126,7 +132,10 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `capacity includes in flight messages and waiter resumes`() {
         val gate = Gate(source)
-        Publisher(gate, PublisherConfig(bufferMemory = 65, linger = Duration.ZERO)).use { p ->
+        Publisher(gate, PublisherConfig {
+            bufferMemory = 65
+            linger = Duration.ZERO
+        }).use { p ->
             val first = p.send(item())
             gate.entered.pass()
             try {
@@ -149,7 +158,10 @@ internal class SendTest : StorageFixture() {
                 gates.getOrNull(calls.get() - 1)?.execute(connection, statement) ?: statement.executeQuery()
         }
         val second = PublishRecord(other, byteArrayOf(1))
-        Publisher(probe, linger.copy(bufferMemory = 260, batchSize = 130)).use { p ->
+        Publisher(probe, waiting {
+            bufferMemory = 260
+            batchSize = 130
+        }).use { p ->
             try {
                 // Hold 130 bytes in flight, then fill the rest with two lingering topics.
                 val first = p.send(PublishRecord(topic, ByteArray(66), partition = 0))
@@ -172,7 +184,10 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `capacity timeouts and invalid sends leave queue healthy`() {
         val gate = Gate(source)
-        Publisher(gate, PublisherConfig(bufferMemory = 65, maxBlock = Duration.ZERO)).use { p ->
+        Publisher(gate, PublisherConfig {
+            bufferMemory = 65
+            maxBlock = Duration.ZERO
+        }).use { p ->
             val first = p.send(item())
             gate.entered.pass()
             try {
@@ -190,7 +205,7 @@ internal class SendTest : StorageFixture() {
             override fun execute(connection: Connection, statement: PreparedStatement) =
                 gates[calls.get() - 1].execute(connection, statement)
         }
-        Publisher(probe, linger).use { p ->
+        Publisher(probe, waiting()).use { p ->
             try {
                 val a = p.send(item())
                 val prefix = CompletableFuture<Unit>()
@@ -211,7 +226,7 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `drain closes executing and queued batch`() {
         val gate = Gate(source)
-        val p = Publisher(gate, linger.copy(batchSize = 65))
+        val p = Publisher(gate, waiting { batchSize = 65 })
         val a = p.send(item())
         gate.entered.pass()
         val b = p.send(item())
@@ -228,7 +243,7 @@ internal class SendTest : StorageFixture() {
 
     @Test fun `deadline distinguishes executing and queued work then joins`() {
         val gate = Gate(source)
-        val p = Publisher(gate, linger.copy(batchSize = 65))
+        val p = Publisher(gate, waiting { batchSize = 65 })
         val a = p.send(item())
         gate.entered.pass()
         val b = p.send(item())
@@ -253,7 +268,7 @@ internal class SendTest : StorageFixture() {
                 return result
             }
         }
-        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+        Publisher(probe, waiting { batchSize = 130 }).use { p ->
             val records = List(6) {
                 // Delimit the three fault injections even if the sender is still executing.
                 if (it == 2 || it == 4) runCatching { p.flush(Duration.ZERO) }.onFailure { e ->
@@ -329,7 +344,7 @@ internal class SendTest : StorageFixture() {
             override fun execute(connection: Connection, statement: PreparedStatement) =
                 gates[calls.get() - 1].execute(connection, statement)
         }
-        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+        Publisher(probe, waiting { batchSize = 130 }).use { p ->
             try {
                 val cold = p.send(item())
                 val hot = p.send(PublishRecord(other, ByteArray(100)))
@@ -360,7 +375,7 @@ internal class SendTest : StorageFixture() {
                 return statement.executeQuery()
             }
         }
-        Publisher(probe, linger).use { p ->
+        Publisher(probe, waiting()).use { p ->
             val a = p.send(item())
             val b = p.send(PublishRecord(other, null))
             val c = p.send(item())

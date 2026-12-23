@@ -7,13 +7,27 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-public data class PublisherConfig @JvmOverloads constructor(
-    public val linger: Duration = Duration.ofMillis(5),
-    public val bufferMemory: Long = 32L * MIB,
-    public val maxBlock: Duration = Duration.ofMinutes(1),
-    public val batchSize: Int = 16 * 1024,
+public class PublisherConfig @JvmOverloads constructor(
+    configure: Configure<Options> = Configure {},
 ) {
+    public class Options internal constructor() {
+        public var linger: Duration = Duration.ofMillis(5)
+        public var bufferMemory: Long = 32L * MIB
+        public var maxBlock: Duration = Duration.ofMinutes(1)
+        public var batchSize: Int = 16 * 1024
+    }
+
+    public val linger: Duration
+    public val bufferMemory: Long
+    public val maxBlock: Duration
+    public val batchSize: Int
+
     init {
+        val options = configure.options(Options())
+        linger = options.linger
+        bufferMemory = options.bufferMemory
+        maxBlock = options.maxBlock
+        batchSize = options.batchSize
         require(bufferMemory > 0 && batchSize in 1..MAX_CALL_BYTES)
         require(linger.toNanos() >= 0 && maxBlock.toNanos() >= 0)
     }

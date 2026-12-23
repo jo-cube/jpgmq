@@ -5,7 +5,7 @@ statement and network timeouts. Use the same durable primary as the publisher.
 The application closes the pool after closing its handles.
 
 ```kotlin
-Consumer(pool, ConsumerConfig("invoices", AutoOffsetReset.EARLIEST)).use { reader ->
+Consumer(pool, ConsumerConfig("invoices") { autoOffsetReset = AutoOffsetReset.EARLIEST }).use { reader ->
     reader.subscribe(topic)
     val batch = reader.poll(Duration.ofSeconds(5))
     for (record in batch) process(record)
@@ -20,7 +20,7 @@ The enclosing method can declare SQLException, InterruptedException and
 TimeoutException for the following example.
 
 ```java
-try (var reader = new Consumer(pool, new ConsumerConfig("invoices", AutoOffsetReset.EARLIEST))) {
+try (var reader = new Consumer(pool, new ConsumerConfig("invoices", o -> o.setAutoOffsetReset(AutoOffsetReset.EARLIEST)))) {
     reader.subscribe(topic);
     var batch = reader.poll(Duration.ofSeconds(5));
     if (!batch.isEmpty()) reader.commit(batch, connection -> storeResults(connection, batch));

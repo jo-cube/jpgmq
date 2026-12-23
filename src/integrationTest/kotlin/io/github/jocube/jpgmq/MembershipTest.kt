@@ -11,7 +11,7 @@ import javax.sql.DataSource
 
 internal class MembershipTest : StorageFixture() {
     private fun group(reset: AutoOffsetReset = AutoOffsetReset.LATEST) =
-        Membership(source, ConsumerConfig("workers", reset), topic)
+        Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, topic)
 
     private fun owned(m: Member) = scalar("SELECT count(*) FROM jpgmq.assignments WHERE member_id='${m.id}'").toInt()
 
@@ -51,7 +51,7 @@ internal class MembershipTest : StorageFixture() {
         val b = group(AutoOffsetReset.EARLIEST).join()
         assertEquals(4, owned(b))
         db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=0")
-        Membership(source, ConsumerConfig("new", AutoOffsetReset.EARLIEST), topic).join()
+        Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic).join()
         assertEquals(listOf("1", "1"), db.query("SELECT position FROM jpgmq.consumer_lag WHERE partition=0"))
     }
 
@@ -87,7 +87,7 @@ internal class MembershipTest : StorageFixture() {
                 return source.connection
             }
         }
-        val config = ConsumerConfig("workers", maxPollInterval = Duration.ofSeconds(2))
+        val config = ConsumerConfig("workers") { maxPollInterval = Duration.ofSeconds(2) }
         val state = Consumption(pool, config, topic)
         state.fetch()
         val original = scalar("SELECT lease_until FROM jpgmq.members")
