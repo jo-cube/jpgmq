@@ -31,7 +31,8 @@ internal class Consumption(
     private var pending: Change? = null
 
     private fun reset() {
-        epoch = null
+        // Invalidate every token. Only dropped deliveries make a bare commit unsafe.
+        epoch = if (epoch == null || positions.values.any { it.delivered > it.saved }) null else Any()
         readFailure = null
         buffered.clear()
         staged = false
@@ -50,8 +51,8 @@ internal class Consumption(
     fun leave() {
         val current = member ?: return
         member = null
-        positions.clear()
         reset()
+        positions.clear()
         group.rebalance(current)
     }
 
@@ -78,8 +79,8 @@ internal class Consumption(
                     val seen = page.positions[p]
                     seen == null || old.generation != seen.generation || old.saved != seen.saved
                 }) {
-                positions.clear()
                 reset()
+                positions.clear()
                 return@repeat
             }
             for ((p, seen) in page.positions) {
@@ -160,7 +161,9 @@ internal class Consumption(
         val current = checkNotNull(member)
         val target = position ?: source.borrow { boundary(it, current.topic, p, beginning) }
         require(target >= 0) { "Negative position." }
+        val caughtUp = cursor.delivered == cursor.saved
         save(Change(current, listOf(Move(p, cursor.generation, cursor.saved, target))))
+        if (caughtUp) cursor.delivered = target
         reset()
     }
 

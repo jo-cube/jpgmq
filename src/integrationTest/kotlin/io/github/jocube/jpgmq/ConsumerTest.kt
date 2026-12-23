@@ -30,6 +30,25 @@ internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) 
 internal class ConsumerTest : StorageFixture() {
     private fun saved(p: Int = 0) = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=$p").toLong()
 
+    @Test fun `commit after durable seek is local unless a delivery was discarded`() {
+        publish(4)
+        val pool = Intercept(source)
+        consumer(pool).use { c ->
+            val first = c.poll(ZERO)
+            c.commit()
+            c.seek(0, 1)
+            pool.calls.set(0)
+            c.commit()
+            assertEquals(0, pool.calls.get())
+            assertEquals(1L, saved())
+            assertThrows(CommitException::class.java) { c.commit(first) }
+            c.commit()
+            c.poll(ZERO)
+            c.seek(0, 0)
+            assertThrows(CommitException::class.java) { c.commit() }
+        }
+    }
+
     @Test fun `poll and cumulative commit cost one statement each and duplicates are local`() {
         val pool = Intercept(source)
         publish(7)
