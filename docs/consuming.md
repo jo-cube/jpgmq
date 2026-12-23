@@ -13,6 +13,20 @@ Consumer(pool, ConsumerConfig("invoices", AutoOffsetReset.EARLIEST)).use { reade
 }
 ```
 
+Java callers can use the same defaults and catch SQLException, including
+ExpiredMessagesException and CommitException. The effects overload takes a
+ConsumerEffects lambda that can call JDBC and throw SQLException directly.
+The enclosing method can declare SQLException, InterruptedException and
+TimeoutException for the following example.
+
+```java
+try (var reader = new Consumer(pool, new ConsumerConfig("invoices", AutoOffsetReset.EARLIEST))) {
+    reader.subscribe(topic);
+    var batch = reader.poll(Duration.ofSeconds(5));
+    if (!batch.isEmpty()) reader.commit(batch, connection -> storeResults(connection, batch));
+}
+```
+
 Subscribe once to one Topic. The first poll joins the group. Group names
 use the topic name rules. The first join saves every partition's starting
 position before delivery. The default LATEST skips existing messages.

@@ -8,6 +8,8 @@ import javax.sql.DataSource
 
 public object Jpgmq {
     /** Initializes jpgmq using borrowed connections; the caller retains ownership of [dataSource]. */
+    @JvmStatic
+    @Throws(SQLException::class)
     public fun initialize(dataSource: DataSource) {
         dataSource.connection.useBorrowed { connection ->
             val product = connection.metaData.databaseProductName
@@ -38,6 +40,8 @@ public object Jpgmq {
     }
 
     /** Creates storage in the caller's transaction or verifies an existing definition. */
+    @JvmStatic
+    @Throws(SQLException::class)
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
         require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
         val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup"

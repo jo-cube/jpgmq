@@ -7,7 +7,7 @@ import java.util.concurrent.Future
 
 public class Header(public val name: String, public val value: ByteArray)
 
-public class PublishRecord(
+public class PublishRecord @JvmOverloads constructor(
     public val topic: Topic,
     public val value: ByteArray?,
     public val key: ByteArray? = null,

@@ -36,9 +36,10 @@ public class Maintenance @JvmOverloads constructor(
         }
     }
 
+    @Throws(TimeoutException::class, InterruptedException::class)
     override fun close(): Unit = close(Duration.ofSeconds(30))
 
-    @Throws(TimeoutException::class)
+    @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative)
         stop.countDown()

@@ -2,10 +2,12 @@ package io.github.jocube.jpgmq
 
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
-public data class PublisherConfig(
+public data class PublisherConfig @JvmOverloads constructor(
     public val linger: Duration = Duration.ofMillis(5),
     public val bufferMemory: Long = 32L * MIB,
     public val maxBlock: Duration = Duration.ofMinutes(1),
@@ -25,7 +27,11 @@ public class SendFuture internal constructor(
     public override fun cancel(mayInterruptIfRunning: Boolean): Boolean = false
     public override fun isCancelled(): Boolean = false
     public override fun isDone(): Boolean = result.isDone
+
+    @Throws(ExecutionException::class, InterruptedException::class)
     public override fun get(): PublishedRecord = result.get()[index]
+
+    @Throws(ExecutionException::class, InterruptedException::class, TimeoutException::class)
     public override fun get(timeout: Long, unit: TimeUnit): PublishedRecord = result.get(timeout, unit)[index]
 
     /** Each observer gets an independent stage. Even a blocking inline continuation cannot hold up another observer. */

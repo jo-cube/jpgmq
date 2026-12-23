@@ -26,6 +26,12 @@ Publisher(pool).use { producer ->
 }
 ```
 
+Java callers can use `Jpgmq.initialize(pool)`, `Jpgmq.createTopic(c, new TopicConfig("events", 4))`
+and `new PublishRecord(topic, bytes)`. Constructors accept trailing defaults.
+Handle PublicationException for rejected or uncertain writes and
+PublishInterruptedException for interrupted waits. The blocking flush and
+close methods declare TimeoutException and InterruptedException.
+
 One call takes one topic and returns offsets in input order. The immediate
 overloads wait for an independent auto-commit statement on a library thread.
 Use a writable READ COMMITTED pool with auto-commit on. Configure finite

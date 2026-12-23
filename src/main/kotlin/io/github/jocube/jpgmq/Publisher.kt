@@ -95,8 +95,10 @@ public class Publisher @JvmOverloads constructor(
         throw failed(error)
     }
 
+    @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record)).single()
 
+    @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(records: List<PublishRecord>): List<PublishedRecord> {
         val messages = prepare(records)
         val work = Work()
@@ -128,6 +130,7 @@ public class Publisher @JvmOverloads constructor(
     }
 
     /** The returned offsets remain provisional until the caller commits. */
+    @Throws(PublicationException::class)
     public fun publish(connection: Connection, records: List<PublishRecord>): List<PublishedRecord> {
         val messages = prepare(records)
         lock.withLock { ensureOpen(); callers++ }
@@ -185,6 +188,7 @@ public class Publisher @JvmOverloads constructor(
     private var executing: Batch? = null
 
     @JvmOverloads
+    @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
         val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
         if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
@@ -257,6 +261,7 @@ public class Publisher @JvmOverloads constructor(
 
     /** Waits for the admitted prefix. Individual storage outcomes belong to the receipts. */
     @JvmOverloads
+    @Throws(TimeoutException::class, InterruptedException::class)
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
         val nanos = timeout.toNanos()
         val result = lock.withLock {
@@ -273,8 +278,10 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
+    @Throws(TimeoutException::class, InterruptedException::class)
     public override fun close(): Unit = close(Duration.ofSeconds(30))
 
+    @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         var left = timeout.toNanos()
         require(left >= 0)

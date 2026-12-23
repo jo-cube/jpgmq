@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.slf4j.LoggerFactory
 import java.sql.Connection
+import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -13,6 +14,12 @@ import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
 public class WakeupException internal constructor() : RuntimeException("Consumer woken up.")
+
+/** Synchronous application work inside the consumer's acknowledgement transaction. */
+public fun interface ConsumerEffects {
+    @Throws(SQLException::class)
+    public fun apply(connection: Connection)
+}
 
 public class Consumer(
     private val dataSource: DataSource,
@@ -47,7 +54,7 @@ public class Consumer(
     }
 
     /** Zero performs one immediate attempt. Waiting between attempts holds no connection. */
-    @Throws(InterruptedException::class)
+    @Throws(InterruptedException::class, SQLException::class)
     public fun poll(timeout: Duration): ConsumerBatch = exclusive {
         require(!timeout.isNegative)
         val end = if (timeout.isZero) null else System.nanoTime() + timeout.toNanos()
@@ -109,12 +116,15 @@ public class Consumer(
         changed.signalAll()
     }
 
+    @Throws(CommitException::class)
     public fun commit(): Unit = write { commit(null) }
 
+    @Throws(CommitException::class)
     public fun commit(batch: ConsumerBatch): Unit = write { commit(batch) }
 
     /** Run effects on this thread. The worker owns the connection outside the block. */
-    public fun commit(batch: ConsumerBatch, block: (Connection) -> Unit): Unit = exclusive {
+    @Throws(SQLException::class)
+    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = exclusive {
         val offered = CompletableFuture<Connection>()
         val returned = CompletableFuture<Unit>()
         val task = lock.withLock {
@@ -136,10 +146,13 @@ public class Consumer(
         task.result()
     }
 
+    @Throws(SQLException::class)
     public fun seek(partition: Int, offset: Long): Unit = write { seek(partition, offset, false) }
 
+    @Throws(SQLException::class)
     public fun seekToBeginning(partition: Int): Unit = write { seek(partition, null, true) }
 
+    @Throws(SQLException::class)
     public fun seekToEnd(partition: Int): Unit = write { seek(partition, null, false) }
 
     private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
@@ -171,9 +184,10 @@ public class Consumer(
         return future
     }
 
+    @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     override fun close(): Unit = close(Duration.ofSeconds(30))
 
-    @Throws(TimeoutException::class)
+    @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative)
         val end = System.nanoTime() + timeout.toNanos()

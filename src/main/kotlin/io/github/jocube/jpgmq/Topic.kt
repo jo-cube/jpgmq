@@ -6,7 +6,7 @@ public enum class Partitioner { MURMUR2, MURMUR3 }
 
 public enum class Compression { LZ4, OFF }
 
-public data class TopicConfig(
+public data class TopicConfig @JvmOverloads constructor(
     public val name: String,
     public val partitions: Int,
     public val retention: Duration = Duration.ofDays(7),

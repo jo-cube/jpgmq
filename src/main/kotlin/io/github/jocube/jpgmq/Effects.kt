@@ -18,8 +18,8 @@ internal class Effects {
     private val owner = Thread.currentThread()
     private var open = true
 
-    fun run(c: Connection, block: (Connection) -> Unit) {
-        try { block(wrap(c) as Connection) } finally { open = false }
+    fun run(c: Connection, block: ConsumerEffects) {
+        try { block.apply(wrap(c) as Connection) } finally { open = false }
     }
 
     private fun wrap(target: Any?): Any? {
