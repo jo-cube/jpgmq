@@ -1,5 +1,8 @@
 # Consuming topics
 
+Subscribing starts [automatic cleanup](cleanup.md) unless you set
+`automaticCleanup = false`. A paused consumer stays subscribed.
+
 Use a writable READ COMMITTED pool with either auto-commit setting and finite pool,
 statement and network timeouts. Use the same durable primary as the publisher.
 The application closes the pool after closing its handles.

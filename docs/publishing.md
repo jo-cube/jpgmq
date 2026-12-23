@@ -5,7 +5,7 @@ Call `Jpgmq.initialize(dataSource)` to install the schema. The application owns 
 Use `Jpgmq.createTopic(connection, TopicConfig("events", 4))` with auto-commit
 disabled. Commit to keep the topic or roll back to discard its tables.
 Reopening requires an identical definition. Retention defaults to seven days.
-Run [maintenance](cleanup.md) to expire closed segments. The server must support the
+Publishers share [automatic cleanup](cleanup.md) by default. The server must support the
 default LZ4 compression or the application must choose `Compression.OFF`.
 
 ```kotlin

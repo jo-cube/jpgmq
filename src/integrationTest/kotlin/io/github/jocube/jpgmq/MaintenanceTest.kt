@@ -187,7 +187,7 @@ internal class MaintenanceTest : StorageFixture() {
         publish()
         due()
         Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
-            Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
+            Maintenance(object : javax.sql.DataSource by source {}, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
                 eventually { scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL") == "1" }
             }
         }

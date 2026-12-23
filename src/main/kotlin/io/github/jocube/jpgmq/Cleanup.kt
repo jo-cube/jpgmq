@@ -17,7 +17,6 @@ internal class CleanupRegistry(
     private val start: (Runnable) -> Thread = { task ->
         Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-maintenance").start(task)
     },
-    private val schedule: () -> CleanupSchedule = { CleanupSchedule() },
 ) {
     private val lock = ReentrantLock()
     private val workers = IdentityHashMap<DataSource, Worker>()
@@ -72,8 +71,9 @@ internal class CleanupRegistry(
         val clients = mutableListOf<Client>()
         var explicit: Client? = null
 
+        private val plan = CleanupSchedule()
+
         override fun run() {
-            val plan = schedule()
             var next = System.nanoTime() + plan.startDelay()
             while (true) {
                 val config = lock.withLock {
@@ -92,7 +92,11 @@ internal class CleanupRegistry(
                         val left = next - System.nanoTime()
                         if (left <= 0) break
                         // Also collect abandoned handles during a long rights backoff.
-                        changed.awaitNanos(minOf(left, Duration.ofSeconds(5).toNanos()))
+                        try { changed.awaitNanos(minOf(left, Duration.ofSeconds(5).toNanos())) }
+                        catch (_: InterruptedException) {
+                            // An interrupted driver must not strand the identity in
+                            // the registry. Only client retirement stops this loop.
+                        }
                     }
                     explicit?.config
                 }
@@ -114,8 +118,8 @@ internal fun automaticCleanup(source: DataSource, registry: CleanupRegistry = cl
 // Per-worker feedback. The server still owns row budgets, retry times
 // and every decision about which offsets it is safe to clean.
 internal class CleanupSchedule(
-    private val goalMillis: Int = 100,
-    private val rest: Int = 3,
+    private val goalMillis: Int = 250,
+    private val rest: Int = 10,
     private val timeout: Duration = Duration.ofSeconds(2),
     private val clock: () -> Long = System::nanoTime,
     private val pass: (DataSource, Long, Duration, Int) -> CleanupPass? = ::cleanupPass,
@@ -126,7 +130,8 @@ internal class CleanupSchedule(
     private var denied = false
     private var reportAt = clock() + REPORT
     private var retryAt = clock()
-    private var failures = 0
+    private var unavailable = false
+    private val warned = mutableSetOf<Long>()
     private var multiplier = rest
 
     fun startDelay(): Long = jitter(1000, 5000)
@@ -139,14 +144,18 @@ internal class CleanupSchedule(
         try {
             if (started - reportAt >= 0 && !denied) {
                 reportAt = started + REPORT
-                report(source, limit)
+                warned.clear()
+                try { report(source, limit) } catch (error: Exception) {
+                    // Inspection grants are independent of the right to clean.
+                    warning("Cannot inspect jpgmq.cleanup. Check SELECT permission and connectivity. ${error.message}")
+                }
                 return restAfter(started)
             }
             val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis)
             if (step != null) {
                 after = step.id
                 if (step.failure?.startsWith("42501") == true) return missingRights()
-                if (step.failure != null && failures == 0) {
+                if (step.failure != null && warned.add(step.id)) {
                     warning("Cleanup failed for topic ${step.id}. Check jpgmq.cleanup. ${step.failure}")
                 }
                 step.waiting?.let { pending ->
@@ -155,12 +164,13 @@ internal class CleanupSchedule(
                 }
             }
             denied = false
-            failures = if (step?.failure == null) 0 else failures + 1
+            unavailable = false
             if (step == null) return idle
             return if (config == null) restAfter(started) else 0
         } catch (error: Exception) {
             if (error is SQLException && error.sqlState == "42501") return missingRights()
-            if (failures++ == 0) warning("Cleanup unavailable. Will retry. ${error.message}")
+            if (!unavailable) warning("Cleanup unavailable. Will retry. ${error.message}")
+            unavailable = true
             return idle
         }
     }

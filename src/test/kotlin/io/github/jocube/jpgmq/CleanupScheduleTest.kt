@@ -13,19 +13,21 @@ internal class CleanupScheduleTest {
         var waiting = 100.0
         var cost = 50L
         val schedule = CleanupSchedule(clock = { clock }, pass = { _, _, timeout, aim ->
-            assertEquals(100, aim)
+            assertEquals(250, aim)
             assertTrue(timeout.toMillis() > aim)
             clock += MILLISECONDS.toNanos(cost)
             CleanupPass(1, waiting, null)
         })
         fun next() = MILLISECONDS.convert(Duration.ofNanos(schedule.run(pool, null)))
-        assertEquals(150L, next())
+        assertEquals(500L, next())
         cost = 200L
-        assertEquals(600L, next())
-        waiting++
-        assertEquals(200L, next())
+        assertEquals(2000L, next())
+        for (pause in listOf(1000L, 400L, 200L, 200L)) {
+            waiting++
+            assertEquals(pause, next())
+        }
         waiting--
-        assertEquals(600L, next())
+        assertEquals(2000L, next())
         repeat(100) { assertTrue(schedule.startDelay() in 1_000_000_000L..5_000_000_000L) }
     }
 

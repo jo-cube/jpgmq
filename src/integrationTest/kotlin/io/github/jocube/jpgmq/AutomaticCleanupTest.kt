@@ -138,8 +138,22 @@ internal class AutomaticCleanupTest : StorageFixture() {
                 p.publish(PublishRecord(topic, byteArrayOf(1), byteArrayOf(2)))
             }
             due()
-            eventually {
-                scalar("SELECT count(*) FROM jpgmq.compaction WHERE topic='later' AND compacted_to=1 AND expired_to=1") == "1"
+            other.connection.use { watch ->
+                watch.createStatement().use { s ->
+                    s.execute("""
+                        CREATE FUNCTION compacted() RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN NOTIFY compacted; RETURN NEW; END $$;
+                        CREATE TRIGGER compacted AFTER UPDATE OF expired_to ON jpgmq.floors
+                            FOR EACH ROW WHEN (NEW.expired_to=1) EXECUTE FUNCTION compacted();
+                        LISTEN compacted
+                    """)
+                    fun done() = s.executeQuery("SELECT expired_to=1 AND compacted_to=1 FROM jpgmq.compaction WHERE topic='later'")
+                        .use { it.next() && it.getBoolean(1) }
+                    if (!done()) {
+                        watch.unwrap(org.postgresql.PGConnection::class.java).getNotifications(12000)
+                        assertTrue(done())
+                    }
+                }
             }
         }
         source.assertReleased()
@@ -240,5 +254,50 @@ internal class AutomaticCleanupTest : StorageFixture() {
             plan.run(app, null)
             assertEquals("1", scalar("SELECT write_segment FROM jpgmq.topics"))
         } finally { db.executeAsAdmin("DROP OWNED BY $role; DROP ROLE $role") }
+    }
+
+    @Test fun `a new first handle during a final pass reuses the worker and the pool can close immediately`() {
+        val pool = oneSlot(source)
+        val gate = Gate(pool)
+        val first = Maintenance(gate)
+        val worker = cleanup.current(gate)!!
+        try {
+            gate.entered.pass()
+            assertThrows(TimeoutException::class.java) { first.close(ZERO) }
+            Publisher(gate).use {
+                assertSame(worker, cleanup.current(gate))
+                first.close()
+                gate.proceed.countDown()
+            }
+            pool.close()
+            assertFalse(worker.thread.isAlive)
+            assertNull(cleanup.current(gate))
+        } finally {
+            gate.proceed.countDown()
+            first.close()
+            pool.close()
+        }
+    }
+
+    @Test fun `a periodic diagnostic reports overdue work even if this worker never acquired the topic`() {
+        publish()
+        due()
+        var now = 0L
+        val lines = mutableListOf<String>()
+        val plan = CleanupSchedule(clock = { now }, warn = lines::add)
+        source.connection.use { lock ->
+            lock.autoCommit = false
+            lock.createStatement().use { it.execute("SELECT * FROM jpgmq.topics FOR UPDATE") }
+            repeat(2) { n ->
+                now += SECONDS.toNanos(300)
+                plan.run(source, null)
+                repeat(3) { plan.run(source, null) }
+                assertEquals(n + 1, lines.size)
+                assertTrue(lines.last().contains("events") && lines.last().contains("no recent worker"))
+            }
+            lock.rollback()
+        }
+        plan.run(source, null)
+        assertEquals("1", scalar("SELECT write_segment FROM jpgmq.topics"))
     }
 }

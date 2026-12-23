@@ -88,8 +88,8 @@ internal class CompactionTrafficTest : StorageFixture() {
                 connectionTimeout = 1500
                 validationTimeout = 500
             }).use { pool ->
-                Publisher(pool).use { publisher ->
-                    val workers = List(4) { Maintenance(pool, config) }
+                Publisher(pool, PublisherConfig { automaticCleanup = false }).use { publisher ->
+                    val workers = List(4) { Maintenance(object : javax.sql.DataSource by pool {}, config) }
                     try {
                         val end = System.nanoTime() + SECONDS.toNanos(5)
                         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->

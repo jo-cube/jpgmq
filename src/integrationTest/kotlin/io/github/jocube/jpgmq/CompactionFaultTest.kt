@@ -203,7 +203,7 @@ internal class CompactionFaultTest : CompactFixture() {
         db.execute("ALTER TABLE jpgmq.unavailable RENAME TO latest_${topic.id}")
         val config = MaintenanceConfig { interval = Duration.ofMillis(20) }
         Maintenance(source, config).use {
-            Maintenance(source, config).use {
+            Maintenance(object : javax.sql.DataSource by source {}, config).use {
                 eventually { scalar("SELECT first_segment FROM jpgmq.topics WHERE id=${other.id}") == "1" }
                 wake()
                 eventually { scalar("SELECT first_segment FROM $catalog") == "1" }

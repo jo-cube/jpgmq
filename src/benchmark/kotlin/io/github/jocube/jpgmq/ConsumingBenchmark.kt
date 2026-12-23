@@ -81,7 +81,7 @@ private class PathRun(
     }
 
     private fun reader(t: Topic): Consumer =
-        Consumer(consumerPool, ConsumerConfig("$prefix-g${serial++}") { autoOffsetReset = AutoOffsetReset.EARLIEST }).also { it.subscribe(t) }
+        Consumer(consumerPool, ConsumerConfig("$prefix-g${serial++}") { automaticCleanup = false; autoOffsetReset = AutoOffsetReset.EARLIEST }).also { it.subscribe(t) }
 
     private fun poll(c: Consumer, wait: Duration) = c.poll(wait)
     private fun rows(b: ConsumerBatch): List<ConsumerRecord> = b
@@ -92,7 +92,7 @@ private class PathRun(
     }
 
     private fun feed(t: Topic, n: Int, size: Int, sample: Sample? = null) {
-        val pub = Publisher(publisherPool)
+        val pub = Publisher(publisherPool, PublisherConfig { automaticCleanup = false })
         try {
             val width = if (size == 1) 8 else size
             for (base in 0 until n step width) {
@@ -108,7 +108,7 @@ private class PathRun(
 
     // Prepare eight equal-width rows per transaction outside the measured interval.
     private fun seed(t: Topic, n: Int, size: Int) {
-        val pub = Publisher(publisherPool)
+        val pub = Publisher(publisherPool, PublisherConfig { automaticCleanup = false })
         try {
             for (base in 0 until n step size * 8) {
                 val input = List(minOf(size * 8, n - base)) { i -> record(t, base + i, i / size) }

@@ -19,6 +19,7 @@ internal object DistanceSettings {
     fun initialize(pool: DataSource) = Jpgmq.initialize(pool)
     fun topic(name: String, partitions: Int) = TopicConfig(name, partitions)
     fun producer(packed: Boolean) = PublisherConfig {
+        automaticCleanup = false
         maxInFlightRequests = 5
         if (packed) {
             // Allow one full application window before flush, even for one topic.
@@ -26,7 +27,7 @@ internal object DistanceSettings {
             linger = java.time.Duration.ofSeconds(1)
         }
     }
-    fun reader(group: String) = ConsumerConfig(group) { autoOffsetReset = AutoOffsetReset.EARLIEST }
+    fun reader(group: String) = ConsumerConfig(group) { automaticCleanup = false; autoOffsetReset = AutoOffsetReset.EARLIEST }
     fun step(pool: DataSource) = maintain(pool)
     fun headsPerStep() = 256
 }
@@ -129,7 +130,7 @@ private class DistanceRun(
         val n = if (sample) 40000 else 4000
         if (sample) operations()
         val backlog = topic("backlog")
-        Publisher(direct).use { p -> repeat(n / 4000) { p.publish(List(4000) { record(backlog) }) } }
+        Publisher(direct, PublisherConfig { automaticCleanup = false }).use { p -> repeat(n / 4000) { p.publish(List(4000) { record(backlog) }) } }
         Consumer(pool, DistanceSettings.reader("drain")).use { c ->
             c.subscribe(backlog)
             val warm = c.poll(ZERO)
@@ -150,7 +151,7 @@ private class DistanceRun(
         for (packed in profiles) for (width in listOf(1, 20)) {
             val label = if (packed) "packed-$width" else "send-$width"
             val topics = List(width) { topic("$label-$it") }
-            val producer = if (mode == "defaults") PublisherConfig() else DistanceSettings.producer(packed)
+            val producer = if (mode == "defaults") PublisherConfig { automaticCleanup = false } else DistanceSettings.producer(packed)
             Publisher(pool, producer).use { p ->
                 fun window() {
                     val pending = List(4000) { p.send(record(topics[it % width])) }
@@ -163,7 +164,7 @@ private class DistanceRun(
             for (t in topics) check(number("SELECT next_offset FROM jpgmq.heads WHERE topic_id=${t.id}") == (n + 4000L) / width)
         }
         val ring = topic("ring", 1000)
-        Publisher(direct).use { it.publish(record(ring)) }
+        Publisher(direct, PublisherConfig { automaticCleanup = false }).use { it.publish(record(ring)) }
         sql("UPDATE jpgmq.topics SET opened_at='2000-01-01' WHERE id=${ring.id}")
         measure("rotate", 1000) {
             val step = DistanceSettings.headsPerStep()
@@ -178,7 +179,7 @@ private class DistanceRun(
     private fun operations() {
         val t = topic("ops", 4)
         val item = record(t)
-        Publisher(pool).use { p ->
+        Publisher(pool, PublisherConfig { automaticCleanup = false }).use { p ->
             p.publish(item)
             measure("single") { p.publish(item) }
             measure("batch", 500) { p.publish(List(500) { item }) }

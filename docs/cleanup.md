@@ -23,11 +23,12 @@ checks every five seconds when idle. Its interval and requestTimeout
 default to five and thirty seconds. Its passTarget defaults to one quarter
 of requestTimeout, rounded down to whole milliseconds with a minimum of one.
 
-Automatic cleanup targets 100 ms of database work with a separate two-second
-statement timeout. It returns the connection and rests three times as long
+Automatic cleanup targets 250 ms of database work with a separate two-second
+statement timeout. It returns the connection and rests ten times as long
 as the pass took, at least one millisecond. If outstanding offsets after a
-fold exceed the previous sample for that topic, it rests once the pass
-duration until a non-growing sample. This shares a busy connection but
+fold exceed the previous sample for that topic, the worker halves the rest multiplier
+with integer division (10, 5, 2, 1) down to one. The next non-growing
+sample restores ten. This shares a busy connection but
 cannot guarantee a latency bound. A single physical row, locks, checkout,
 cancellation or commit can exceed the target. A dedicated pool is useful
 for sustained backlogs and short consumer sessions.
