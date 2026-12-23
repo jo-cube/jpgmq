@@ -29,7 +29,10 @@ a time. Concurrent calls other than wakeup and close are errors.
 
 A commit certifies **all** deliveries through that batch. commit() includes
 everything delivered. Older or repeated commits within that run do nothing.
-After a crash, messages since the last saved position can repeat. Make
+After invalidation (including a rejection, unresolved write, failed block
+or seek), commit() fails with NOT_COMMITTED until a successful poll
+establishes a new delivery position. A timeout during a read does not
+establish a position. After a crash, messages since the last saved position can repeat. Make
 external operations idempotent. Use topic, partition and offset as identity.
 
 A joining consumer can take partitions immediately. A poll already in

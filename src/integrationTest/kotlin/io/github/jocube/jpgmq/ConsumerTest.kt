@@ -131,6 +131,9 @@ internal class ConsumerTest : StorageFixture() {
             consumer().use { b ->
                 assertEquals(2, b.poll(ZERO).size)
                 assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit(all) }.outcome)
+                repeat(2) {
+                    assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit() }.outcome)
+                }
                 assertEquals("0", scalar("SELECT sum(position) FROM jpgmq.assignments"))
                 assertEquals(2, a.poll(ZERO).size)
                 assertThrows(CommitException::class.java) { a.commit(all) }

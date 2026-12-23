@@ -19,7 +19,7 @@ internal class Consumption(
     private val group = Membership(source, config, topic)
     @Volatile private var member: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
-    private var epoch = Any()
+    private var epoch: Any? = Any()
     private val positions = mutableMapOf<Int, Cursor>()
     private val buffered = ArrayDeque<ConsumerRecord>()
     private var staged = false
@@ -28,7 +28,7 @@ internal class Consumption(
     private var pending: Change? = null
 
     private fun reset() {
-        epoch = Any()
+        epoch = null
         buffered.clear()
         staged = false
         for (cursor in positions.values) {
@@ -106,12 +106,13 @@ internal class Consumption(
             }
         }
         staged = false
-        return ConsumerBatch(records, epoch, positions.mapValues { it.value.delivered })
+        val token = epoch ?: Any().also { epoch = it }
+        return ConsumerBatch(records, token, positions.mapValues { it.value.delivered })
     }
 
     fun commit(batch: ConsumerBatch?) {
         if (batch != null && batch.ends.isEmpty()) return
-        if (batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
+        if (epoch == null || batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
         val moves = positions.mapNotNull { (p, cursor) ->
             val target = if (batch == null) cursor.delivered else batch.ends[p] ?: return@mapNotNull null
             if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)

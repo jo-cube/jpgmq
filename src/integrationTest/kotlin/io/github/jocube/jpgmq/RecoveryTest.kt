@@ -41,6 +41,7 @@ internal class RecoveryTest : StorageFixture() {
             faults.recoveries = 2
             assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
             assertEquals("2/1", state())
+            assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
             assertThrows(IllegalStateException::class.java) { c.seek(0, 0) }
             assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
             assertEquals(1L, c.poll(ZERO).single().offset)
