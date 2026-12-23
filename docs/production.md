@@ -50,7 +50,9 @@ Close and flush wait 30 seconds by default and accept a Duration override.
 For transaction pooling, keep each transaction on one backend. No runtime
 operation needs session state between transactions. Use pgJDBC
 `prepareThreshold=0` unless your pooler tracks protocol-level named
-prepared statements. Run migrations on a direct connection pool. The tests
+prepared statements. With a positive threshold, jpgmq prepares the read
+statement on first use so later reads can receive binary arrays sooner.
+This changes only the read statement. Run migrations on a direct connection pool. The tests
 rotate real sessions. Verify your actual pooler configuration before rollout.
 
 ## Distance and memory
@@ -64,8 +66,9 @@ connections. Only an idle publisher dispatches early at the byte target.
 Longer linger lets spare workers gather more of a burst before writing.
 
 Budget one fetch per consumer plus one crossing row (at most 4 MiB).
-The 4 MiB default allows several polls without reserving a large fraction
-of a modest heap per reader. Each record counts for at least 64 bytes.
+The 1 MiB default can cover several polls of small messages and matches
+the normal maximum row size. Try a larger budget on distant links with
+large records. Each record counts for at least 64 bytes.
 Allow extra space for pgJDBC, decoded arrays and headers, outstanding
 batches and partition maps. Each publisher charges its send buffer for
 payload, encoded headers and 64 bytes per message, including work in flight.
@@ -92,7 +95,7 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | Consumer groupId | group.id | required | Each independent subscription needs a distinct group. |
 | autoOffsetReset | auto.offset.reset | LATEST | Choose EARLIEST for first join from retained history. Expiry always requires a decision. |
 | maxPollRecords | max.poll.records | 500 | Trade commit frequency against processing time, up to 8,192. |
-| fetchMaxBytes | fetch.max.bytes | 4 MiB | Increase on distant links or reduce for many readers. |
+| fetchMaxBytes | fetch.max.bytes | 1 MiB | Increase on distant links or reduce for many readers. |
 | fetchMaxWait | fetch.max.wait.ms | 500 ms | Shorten idle polling pauses for quieter topics. |
 | sessionTimeout | session.timeout.ms | 45 s | Allow for network and pool delays or accelerate takeover. |
 | maxPollInterval | max.poll.interval.ms | 5 min | Match the slowest processing between polls. |

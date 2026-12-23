@@ -2,9 +2,33 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.postgresql.PGStatement
+import org.postgresql.ds.PGSimpleDataSource
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.Types
+import java.time.Duration
 
 internal class ReadPlanTest : StorageFixture() {
+    @Test fun `only reads prepare early and disabled preparation stays disabled`() {
+        for (threshold in listOf(0, 5)) {
+            val driver = db.proxied(db.port) as PGSimpleDataSource
+            driver.prepareThreshold = threshold
+            val seen = mutableListOf<Int>()
+            val probe = object : Intercept(driver) {
+                override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                    val pg = statement.unwrap(PGStatement::class.java)
+                    if (statement.toString().startsWith("WITH me AS MATERIALIZED")) seen.add(pg.prepareThreshold)
+                    else assertEquals(threshold, pg.prepareThreshold)
+                    return statement.executeQuery()
+                }
+            }
+            consumer(probe).use { it.poll(Duration.ZERO) }
+            assertEquals(listOf(minOf(1, threshold)), seen)
+        }
+    }
+
     @Test fun `single message rows stay in memory at default work_mem`() {
         val log = "jpgmq.log_${topic.id}"
         db.execute("""

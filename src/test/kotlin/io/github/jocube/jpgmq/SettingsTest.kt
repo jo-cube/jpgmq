@@ -36,7 +36,7 @@ class SettingsTest {
     }
 
     @Test fun `bounded fetch`() {
-        assertEquals(4 * MIB, ConsumerConfig("g").fetchMaxBytes)
+        assertEquals(MIB, ConsumerConfig("g").fetchMaxBytes)
         for (bad in listOf(0, -1)) {
             assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { fetchMaxBytes = bad } }
         }

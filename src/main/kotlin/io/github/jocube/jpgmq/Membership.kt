@@ -19,7 +19,7 @@ public class ConsumerConfig @JvmOverloads constructor(
         public var maxPollRecords: Int = 500
         public var sessionTimeout: Duration = Duration.ofSeconds(45)
         public var maxPollInterval: Duration = Duration.ofMinutes(5)
-        public var fetchMaxBytes: Int = 4 * MIB
+        public var fetchMaxBytes: Int = MIB
         public var fetchMaxWait: Duration = Duration.ofMillis(500)
     }
 

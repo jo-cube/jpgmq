@@ -59,7 +59,9 @@ remains a local no-op even after a seek or assignment change. A timeout during a
 establish a position. After a crash, messages since the last saved position can repeat. Make
 external operations idempotent. Use topic, partition and offset as identity.
 
-A fetch fills a local buffer up to `fetchMaxBytes` (default 4 MiB).
+A fetch fills a local buffer up to `fetchMaxBytes` (default 1 MiB).
+The physical row estimate can shorten a fetch and never exceeds 16,384
+log rows. Each row can hold several records.
 Allow at least 64 bytes per record, plus one final log row that crosses
 the budget. One poll drains up to `maxPollRecords`, possibly less.
 A joining consumer can take partitions immediately. Buffered records
