@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.sql.DataSource
 import kotlin.math.ceil
 
-private class Sample {
+internal class Sample {
     val times = mutableListOf<Long>()
     val calls = AtomicLong()
     val trips = AtomicLong()
@@ -24,7 +24,7 @@ private class Sample {
     }
 }
 
-private class Counted(private val raw: DataSource) : DataSource by raw {
+internal class Counted(private val raw: DataSource) : DataSource by raw {
     @Volatile var phase = Sample()
     override fun getConnection(): Connection {
         val counting = phase

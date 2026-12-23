@@ -84,3 +84,25 @@ The ring study sets the segment count per topic. It compares one occupied
 segment, half and all, then repeats after VACUUM ANALYZE. Turn timing
 covers opening, moving eight heads, closing and emptying. Aging the
 test data is excluded.
+
+## Database distance
+
+Run the `io.github.jocube.jpgmq.DistanceBenchmark` main class on the benchmark
+runtime classpath with Java 25, two active processors and a 512 MiB heap.
+Reserve an isolated tmpfs fixture using compose.yaml alone and set
+`JPGMQ_TEST_PORT`. Arguments are `sample` or `smoke`, injected delay in ms
+(0, 10 or 20) and pool maximum (1, 2, 5 or 50). Include external time
+and memory limits. Each invocation creates and removes a separate database
+and role. Run alone. These profiles measure protocol and WAL costs, with
+no claim about physical disk latency.
+
+DIST reports operation, records (heads for rotation), elapsed ns, JDBC
+executions, socket turns, delayed response bursts and cluster WAL bytes.
+JDBC counts exclude driver BEGIN, commit, rollback and pool checks. The
+caller case includes its rollback in socket turns. The lost case discards
+a successful reply at JDBC. Rotation excludes artificial aging and reports
+emptying separately. A sample drains 40,000 records of 256 repeating bytes
+with 500 per commit. Send flushes every 4,000 admissions across one or
+twenty topics with five workers. The packed cases allow a whole window to
+gather before flush. Smoke uses 4,000 records with auto-commit off and
+warms at most five connections, even for the 50-slot pool.
