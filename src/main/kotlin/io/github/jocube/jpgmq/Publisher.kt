@@ -259,15 +259,18 @@ public class Publisher @JvmOverloads constructor(
     /** Waits for the admitted prefix. Individual storage outcomes belong to the receipts. */
     @JvmOverloads
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
-        var left = timeout.toNanos()
-        lock.withLock {
+        val nanos = timeout.toNanos()
+        val result = lock.withLock {
             sealAll()
-            // The entire prefix is now in FIFO order, ahead of all later admissions.
-            val tail = queue.lastOrNull() ?: executing ?: return
-            while (!tail.work.result.isDone) {
-                if (left <= 0) throw TimeoutException("Flush incomplete. Check the pending receipts.")
-                left = changed.awaitNanos(left)
-            }
+            // The tail covers the entire prefix, ahead of all later admissions.
+            (queue.lastOrNull() ?: executing ?: return).work.result
+        }
+        try {
+            result.get(nanos, NANOSECONDS)
+        } catch (_: ExecutionException) {
+            // A failed send is complete. Its receipt carries the failure.
+        } catch (_: TimeoutException) {
+            throw TimeoutException("Flush incomplete. Check the pending receipts.")
         }
     }
 

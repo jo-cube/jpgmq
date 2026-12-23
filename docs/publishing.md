@@ -99,7 +99,8 @@ seal pending batches. A buffer timeout means the record was never accepted.
 An interrupted admission has no pending result. Avoid holding the last
 pool connection during a wait.
 
-`flush()` waits for sends admitted before the call. `close()` rejects new
+`flush()` waits for sends admitted before the call to have results, even if the pool
+is still recycling the connection. `close()` rejects new
 work, drains accepted sends and waits for active calls. Both accept a
 `Duration` and default to 30 seconds. If close times out, unsent messages
 fail as NOT_COMMITTED and outstanding dispatched writes without a reply

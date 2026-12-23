@@ -44,6 +44,54 @@ internal class SendTest : StorageFixture() {
         assertEquals(5, probe.calls.get())
     }
 
+    @Test fun `flush wakes when the receipt completes even if the pool is slow to recycle`() {
+        val releasing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = object : Intercept(source) {
+            override fun release(connection: Connection) {
+                releasing.countDown()
+                try { release.pass() } finally { connection.close() }
+            }
+        }
+        val gate = Gate(pool)
+        Publisher(gate, PublisherConfig(linger = Duration.ZERO)).use { p ->
+            val receipt = p.send(item())
+            val flush = FutureTask { p.flush() }
+            try {
+                gate.entered.pass()
+                val waiter = Thread.startVirtualThread(flush)
+                eventually { waiter.state == Thread.State.TIMED_WAITING }
+                gate.proceed.countDown()
+                releasing.pass()
+                assertEquals(0L, receipt.get(2, SECONDS).offset)
+                flush.get(2, SECONDS)
+                assertThrows(TimeoutException::class.java) { p.close(Duration.ZERO) }
+            } finally {
+                gate.proceed.countDown()
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun `a callback can refill a one record buffer using one connection`() {
+        oneSlot(source).use { pool ->
+            val config = PublisherConfig(linger = Duration.ZERO, bufferMemory = 65)
+            Publisher(pool, config).use { p ->
+                val done = CompletableFuture<Long>()
+                val first = p.send(item()) { _, error ->
+                    try {
+                        if (error != null) throw error
+                        done.complete(p.send(item(1)).get(3, SECONDS).offset)
+                    } catch (e: Throwable) {
+                        done.completeExceptionally(e)
+                    }
+                }
+                assertEquals(0L, first.get(5, SECONDS).offset)
+                assertEquals(1L, done.get(5, SECONDS))
+            }
+        }
+    }
+
     @Test fun `linger fires without additional sends`() {
         Publisher(source).use { assertEquals(0L, it.send(item()).get(5, SECONDS).offset) }
     }
