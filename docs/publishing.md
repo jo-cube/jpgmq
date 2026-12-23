@@ -92,3 +92,21 @@ work, drains accepted sends and waits for active calls. Both accept a
 fail as NOT_COMMITTED and outstanding dispatched writes without a reply
 as UNKNOWN. The exception signals incomplete shutdown. Call close again
 before releasing the pool. Neither timeout cancels JDBC in mid-commit.
+
+## Inspecting messages
+
+```sql
+SELECT partition, "offset", time, key, value, headers, key_bytes, value_bytes
+FROM jpgmq.messages_events ORDER BY partition, "offset";
+SELECT * FROM jpgmq.messages_for_key('events', 'user-1');
+SELECT * FROM jpgmq.messages_for_key('events', decode('00ff', 'hex'), 2);
+```
+
+Quote mixed-case or punctuated view names. Names over 63 bytes are shortened
+to fit a final dollar sign and the topic id. Keys and values that PostgreSQL
+cannot represent as UTF-8 text (including NUL) display as SQL null in the
+text columns. The byte columns are authoritative. Headers are an ordered
+JSON array of name and hex-value pairs, null if absent. Repeated names are
+preserved. Lookup checks all partitions unless you supply a partition.
+With key lookup disabled the function scans the log. With it enabled,
+the index still has to scan prints and visibility can require heap visits.

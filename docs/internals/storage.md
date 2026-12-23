@@ -23,3 +23,9 @@ receive independent completions. A flush seals the current tail and waits for
 its batch number. The sender releases space and advances the completed number
 without waiting for observer code. Dispatch and deadline rejection synchronize
 on the work item, so a rejected unsent batch cannot start later.
+
+The covering index contains CRC32C of each key as a signed int4 with
+unchanged bits. Null keys use zero and cannot match a byte key. The lookup
+joins candidates back by partition, last offset and slot, then checks exact
+key bytes to eliminate collisions. Absent headers use a SQL null for the
+whole row. Otherwise the array holds one optional JSON text per record.

@@ -110,6 +110,19 @@ public object Jpgmq {
             repeat(SLOTS) { slot ->
                 statement.execute("CREATE TABLE ${log}_$slot PARTITION OF $log FOR VALUES IN ($slot)")
             }
+            // Topic names are restricted to ASCII. '$' cannot occur in a short name.
+            val name = "messages_${topic.config.name}"
+            val suffix = "$" + id
+            val view = if (name.length <= 63) name else name.take(63 - suffix.length) + suffix
+            statement.execute(
+                """
+                CREATE VIEW jpgmq."$view" AS
+                SELECT m.* FROM $log l
+                CROSS JOIN LATERAL jpgmq.expand_messages(
+                    l.partition_id, l.base_offset, l.appended_at, l.keys, l.vals, l.headers
+                ) m
+                """.trimIndent(),
+            )
             statement.executeUpdate(
                 "INSERT INTO jpgmq.heads (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
             )

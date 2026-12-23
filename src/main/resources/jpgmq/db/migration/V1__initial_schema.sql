@@ -32,3 +32,58 @@ BEGIN
     RETURN current_setting('synchronous_commit') = 'off';
 END
 $$;
+
+CREATE FUNCTION jpgmq.utf8(data bytea) RETURNS text
+IMMUTABLE STRICT PARALLEL SAFE LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN convert_from(data, 'UTF8');
+EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION jpgmq.expand_messages(
+    p integer, base bigint, stamp timestamptz, keys bytea[], vals bytea[], fields text[]
+) RETURNS TABLE (
+    partition integer, "offset" bigint, "time" timestamptz,
+    key text, value text, key_bytes bytea, value_bytes bytea, headers json
+) IMMUTABLE PARALLEL SAFE LANGUAGE sql AS $$
+    SELECT p, base + r.n - 1, stamp,
+           jpgmq.utf8(r.k), jpgmq.utf8(r.v), r.k, r.v, r.h::json
+    FROM unnest(keys, vals, fields) WITH ORDINALITY r(k, v, h, n)
+$$;
+
+CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted bytea, in_partition integer DEFAULT NULL)
+RETURNS TABLE (
+    partition integer, "offset" bigint, "time" timestamptz,
+    key text, value text, key_bytes bytea, value_bytes bytea, headers json
+) STABLE LANGUAGE plpgsql AS $$
+DECLARE
+    topic jpgmq.topics;
+    candidates text;
+BEGIN
+    SELECT * INTO STRICT topic FROM jpgmq.topics WHERE name = topic_name;
+    IF topic.key_lookup THEN
+        -- Keep the candidate scan coverable by the primary key. Never trust a print alone.
+        candidates := format('WITH hits AS MATERIALIZED (
+            SELECT partition_id, last_offset, slot FROM jpgmq.log_%s
+            WHERE ($2 IS NULL OR partition_id = $2) AND $3 = ANY(key_prints)
+        ) SELECT l.* FROM hits JOIN jpgmq.log_%s l USING (partition_id, last_offset, slot)', topic.id, topic.id);
+    ELSE
+        candidates := format('SELECT * FROM jpgmq.log_%s WHERE ($2 IS NULL OR partition_id = $2)', topic.id);
+    END IF;
+    RETURN QUERY EXECUTE format('
+        SELECT m.* FROM (%s) l
+        CROSS JOIN LATERAL jpgmq.expand_messages(l.partition_id, l.base_offset, l.appended_at, l.keys, l.vals, l.headers) m
+        WHERE m.key_bytes = $1', candidates)
+    USING wanted, in_partition, ((crc32c(wanted) + 2147483648) % 4294967296 - 2147483648)::integer;
+END
+$$;
+
+CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted text, in_partition integer DEFAULT NULL)
+RETURNS TABLE (
+    partition integer, "offset" bigint, "time" timestamptz,
+    key text, value text, key_bytes bytea, value_bytes bytea, headers json
+) STABLE LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.messages_for_key(topic_name, convert_to(wanted, 'UTF8'), in_partition)
+$$;
