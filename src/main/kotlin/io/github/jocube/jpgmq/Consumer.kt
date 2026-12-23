@@ -368,13 +368,20 @@ public class Consumer private constructor(
         }
     }
 
-    // Only admitted operations reach here. A heartbeat or membership failure can also
-    // stop the lifecycle, so check the caller's stop signals. Commit keeps its own outcome.
+    // Only a caller stop can reclassify an admitted operation. A later stop cannot
+    // invalidate a replay decision or change the reason ownership was lost.
+    private fun stoppedDuring(error: Exception): Boolean = when (error) {
+        is RetentionGapException, is DeletionHistoryGapException, is BootstrapExpiredException,
+        is StaleOwnershipException, is OwnershipLostException, is ConsumerFailedException,
+        is IllegalArgumentException, is InterruptedException -> false
+        else -> closed.get() || parent?.isCancelled == true
+    }
+
     private inline fun <T> cancellableOperation(block: () -> T): T = try {
         block()
     } catch (error: Exception) {
-        if (error is OwnershipLostException || error is ConsumerFailedException || error is CancellationException) throw error
-        if (closed.get() || parent?.isCancelled == true) throw CancellationException("Consumer operation cancelled.", error)
+        if (error is ConsumerFailedException || error is CancellationException) throw error
+        if (stoppedDuring(error)) throw CancellationException("Consumer operation cancelled.", error)
         operationalFailure(error)
         throw error
     }
@@ -441,7 +448,9 @@ public class Consumer private constructor(
             return result
         } catch (error: Throwable) {
             try { connection?.rollback() } catch (rollback: Throwable) { error.addSuppressed(rollback) }
-            val reported = if (committing && (error is SQLException || (error is Exception && outcome == ConsumerCommitOutcome.UNKNOWN))) {
+            val reported = if (committing && error is Exception &&
+                (error is SQLException || outcome == ConsumerCommitOutcome.UNKNOWN || stoppedDuring(error))
+            ) {
                 ConsumerCommitException(outcome, error)
             } else error
             failure = reported

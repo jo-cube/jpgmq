@@ -8,7 +8,9 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -396,6 +398,127 @@ class ConsumerIntegrationTest {
             assertThrows(ExecutionException::class.java) { polling.get(10, TimeUnit.SECONDS) }
             source.assertReleased()
         }
+    }
+
+    enum class StopAt { CHECKOUT, SETUP, PREPARE, BEFORE_COMMIT }
+
+    @Timeout(25)
+    @ParameterizedTest
+    @CsvSource(
+        "CHECKOUT,true", "CHECKOUT,false", "SETUP,true", "SETUP,false",
+        "PREPARE,true", "PREPARE,false", "BEFORE_COMMIT,true", "BEFORE_COMMIT,false",
+    )
+    fun `stopped acknowledgement before commit reports no progress and replays`(point: StopAt, close: Boolean) {
+        publish(0, 1)
+        val parent = SupervisorJob()
+        val caller = Thread.currentThread()
+        val reached = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        var armed = false
+        var sent = false
+        fun pause(at: StopAt) {
+            if (at != point) return
+            reached.countDown()
+            check(stopped.await(5, TimeUnit.SECONDS))
+        }
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val raw = source.connection
+                // During checkout there is no registered loan to abort. Leave proves stop has run.
+                if (Thread.currentThread() !== caller) {
+                    if (point == StopAt.CHECKOUT) stopped.countDown()
+                    return raw
+                }
+                if (!armed) return raw
+                pause(StopAt.CHECKOUT)
+                return object : Connection by raw {
+                    override fun createStatement() = raw.createStatement().also { pause(StopAt.SETUP) }
+
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        val statement = raw.prepareStatement(sql)
+                        if (sql.startsWith("SELECT t.partition_count")) pause(StopAt.PREPARE)
+                        if (sql != commitProgressSql) return statement
+                        return object : PreparedStatement by statement {
+                            override fun close() {
+                                statement.close()
+                                pause(StopAt.BEFORE_COMMIT)
+                            }
+                        }
+                    }
+
+                    override fun abort(executor: java.util.concurrent.Executor) {
+                        raw.abort(executor)
+                        stopped.countDown()
+                    }
+
+                    override fun commit() {
+                        sent = true
+                        raw.commit()
+                    }
+                }
+            }
+        }
+        val config = earliest.copy(lease = Duration.ofDays(1))
+        val client = consumer(ds, config, CoroutineScope(parent))
+        val batch = client.poll(wait = Duration.ZERO)
+        val before = progress()
+        val failure = Executors.newSingleThreadExecutor().use { worker ->
+            val stop = worker.submit {
+                check(reached.await(5, TimeUnit.SECONDS))
+                if (close) client.close() else parent.cancel()
+            }
+            try {
+                armed = true
+                runCatching { client.commit(batch) }.exceptionOrNull()
+            } finally {
+                stop.get(8, TimeUnit.SECONDS)
+                client.close()
+                parent.cancel()
+            }
+        }
+        assertFalse(sent)
+        assertFalse(batch.committed)
+        assertNull(client.failure)
+        assertEquals(before, progress())
+        val replay = consumer(config = config).poll(wait = Duration.ZERO)
+        assertEquals(batch.nextOffsets, replay.nextOffsets)
+        assertEquals(0L, replay.records.single().offset)
+        val error = assertInstanceOf(ConsumerCommitException::class.java, failure)
+        assertEquals(ConsumerCommitOutcome.NOT_COMMITTED, error.outcome)
+        if (close) assertEquals("Consumer is closed.", error.cause?.message)
+        else assertInstanceOf(CancellationException::class.java, error.cause)
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `replay gap survives scope cancellation after rollback`(deletion: Boolean) {
+        val parent = SupervisorJob()
+        val ds = object : DataSource by source {
+            override fun getConnection(): Connection {
+                val raw = source.connection
+                return object : Connection by raw {
+                    override fun rollback() {
+                        raw.rollback()
+                        parent.cancel()
+                    }
+                }
+            }
+        }
+        consumer().use { it.poll(wait = Duration.ZERO) }
+        publish(0, 1)
+        val boundary = if (deletion) "deletion_offset" else "next_offset"
+        database.execute("UPDATE jpgmq.replay_floors SET $boundary=1 WHERE partition_id=0")
+        val client = consumer(ds, scope = CoroutineScope(parent))
+        if (deletion) {
+            val error = assertThrows(DeletionHistoryGapException::class.java) { client.poll(wait = Duration.ZERO) }
+            assertEquals(earliest.name, error.group)
+            assertEquals(1L, error.deletionBoundary)
+        } else {
+            val error = assertThrows(RetentionGapException::class.java) { client.poll(wait = Duration.ZERO) }
+            assertEquals(earliest.name, error.group)
+            assertEquals(1L, error.replayFloor)
+        }
+        assertTrue(parent.isCancelled)
+        assertEquals(0L, progress().getValue(0))
     }
 
     @Test

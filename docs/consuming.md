@@ -39,13 +39,20 @@ local cursors; a subsequent poll reloads durable positions if membership remains
 Expired membership requires a new consumer. Repeated successful commits are idempotent
 while their authority remains valid, including older batches after later commits.
 
-`ConsumerCommitException.outcome` distinguishes NOT_COMMITTED, UNKNOWN (lost commit
-response), and COMMITTED (acknowledged commit followed by cleanup failure). Do not
-infer rollback from a transport error or automatically retry ambiguous application
-work. Processing exceptions never commit automatically. If the polling thread is
-interrupted after reading, the consumer discards undelivered local cursors. Clearing
-the thread interrupt permits replay from durable progress while the consumer remains
-open. At-least-once delivery does not protect external side effects
+`ConsumerCommitException.outcome` distinguishes `NOT_COMMITTED`, `UNKNOWN` (lost commit
+response), and `COMMITTED` (acknowledged commit followed by ordinary cleanup failure).
+If `close()` or scope cancellation stops an admitted `commit(batch)` before COMMIT
+is sent, the exception carries `NOT_COMMITTED` and the original cause. This covers
+connection checkout, statement work and the final check before COMMIT. A new
+consumer can replay the uncommitted batch. Argument errors, processing deadlines,
+lost ownership, replay gaps, prior consumer failure and thread interruption keep
+their usual exceptions.
+
+Do not infer rollback from a transport error or automatically retry ambiguous
+application work. Processing exceptions never commit automatically. If the polling
+thread is interrupted after reading, the consumer discards undelivered local cursors.
+Clearing the thread interrupt permits replay from durable progress while the consumer
+remains open. At-least-once delivery does not protect external side effects
 or provide exactly-once processing.
 
 ## Lifecycle and failures
@@ -55,8 +62,9 @@ lease), using shared IO workers and separate short transactions. It continues wh
 application processing runs. No thread or connection is retained per partition or
 across application work/poll waits. Allow capacity for up to two concurrent connections
 per consumer, plus publishing/storage maintenance. Supply bounded acquisition/network
-timeouts and clean independent writable READ COMMITTED connections. Statements are
-capped at five seconds, preserving stricter caller limits.
+timeouts and clean independent writable READ COMMITTED connections. Follow the
+[connection pool requirements](publishing.md#connection-pool-requirements).
+Statements are capped at five seconds, preserving stricter caller limits.
 
 `processingTimeout` (default five minutes, also accepted by bootstrap factories)
 bounds the time a returned record/completion batch may remain unacknowledged. Choose
@@ -76,18 +84,24 @@ new consumer. No timer commits progress or stops external application side effec
 
 An optional caller scope parents library jobs only. If `close()` or scope cancellation
 interrupts an active `poll`, `bootstrapProgress` or `renewBootstrap`, the call throws
-`CancellationException` with the underlying failure as its cause. Foreground calls
-started after `close()` throw `IllegalStateException`. Shutdown stops the consumer,
-cancels active owned JDBC work, joins its jobs and attempts leave. It never closes
-the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
-lease expiry and another member's reconciliation recover assignment authority.
+`CancellationException`. When jpgmq translates a database error into cancellation,
+it preserves that error as the cause. This can happen even if the database error
+arrives just before shutdown. A retention gap, deletion-history gap or expired
+bootstrap keeps its exception type even if a stop arrives during cleanup.
+Foreground calls started after `close()` throw `IllegalStateException`. Shutdown
+stops the consumer, cancels active owned JDBC work, joins its jobs and attempts
+leave. It never closes the DataSource or cancels the caller's scope. If PostgreSQL
+is unavailable, lease expiry and another member's reconciliation recover assignment
+authority.
 
 Only the operation that borrowed a connection returns it. Return blocks new
 cancellation attempts and waits for any statement cancellation and connection
 abort already in progress. This protects the next pool borrower. A slow cancel
-can extend the foreground call and shutdown. Discarding a cancelled connection
-preserves a successful commit or an `UNKNOWN` reply loss. Graceful leave uses a
-separate loan that shutdown does not cancel.
+can extend the foreground call and shutdown. Even if discarding the cancelled
+connection fails, an acknowledged batch stays committed and a lost reply stays
+`UNKNOWN`. An abort failure is reported separately through `failure` and
+`ConsumerFailedException` on close. Graceful leave uses a separate loan that
+shutdown does not cancel.
 
 Unexpected database/heartbeat failures terminate the instance, including failures
 during bootstrap inspection or renewal. `failure` retains the cause; subsequent

@@ -40,6 +40,18 @@ class BootstrapIntegrationTest {
         } finally { if(::database.isInitialized)database.close() }
     }
 
+    @Test fun `expired bootstrap survives scope cancellation during renewal rollback`() {
+        val parent = SupervisorJob()
+        val watched = faultSource { raw, method, args ->
+            invoke(raw, method, args).also { if (method.name == "rollback") parent.cancel() }
+        }
+        val client = Consumer.bootstrap(watched, topic, group, CoroutineScope(parent)).also(consumers::add)
+        database.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until=NULL")
+        val error = assertThrows(BootstrapExpiredException::class.java) { client.renewBootstrap() }
+        assertTrue(parent.isCancelled)
+        assertEquals(setOf(0, 1), error.partitions)
+    }
+
     @Test
     fun `a cursor reaching a captured end alone is not proof of reconstructed state`() {
         publish("a","A");publish("b","B");rotate(1);drain()
