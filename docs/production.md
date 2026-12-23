@@ -18,25 +18,31 @@ effects with the supplied connection. Keep blocks short enough for the
 lease even if checkout delays renewal. A stalled transaction can stop
 other work on a small pool.
 
-`requestTimeout` (30 s by default) asks pgJDBC to cancel a running
-statement. The pool must support unwrapping statements to pgJDBC's
-`PgStatement` for millisecond precision. The driver waits for a racing
-cancel before returning. A confirmed cancellation (SQLSTATE `57014`)
-rejects the statement. A write that finished first can still succeed.
-A lost response can leave the outcome unknown. Follow the
-[publisher](publishing.md) and [consumer](consuming.md) recovery rules.
+`requestTimeout` (30 s by default) applies to each library statement.
+A virtual thread calls JDBC `Statement.cancel()` through the pool wrapper.
+Simultaneous timeouts can open simultaneous cancel connections. Allow for
+that burst and check that your proxy forwards cancels. Before returning a
+statement, jpgmq disarms its timer or waits for its cancel to finish.
+A confirmed rejection (`57014`) means the statement failed. A write that
+finished first can succeed. A lost response can leave the outcome unknown.
+Follow the [publisher](publishing.md) and [consumer](consuming.md) recovery rules.
 
-The socket read timeout adds up to one second for cancellation and also
-covers JDBC commit and rollback. A shorter pool timeout wins. To leave
-room on a tight socket deadline, cancellation starts at the earlier of
-the requested time and the socket limit less one quarter (at most one
-second earlier). A shorter driver query timeout still applies. Very short
-limits leave little or no time for the cancel to arrive. Configure finite
-pgJDBC `cancelSignalTimeout` and TCP keepalives. Cancellation uses a
-separate connection and can itself stall. These limits do not bound
-checkout, a series of successful reads, a blocked send to the server, or
-the entire operation. Caller connections and effects code retain their
-own timeouts. The pool gets its original settings back.
+The socket read timeout adds three seconds for a possible one-second TCP
+retransmission, the cancel exchange and the server reply. It also covers
+JDBC commit and rollback. A shorter pool socket limit wins. To leave room,
+jpgmq cancels at the earlier of the requested time and the socket limit
+minus one quarter (up to three seconds earlier). Very short limits leave
+little or no margin. Existing driver query timeouts still apply. Caller
+connections and effects code retain their own timeouts.
+
+With pgJDBC's default `cancelSignalTimeout` of 10 s, a silent link can
+take about 40 s at the default request timeout (11 s at a 1 s timeout).
+The socket and cancel waits overlap. The driver allows 10 s each to
+connect and to read the cancel response, so a slow connection followed
+by silence can take up to about 50 s in total (21 s at 1 s). Keep both
+timeouts finite and configure TCP keepalives. These estimates exclude
+scheduling, name resolution, blocked writes, repeated successful reads,
+pool checkout and other statements in the same operation.
 
 Set a server-side `statement_timeout` as a backstop if a cancel cannot reach
 the server. On supported systems consider
@@ -50,8 +56,10 @@ Close and flush wait 30 seconds by default and accept a Duration override.
 For transaction pooling, keep each transaction on one backend. No runtime
 operation needs session state between transactions. Use pgJDBC
 `prepareThreshold=0` unless your pooler tracks protocol-level named
-prepared statements. With a positive threshold, jpgmq prepares the read
-statement on first use so later reads can receive binary arrays sooner.
+prepared statements. When a statement exposes the public pgJDBC
+`PGStatement` interface and the threshold is positive, jpgmq prepares the
+read on first use so later reads can receive binary arrays sooner.
+Other wrappers keep their configured threshold.
 This changes only the read statement. Run migrations on a direct connection pool. The tests
 rotate real sessions. Verify your actual pooler configuration before rollout.
 

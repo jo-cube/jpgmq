@@ -1,10 +1,11 @@
 package io.github.jocube.jpgmq
 
-import org.postgresql.jdbc.PgStatement
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.SQLException
 import java.sql.Statement
 import java.time.Duration
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import javax.sql.DataSource
 
 // Even a failed close can hand the session to another borrower. Only repeat logical release.
@@ -43,8 +44,10 @@ internal fun Duration.requestMillis(): Int {
     return toMillis().toInt()
 }
 
-// The driver owns cancellation for the duration of execute, including a race
-// with a successful reply. The socket also covers COMMIT and ROLLBACK.
+// Leave room for a TCP retransmission and the cancel round trip.
+// The socket also covers COMMIT and ROLLBACK.
+private const val CANCEL_GRACE_MS = 3000
+
 internal class TimedSource(private val pool: DataSource, timeout: Duration) : DataSource by pool {
     private val millis = timeout.requestMillis()
 
@@ -61,25 +64,33 @@ internal class TimedSource(private val pool: DataSource, timeout: Duration) : Da
 
 private class TimedConnection(private val raw: Connection, millis: Int) : Connection by raw {
     private val original = raw.networkTimeout
-    private val limit = minOf(original.takeIf { it > 0 } ?: Int.MAX_VALUE, millis.coerceAtMost(Int.MAX_VALUE - 1000) + 1000)
-    private val cancelAfter = minOf(millis, limit - minOf(1000, limit / 4)).toLong()
+    private val limit = minOf(
+        original.takeIf { it > 0 } ?: Int.MAX_VALUE,
+        millis.coerceAtMost(Int.MAX_VALUE - CANCEL_GRACE_MS) + CANCEL_GRACE_MS,
+    )
+    private val cancelAfter = minOf(millis, limit - minOf(CANCEL_GRACE_MS, limit / 4)).toLong()
     private var releasing = false
 
     init {
         if (limit != original) raw.setNetworkTimeout(Runnable::run, limit)
     }
 
-    override fun createStatement(): Statement = timed(raw.createStatement())
-    override fun prepareStatement(sql: String): PreparedStatement = timed(raw.prepareStatement(sql))
+    override fun createStatement(): Statement {
+        val s = raw.createStatement()
+        return object : Statement by s {
+            override fun execute(sql: String) = s.timed(cancelAfter) { s.execute(sql) }
+            override fun executeQuery(sql: String) = s.timed(cancelAfter) { s.executeQuery(sql) }
+            override fun executeUpdate(sql: String) = s.timed(cancelAfter) { s.executeUpdate(sql) }
+        }
+    }
 
-    private fun <S : Statement> timed(statement: S): S = try {
-        // JDBC setQueryTimeout takes whole seconds. Keep the pool wrapper for execution.
-        val pg = statement.unwrap(PgStatement::class.java)
-        val existing = pg.queryTimeoutMs
-        if (existing == 0L || existing > cancelAfter) pg.queryTimeoutMs = cancelAfter
-        statement
-    } catch (failure: Throwable) {
-        statement.use { throw failure }
+    override fun prepareStatement(sql: String): PreparedStatement {
+        val s = raw.prepareStatement(sql)
+        return object : PreparedStatement by s {
+            override fun execute() = s.timed(cancelAfter) { s.execute() }
+            override fun executeQuery() = s.timed(cancelAfter) { s.executeQuery() }
+            override fun executeUpdate() = s.timed(cancelAfter) { s.executeUpdate() }
+        }
     }
 
     fun application(action: (Connection) -> Unit) {
@@ -94,6 +105,31 @@ private class TimedConnection(private val raw: Connection, millis: Int) : Connec
         withCleanup({ raw.close() }) {
             if (limit != original) raw.setNetworkTimeout(Runnable::run, original)
         }
+    }
+}
+
+// Each cancel can block on its own connection. Never serialize them across loans.
+private inline fun <T> Statement.timed(millis: Long, execute: () -> T): T {
+    val deadline = System.nanoTime() + millis * 1_000_000
+    val gate = Any()
+    val guard = Thread.startVirtualThread {
+        try {
+            NANOSECONDS.sleep(deadline - System.nanoTime())
+        } catch (_: InterruptedException) {
+            return@startVirtualThread
+        }
+        synchronized(gate) {
+            if (!Thread.interrupted()) {
+                try { cancel() } catch (_: SQLException) { /* The socket limit still applies. */ }
+            }
+        }
+    }
+    try {
+        return execute()
+    } finally {
+        // Disarm before cancel can start or wait for it to finish. The pool
+        // may give the same statement object to another borrower immediately.
+        synchronized(gate) { guard.interrupt() }
     }
 }
 

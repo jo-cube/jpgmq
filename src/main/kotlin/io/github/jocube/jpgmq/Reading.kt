@@ -104,8 +104,10 @@ internal fun readPage(
 ): Page? = c.prepareStatement(readSql(member.topic.id)).use { s ->
     // Large pages may drain a backlog before the usual five text results.
     // Prepare this query on first use if the pool permits named statements.
-    val pg = s.unwrap(PGStatement::class.java)
-    if (pg.prepareThreshold > 1) pg.prepareThreshold = 1
+    if (s.isWrapperFor(PGStatement::class.java)) {
+        val pg = s.unwrap(PGStatement::class.java)
+        if (pg.prepareThreshold > 1) pg.prepareThreshold = 1
+    }
     s.setLong(1, member.group)
     s.setObject(2, member.id)
     s.setObject(3, positions.keys.toIntArray(), Types.ARRAY)

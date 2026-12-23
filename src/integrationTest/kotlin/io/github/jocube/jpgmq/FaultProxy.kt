@@ -20,6 +20,10 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
     val lostReplies = AtomicInteger()
     val late = AtomicInteger()
     private val cancel = CountDownLatch(1)
+    val newSocket = CountDownLatch(1)
+    val resume = CountDownLatch(1)
+    @Volatile var silent = false
+    @Volatile var delayMillis = 0L
     @Volatile var holdUntilCancel = false
     @Volatile var dropReplies = false
     @Volatile var enabled = false
@@ -32,6 +36,12 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
             pumps.execute {
                 client.use {
                     try {
+                        if (silent) {
+                            newSocket.countDown()
+                            resume.pass()
+                            return@execute
+                        }
+                        if (delayMillis > 0) Thread.sleep(delayMillis)
                         Socket("127.0.0.1", upstream).use { db ->
                             db.tcpNoDelay = true
                             client.tcpNoDelay = true
@@ -52,6 +62,7 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) return
+                if (reply && delayMillis > 0) Thread.sleep(delayMillis)
                 if (reply && holdUntilCancel) cancel.pass()
                 if (reply && dropReplies) continue
                 if (enabled && reply && replies.incrementAndGet() % 157 == 0) {
@@ -84,6 +95,7 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
     }
 
     override fun close() {
+        resume.countDown()
         cancel.countDown()
         server.close()
         listener.join()

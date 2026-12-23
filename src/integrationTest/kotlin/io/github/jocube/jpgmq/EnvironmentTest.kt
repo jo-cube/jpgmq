@@ -86,8 +86,8 @@ internal class EnvironmentTest : StorageFixture() {
             val settings = ConcurrentLinkedQueue<Pair<Boolean, Int>>()
             val probe = object : Intercept(pool) {
                 override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                    assertEquals(1234L, statement.unwrap(org.postgresql.jdbc.PgStatement::class.java).queryTimeoutMs)
-                    assertTrue(connection.networkTimeout > 1234)
+                    assertEquals(0, statement.queryTimeout)
+                    assertTrue(connection.networkTimeout > 2234)
                     return statement.executeQuery()
                 }
                 override fun release(connection: Connection) {
