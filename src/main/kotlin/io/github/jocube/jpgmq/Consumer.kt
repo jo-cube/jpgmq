@@ -38,11 +38,17 @@ public class Consumer(
     private val initialPause = minOf(10_000_000L, maxPause)
     private var backoff = initialPause
 
-    public fun subscribe(topic: Topic): Unit = exclusive {
+    public fun subscribe(topic: Topic): Unit = subscribe(listOf(topic))
+
+    public fun subscribe(topics: Collection<Topic>): Unit = exclusive {
+        val ordered = topics.sortedBy { it.id }
+        require(ordered.isNotEmpty() && ordered.distinctBy { it.id }.size == ordered.size) {
+            "Subscribe to one or more distinct topics."
+        }
         lock.withLock {
             check(leaving == null) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
-            val state = Consumption(dataSource, config, topic)
+            val state = Consumption(dataSource, config, ordered)
             subscription = state
             val interval = config.heartbeatInterval
             heartbeats.scheduleWithFixedDelay({

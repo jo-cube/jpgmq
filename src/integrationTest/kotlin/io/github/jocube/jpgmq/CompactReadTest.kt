@@ -64,10 +64,10 @@ internal class CompactReadTest : CompactFixture() {
         state()
         put(item("key"))
         val config = ConsumerConfig("old") { autoOffsetReset = AutoOffsetReset.EARLIEST }
-        val member = Membership(source, config, topic).join()
+        val member = Membership(source, config, listOf(topic)).join()
         rotate()
         var attempts = 0
-        val page = source.readWithRetry(member) { connection ->
+        val page = source.readWithRetry(ReadGroup(listOf(topic), true)) { connection ->
             val c = if (++attempts == 1) {
                 // Establish the pre-fold snapshot before the leaf is opened.
                 connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
@@ -85,7 +85,7 @@ internal class CompactReadTest : CompactFixture() {
                 }
                 connection
             }
-            readPage(c, member, config.groupId, emptyMap(), 0, 500, MIB)
+            readPage(c, member, config.groupId, emptyMap(), ReadGroup(listOf(topic), true), 500, MIB)
         }
         assertEquals(2, attempts)
         assertEquals(0L, page!!.records.single().single().offset)
@@ -98,7 +98,7 @@ internal class CompactReadTest : CompactFixture() {
         steps(3)
         val reader = Consumption(source, ConsumerConfig("interrupted") {
             autoOffsetReset = AutoOffsetReset.EARLIEST
-        }, topic)
+        }, listOf(topic))
         try {
             reader.fetch() // interrupt between the completed statement and delivery
             reader.fetch()

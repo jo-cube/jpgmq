@@ -18,21 +18,24 @@ public class ConsumerBatch internal constructor(
 internal class Consumption(
     source: DataSource,
     private val config: ConsumerConfig,
-    topic: Topic,
+    topics: List<Topic>,
 ) {
-    private val compacted = topic.compacted
-    private val group = Membership(source, config, topic)
+    private val compacted = topics.any { it.compacted }
+    private val group = Membership(source, config, topics)
+    private val chunks = topics.chunked(TOPICS_PER_READ).let { groups -> groups.map { ReadGroup(it, groups.size == 1) } }
+    private val byTopic = buildMap { for (chunk in chunks) for (topic in chunk.topics) put(topic, chunk) }
+    private val heads = if (chunks.size > 1) ReadGroup(emptyList(), false) else null
+    private var turn = 0
     private val source = TimedSource(source, config.requestTimeout)
     @Volatile private var member: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
     private var epoch: Any? = Any()
     private val positions = mutableMapOf<TopicPartition, Cursor>()
     private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
-    private var rowCharge = if (config.fetchMaxBytes < 64 * topic.rowLimit) 64 else 64 * topic.rowLimit
+    private var rowCharge = (64 * topics.first().rowLimit).takeIf { it <= config.fetchMaxBytes } ?: 64
     private var checkedAt = 0L
     @Volatile private var recheck = false
     private var staged = false
-    private var first = 0
     private var readFailure: SQLException? = null
     private var pending: Change? = null
 
@@ -53,11 +56,15 @@ internal class Consumption(
 
     private var assigned = emptySet<TopicPartition>()
     private var ready = emptySet<TopicPartition>()
+    private var compactCount = 0
 
     // Publish only at the application handoff. A timed-out read can still
     // be mutating positions while the caller inspects the previous result.
     fun snapshot() {
-        if (assigned != positions.keys) assigned = java.util.Set.copyOf(positions.keys)
+        if (assigned != positions.keys) {
+            assigned = java.util.Set.copyOf(positions.keys)
+            compactCount = assigned.count { it.topic.compacted }
+        }
         if (compacted) ready = if (pending != null || readFailure != null) emptySet() else buildSet {
             for ((p, cursor) in positions) {
                 val target = cursor.target ?: continue
@@ -70,7 +77,7 @@ internal class Consumption(
 
     fun caughtUp(partition: TopicPartition?): Boolean {
         check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
-        return if (partition == null) assigned.isNotEmpty() && ready.size == assigned.size else partition in ready
+        return if (partition == null) compactCount != 0 && ready.size == compactCount else partition in ready
     }
 
     fun heartbeat() {
@@ -98,13 +105,25 @@ internal class Consumption(
         return true
     }
 
+    private fun nextGroup(): ReadGroup {
+        if (chunks.size == 1) return chunks.single()
+        val busy = buildSet {
+            for ((p, cursor) in positions) if (cursor.fetched != cursor.head) add(byTopic.getValue(p.topic))
+        }
+        for (i in chunks.indices) {
+            val chunk = chunks[(turn + i) % chunks.size]
+            if (chunk in busy) return chunk
+        }
+        return checkNotNull(heads)
+    }
+
     fun fetch() {
         pending?.let { resolve(it, null) }
         val now = System.nanoTime()
         if (now - lastPoll >= config.maxPollInterval.toNanos()) leave()
         lastPoll = now
         var balanced = false
-        repeat(5) {
+        repeat(7) {
             val current = member ?: group.join().also { member = it }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
@@ -114,8 +133,9 @@ internal class Consumption(
             staged = true
             recheck = false
             checkedAt = System.nanoTime()
-            val page = source.readWithRetry(current) { c ->
-                readPage(c, current, config.groupId, positions, first, limit, budget)
+            val chunk = if (limit == 0 && heads != null) heads else nextGroup()
+            val page = source.readWithRetry(chunk) { c ->
+                readPage(c, current, config.groupId, positions, chunk, limit, budget)
             }
             if (page == null) {
                 leave()
@@ -135,9 +155,19 @@ internal class Consumption(
                 return@repeat
             }
             for ((p, seen) in page.positions) {
-                val cursor = positions.getOrPut(p) { seen }
-                if (!compacted || page.expired == null) cursor.fetched = seen.fetched
-                if (compacted) {
+                val cursor = positions.getOrPut(p) {
+                    if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
+                }
+                cursor.head = seen.head
+                if (chunk === heads) {
+                    cursor.floor = seen.floor
+                    cursor.target = seen.target
+                    cursor.restarts = seen.restarts
+                }
+                if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
+                if (chunk.index(p) == null) continue
+                if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
+                if (p.topic.compacted) {
                     cursor.floor = seen.floor
                     cursor.target = seen.target
                     // An abandoned empty read can advance fetched before
@@ -150,10 +180,12 @@ internal class Consumption(
                 readFailure = it
                 return
             }
-            if (compacted && page.expired != null) {
+            if (page.expired?.topicPartition?.topic?.compacted == true) {
                 readFailure = page.expired
                 return
             }
+            if (chunk === heads && limit > 0 && nextGroup() !== heads) return@repeat
+            if (chunk !== heads && limit > 0) turn = (chunks.indexOf(chunk) + 1) % chunks.size
             if (page.rows > 0) {
                 rowCharge = (page.charge / page.rows).toInt()
                 buffered = page.records
@@ -192,11 +224,12 @@ internal class Consumption(
                     val record = partition.removeFirst()
                     add(record)
                     cursor.delivered = record.offset + 1
-                    first = p.partition + 1
                 }
                 if (partition.isNotEmpty()) buffered.addLast(partition)
                 else cursor.delivered = cursor.fetched
                 cursor.lastRecordEnd = cursor.delivered
+                val chunk = byTopic.getValue(p.topic)
+                chunk.first = checkNotNull(chunk.index(p)) + 1
             }
         }
         staged = false
@@ -252,15 +285,24 @@ internal class Consumption(
         val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
         val current = checkNotNull(member)
         // A compacted restart samples D, F and N in the fenced update itself.
-        val target = if (beginning && compacted) cursor.saved else
+        val target = if (beginning && p.topic.compacted) cursor.saved else
             position ?: source.borrow { boundary(it, p, beginning) }
         require(target >= 0) { "Negative position." }
         val clean = cursor.lastRecordEnd <= cursor.saved
         val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,
-            restartFrom = cursor.restarts.takeIf { beginning && (compacted || action != null) })
+            restartFrom = cursor.restarts.takeIf { beginning && (p.topic.compacted || action != null) })
         if (action == null) save(change) else transaction(change, action)
         if (clean) cursor.lastRecordEnd = cursor.saved
-        reset()
+        // Seeking invalidates all batch tokens. Keep proven suffixes on
+        // unaffected partitions unless a delivery there must be replayed.
+        if (positions.any { (key, other) -> key != p && other.lastRecordEnd > other.saved }) {
+            reset()
+        } else {
+            epoch = if (clean && epoch != null) Any() else null
+            readFailure = null
+            buffered.removeAll { it.first().topicPartition == p }
+            positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
+        }
     }
 
     private fun save(change: Change) {
@@ -313,7 +355,7 @@ internal class Consumption(
             val seen = saved.getValue(it.partition)
             when {
                 change.restarting -> seen.restarts == change.restartFrom!! + 1
-                change.seek && compacted -> !seen.eligible && seen.position == it.target
+                change.seek && it.partition.topic.compacted -> !seen.eligible && seen.position == it.target
                 else -> seen.position == it.target
             }
         }

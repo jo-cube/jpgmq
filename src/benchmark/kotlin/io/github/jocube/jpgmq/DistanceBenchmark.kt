@@ -191,7 +191,7 @@ private class DistanceRun(
             }
             measure("send") { p.send(item).get(5, SECONDS) }
         }
-        val membership = Membership(pool, DistanceSettings.reader("members"), t)
+        val membership = Membership(pool, DistanceSettings.reader("members"), listOf(t))
         lateinit var first: Member
         lateinit var next: Member
         measure("join") { first = membership.join() }

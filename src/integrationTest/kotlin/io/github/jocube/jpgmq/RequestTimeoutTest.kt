@@ -90,7 +90,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                 gate.autoCommit = false
                 gate.createStatement().use { it.execute("LOCK jpgmq.members, jpgmq.topics IN ACCESS EXCLUSIVE MODE") }
                 try {
-                    val group = Membership(pool, ConsumerConfig("join") { requestTimeout = timeout }, topic)
+                    val group = Membership(pool, ConsumerConfig("join") { requestTimeout = timeout }, listOf(topic))
                     assertEquals("57014", assertThrows(SQLException::class.java) { group.join() }.sqlState)
                     assertEquals("57014", assertThrows(SQLException::class.java) { maintain(pool, requestTimeout = timeout) }.sqlState)
                     checkSession(pool, pid)

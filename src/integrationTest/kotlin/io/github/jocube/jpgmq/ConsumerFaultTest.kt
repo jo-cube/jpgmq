@@ -112,7 +112,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
 
     @Test fun `an acknowledgement and heartbeat never wait for cleanup or each other`() {
         publish()
-        val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
+        val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic))
         val member = g.join()
         val change = Change(member, listOf(Move(TopicPartition(topic, 0), 1, 0, 1)))
         due()
@@ -166,7 +166,7 @@ private class StatementBarrier(private val source: DataSource, private val phase
 internal class TimeBasedTruncateTest : StorageFixture() {
     @Test fun `old snapshot during truncate sees explicit expiry instead of a false empty read`() {
         publish()
-        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
+        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic))
         val m = g.join()
         rotate()
         expire(0)
@@ -182,7 +182,7 @@ internal class TimeBasedTruncateTest : StorageFixture() {
                 override fun prepareStatement(sql: String): PreparedStatement =
                     c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
             }
-            val page = readPage(diagnostic, m, "snapshot", emptyMap(), 0, 500, MIB)!!
+            val page = readPage(diagnostic, m, "snapshot", emptyMap(), ReadGroup(listOf(topic), true), 500, MIB)!!
             assertEquals(0L, page.expired!!.from)
             assertEquals(1L, page.expired!!.until)
             c.rollback()

@@ -44,16 +44,16 @@ internal class ReadPlanTest : StorageFixture() {
             ANALYZE $log
         """)
         val config = ConsumerConfig("plan") { autoOffsetReset = AutoOffsetReset.EARLIEST }
-        val member = Membership(source, config, topic).join()
+        val member = Membership(source, config, listOf(topic)).join()
         fun temp() = scalar("SELECT temp_bytes FROM pg_stat_database WHERE datname=current_database()")
         val before = temp()
         for (budget in setOf(config.fetchMaxBytes, 4 * MIB)) {
             val limit = 1 + (budget - 1) / 1000
             source.connection.use { c ->
-                val page = readPage(c, member, config.groupId, emptyMap(), 0, limit, budget)
+                val page = readPage(c, member, config.groupId, emptyMap(), ReadGroup(listOf(topic), true), limit, budget)
                 assertEquals(limit, page!!.rows)
                 c.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " +
-                    if (topic.compacted) compactReadSql(topic.id) else readSql(topic.id)).use { s ->
+                    ReadGroup(listOf(topic), true).sql).use { s ->
                     s.setLong(1, member.group)
                     s.setObject(2, member.id)
                     s.setObject(3, longArrayOf(), Types.ARRAY)

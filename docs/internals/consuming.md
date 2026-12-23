@@ -1,7 +1,7 @@
 # Consumer protocol
 
-Membership changes lock the group, then the members of this subscription
-in UUID order, then changed assignments in partition order. All reads after
+Membership changes lock the group, then the members of the group
+in UUID order, then changed assignments in (topic ID, partition) order. All reads after
 the group lock use fresh READ COMMITTED snapshots. A first join inserts
 all starts atomically with membership. A delayed join gets a fresh UUID
 and can leave an unrenewed lease. It cannot reinitialize existing starts.
@@ -11,7 +11,13 @@ The client deducts checkout time from the remaining poll interval before
 binding the renewal. Network delays can still postpone the start of the
 server statement. It cannot insert a missing member or shorten a newer renewal.
 
-Sticky assignment retains existing owners up to their balanced shares.
+One member row stores the subscribed topic IDs. In increasing topic ID
+order, divide a topic only among subscribers. Give each the integer
+quotient. Award each remaining place to a different member in increasing
+order of partitions assigned so far, preferring members already holding
+more than the quotient, then UUID order. Retain each owner's partitions
+up to its share and fill vacancies in UUID order. Identical subscriptions
+differ by at most one per topic and overall.
 An assignment held by an acknowledgement is skipped. A retry flag on
 the remaining members requests a fresh pass. Without live members the
 next join does it. There is deliberately no cascading foreign key to a
@@ -20,6 +26,14 @@ to nobody. A lease controls permission to read. Acknowledgement rights
 end when ownership changes.
 
 ## Reading
+
+Sort topics by ID and divide them into fixed groups of at most four.
+A single group always reads in one statement. For more groups poll all
+heads when idle, then choose a group with outstanding data in rotation.
+Every page includes all heads, so a backlog needs no preliminary check.
+Within a group, index generation and offset arrays by the topic's base
+plus its partition. Never reuse a buffered position for a new generation.
+One SQL byte window spans the group's time-based and compacted scans.
 
 Each ordinary read is one snapshot of membership, assignments and heads,
 with no tuple locks. A rotated partition order gives the next partition

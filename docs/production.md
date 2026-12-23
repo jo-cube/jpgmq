@@ -159,7 +159,7 @@ GRANT UPDATE(next_offset) ON jpgmq.heads TO jpgmq_app;
 -- Consume
 GRANT SELECT ON jpgmq.floors TO jpgmq_app;
 GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
-GRANT SELECT, INSERT(group_id, member_id, topic_id, lease_until), DELETE,
+GRANT SELECT, INSERT(group_id, member_id, topics, lease_until), DELETE,
     UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, start_target, eligible, restarts),
     UPDATE(member_id, generation, position, started_at, start_target, eligible, restarts) ON jpgmq.assignments TO jpgmq_app;

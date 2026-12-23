@@ -54,9 +54,9 @@ public class ConsumerConfig @JvmOverloads constructor(
     }
 }
 
-internal data class Member(val group: Long, val topic: Topic, val id: UUID)
+internal data class Member(val group: Long, val topics: Map<Long, Topic>, val id: UUID)
 
-internal class Membership(source: DataSource, private val config: ConsumerConfig, val topic: Topic) {
+internal class Membership(source: DataSource, private val config: ConsumerConfig, private val topics: List<Topic>) {
     private val source = TimedSource(source, config.requestTimeout)
     private val lease = minOf(config.sessionTimeout, config.maxPollInterval).toMillis()
 
@@ -65,41 +65,52 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             it.setString(1, config.groupId)
             it.executeUpdate()
         }
-        val member = Member(lockGroup(c), topic, UUID.randomUUID())
-        val group = member.group
+        val member = Member(lockGroup(c), topics.associateBy { it.id }, UUID.randomUUID())
+        // Never resample an existing start. Bound the number of log relations
+        // opened by each plan even for a very large EARLIEST subscription.
+        for (chunk in topics.chunked(TOPICS_PER_READ)) {
+            val starts = chunk.joinToString(" UNION ALL ") { initialPositions(member.group, it) }
+            c.createStatement().use {
+                it.executeUpdate("""
+                    INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,started_at,start_target,eligible,restarts)
+                    $starts
+                """)
+            }
+        }
+        c.prepareStatement("""
+            INSERT INTO jpgmq.members(group_id,member_id,topics,lease_until)
+            VALUES (?, ?, ?, clock_timestamp() + ? * interval '1 millisecond')
+        """).use {
+            it.setLong(1, member.group)
+            it.setObject(2, member.id)
+            it.setObject(3, member.topics.keys.toLongArray(), Types.ARRAY)
+            it.setLong(4, lease)
+            it.executeUpdate()
+        }
+        balance(c, member.group)
+        member
+    }
+
+    private fun initialPositions(group: Long, topic: Topic): String {
         val id = topic.id
-        val start = when (config.autoOffsetReset) {
-            AutoOffsetReset.LATEST -> "h.next_offset"
-            AutoOffsetReset.EARLIEST -> if (topic.compacted) "f.expired_to" else """
+        val earliest = config.autoOffsetReset == AutoOffsetReset.EARLIEST
+        val start = when {
+            !earliest -> "h.next_offset"
+            topic.compacted -> "f.expired_to"
+            else -> """
                 coalesce((SELECT base_offset FROM jpgmq.log_$id
                     WHERE partition_id=h.partition_id ORDER BY last_offset LIMIT 1), h.next_offset)
             """
         }
-        // The group lock serializes creation. Never resample these on takeover.
-        val bounds = if (topic.compacted) ",started_at,start_target,eligible,restarts" else ""
-        val initial = if (topic.compacted) ",f.compacted_to,h.next_offset,${config.autoOffsetReset == AutoOffsetReset.EARLIEST},0" else ""
-        c.createStatement().use {
-            it.executeUpdate("""
-                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position$bounds)
-                SELECT $group,$id,h.partition_id,$start$initial FROM jpgmq.heads h
-                ${if (topic.compacted) "JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
-                WHERE h.topic_id=$id AND NOT EXISTS (
-                    SELECT FROM jpgmq.assignments WHERE group_id=$group AND topic_id=$id
-                )
-            """)
-        }
-        c.prepareStatement("""
-            INSERT INTO jpgmq.members(group_id,member_id,topic_id,lease_until)
-            VALUES (?, ?, ?, clock_timestamp() + ? * interval '1 millisecond')
-        """).use {
-            it.setLong(1, group)
-            it.setObject(2, member.id)
-            it.setLong(3, id)
-            it.setLong(4, lease)
-            it.executeUpdate()
-        }
-        balance(c, group)
-        member
+        val bounds = if (topic.compacted) "f.compacted_to,h.next_offset,$earliest,0::bigint"
+            else "NULL::bigint,NULL::bigint,NULL::boolean,NULL::bigint"
+        return """
+            SELECT $group,$id,h.partition_id,$start,$bounds FROM jpgmq.heads h
+            ${if (topic.compacted) "JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
+            WHERE h.topic_id=$id AND NOT EXISTS (
+                SELECT FROM jpgmq.assignments WHERE group_id=$group AND topic_id=$id
+            )
+        """
     }
 
     fun rebalance(leaving: Member? = null) = source.transaction { c ->
@@ -115,7 +126,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     }
 
     private fun balance(c: Connection, group: Long, leaving: Member? = null) {
-        val scope = "group_id=$group AND topic_id=${topic.id}"
+        val scope = "group_id=$group"
         // Take the member locks before testing expiry. A heartbeat may have finished while we waited.
         c.createStatement().use {
             it.executeQuery("SELECT member_id FROM jpgmq.members WHERE $scope ORDER BY member_id FOR NO KEY UPDATE")
@@ -125,31 +136,44 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             it.setObject(1, leaving?.id)
             it.executeUpdate()
         }
-        val active = c.createStatement().use {
-            it.executeQuery("SELECT member_id FROM jpgmq.members WHERE $scope").use { r ->
-                buildList { while (r.next()) add(r.getObject(1, UUID::class.java)) }
+        val subscribers = mutableMapOf<Long, MutableList<UUID>>()
+        c.createStatement().use {
+            it.executeQuery("SELECT member_id,unnest(topics) FROM jpgmq.members WHERE $scope").use { r ->
+                while (r.next()) subscribers.getOrPut(r.getLong(2)) { mutableListOf() }.add(r.getObject(1, UUID::class.java))
             }
         }
-        val owners = c.createStatement().use {
-            it.executeQuery("SELECT member_id FROM jpgmq.assignments WHERE $scope ORDER BY partition_id").use { r ->
-                buildList { while (r.next()) add(r.getObject(1, UUID::class.java)) }
+        val owners = linkedMapOf<Long, MutableList<UUID?>>()
+        c.createStatement().use {
+            it.executeQuery("""
+                SELECT topic_id,partition_id,member_id FROM jpgmq.assignments WHERE $scope ORDER BY topic_id,partition_id
+            """).use { r ->
+                while (r.next()) {
+                    val rows = owners.getOrPut(r.getLong(1)) { mutableListOf() }
+                    check(rows.size == r.getInt(2)) { "Missing assignment in topic ${r.getLong(1)} at partition ${rows.size}." }
+                    rows.add(r.getObject(3, UUID::class.java))
+                }
             }
         }
-        check(owners.size == topic.config.partitions) { "Incomplete assignments for ${topic.config.name}." }
-        val next = stickyOwners(owners, active)
-        val changes = owners.indices.filter { owners[it] != next[it] }
+        val totals = mutableMapOf<UUID, Int>()
+        val changes = buildList {
+            for ((topic, previous) in owners) {
+                val next = stickyOwners(previous, subscribers[topic].orEmpty(), totals)
+                for (p in previous.indices) if (previous[p] != next[p]) add(Transfer(topic, p, next[p]))
+            }
+        }
         val moved = if (changes.isEmpty()) 0 else c.prepareStatement("""
-            WITH wanted(p,m) AS MATERIALIZED (SELECT * FROM unnest(?::int[],?::uuid[])),
+            WITH wanted(t,p,m) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[])),
             ready AS MATERIALIZED (
-                SELECT partition_id FROM jpgmq.assignments WHERE $scope AND partition_id IN (SELECT p FROM wanted)
-                ORDER BY partition_id FOR NO KEY UPDATE SKIP LOCKED
+                SELECT a.topic_id,a.partition_id,w.m FROM jpgmq.assignments a
+                JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p WHERE a.group_id=$group
+                ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a SKIP LOCKED
             )
-            UPDATE jpgmq.assignments SET member_id=w.m,generation=generation+1
-            FROM ready r JOIN wanted w ON w.p=r.partition_id
-            WHERE $scope AND assignments.partition_id=w.p
+            UPDATE jpgmq.assignments a SET member_id=r.m,generation=generation+1
+            FROM ready r WHERE a.group_id=$group AND (a.topic_id,a.partition_id)=(r.topic_id,r.partition_id)
         """).use {
-            it.setObject(1, changes.toIntArray(), Types.ARRAY)
-            it.setArray(2, c.createArrayOf("uuid", changes.map { p -> next[p] }.toTypedArray()))
+            it.setObject(1, changes.map { change -> change.topic }.toLongArray(), Types.ARRAY)
+            it.setObject(2, changes.map { change -> change.partition }.toIntArray(), Types.ARRAY)
+            it.setArray(3, c.createArrayOf("uuid", changes.map { change -> change.owner }.toTypedArray()))
             it.executeUpdate()
         }
         val retry = moved != changes.size
@@ -181,15 +205,23 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     }
 }
 
-internal fun stickyOwners(owners: List<UUID?>, members: List<UUID>): List<UUID?> {
+private data class Transfer(val topic: Long, val partition: Int, val owner: UUID?)
+
+internal fun stickyOwners(
+    owners: List<UUID?>,
+    members: List<UUID>,
+    totals: MutableMap<UUID, Int> = mutableMapOf(),
+): List<UUID?> {
     if (members.isEmpty()) return List(owners.size) { null }
     val ordered = members.sortedBy(UUID::toString)
     val counts = ordered.associateWith { 0 }.toMutableMap()
     owners.forEach { owner -> if (owner != null && owner in counts) counts[owner] = counts.getValue(owner) + 1 }
     val base = owners.size / ordered.size
-    val extra = ordered.sortedWith(compareByDescending<UUID> { counts.getValue(it) }.thenBy(UUID::toString))
+    val extra = ordered.sortedWith(compareBy<UUID> { totals.getOrDefault(it, 0) }
+        .thenByDescending { counts.getValue(it) > base })
         .take(owners.size % ordered.size).toSet()
     val remaining = ordered.associateWith { base + if (it in extra) 1 else 0 }.toMutableMap()
+    for ((member, share) in remaining) totals[member] = totals.getOrDefault(member, 0) + share
     val result = owners.map { owner ->
         if (owner != null && remaining.getOrDefault(owner, 0) > 0) {
             remaining[owner] = remaining.getValue(owner) - 1

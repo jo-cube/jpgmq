@@ -112,7 +112,7 @@ internal open class ConsumerTest : StorageFixture() {
         val state = Consumption(source, ConsumerConfig("workers") {
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 1
-        }, topic)
+        }, listOf(topic))
         try {
             state.fetch()
             state.deliver()

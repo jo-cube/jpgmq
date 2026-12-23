@@ -15,7 +15,7 @@ internal class CompactMembershipTest : MembershipTest() {
 
 internal open class MembershipTest : StorageFixture() {
     private fun group(reset: AutoOffsetReset = AutoOffsetReset.LATEST) =
-        Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, topic)
+        Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, listOf(topic))
 
     private fun owned(m: Member) = scalar("SELECT count(*) FROM jpgmq.assignments WHERE member_id='${m.id}'").toInt()
 
@@ -58,7 +58,7 @@ internal open class MembershipTest : StorageFixture() {
             rotate()
             maintain(source)
         } else db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=0")
-        Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic).join()
+        Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic)).join()
         assertEquals(if (topic.compacted) listOf("0", "1") else listOf("1", "1"),
             db.query("SELECT position FROM jpgmq.consumer_lag WHERE partition=0 ORDER BY position"))
     }
@@ -96,7 +96,7 @@ internal open class MembershipTest : StorageFixture() {
             }
         }
         val config = ConsumerConfig("workers") { maxPollInterval = Duration.ofSeconds(2) }
-        val state = Consumption(pool, config, topic)
+        val state = Consumption(pool, config, listOf(topic))
         state.fetch()
         val original = scalar("SELECT lease_until FROM jpgmq.members")
         pool.delay = true

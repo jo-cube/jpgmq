@@ -1,4 +1,4 @@
-# Consuming a topic
+# Consuming topics
 
 Use a writable READ COMMITTED pool with either auto-commit setting and finite pool,
 statement and network timeouts. Use the same durable primary as the publisher.
@@ -27,11 +27,23 @@ try (var reader = new Consumer(pool, new ConsumerConfig("invoices", o -> o.setAu
 }
 ```
 
-Subscribe once to one Topic. The first poll joins the group. Group names
-use the topic name rules. The first join saves every partition's starting
+Subscribe once with a Topic or a nonempty collection of distinct topics,
+for example `reader.subscribe(listOf(invoices, payments, prices))`. The
+consumer copies the collection. All three cleanup policies can share a
+subscription. The first poll joins the group. Group names use the topic
+name rules. The first use of each topic saves every partition's starting
 position before delivery. The default LATEST skips existing messages.
 EARLIEST starts at the first retained offset, or the head if empty.
-Only the first join chooses. Consumers in different groups read independently.
+Adding another subscriber never resets an existing position. Consumers
+in different groups read independently.
+
+For a rollout from invoices to invoices and payments, start new members
+with both topics under the same group name. Only new members can receive
+payments. Finish and commit each old member’s last batch before closing it.
+To drop payments, roll back to members subscribed only to invoices. Saved
+payment positions remain without owners until someone subscribes again.
+The application needs read rights on every subscribed log and, for
+compacted topics, its latest values. See [production](production.md).
 
 Poll returns a list of ConsumerRecord with a `topicPartition` (a `TopicPartition(topic, partition)`), offset, timestamp,
 nullable byte keys and values, and ordered headers. It may return fewer than
@@ -58,6 +70,11 @@ establishes a new delivery position. With nothing outstanding, commit()
 remains a local no-op even after a seek or assignment change. A timeout during a read does not
 establish a position. After a crash, messages since the last saved position can repeat. Make
 external operations idempotent. Use topic, partition and offset as identity.
+
+A batch can span topics. Use `record.topicPartition` for state and seeks.
+One acknowledgement advances all affected topics or none, including
+when a block saves application results. Partition order is local to one
+topic and partition. Both fetch limits cover the subscription as a whole.
 
 A fetch fills a local buffer up to `fetchMaxBytes` (default 1 MiB).
 The physical row estimate can shorten a fetch and never exceeds 16,384
@@ -157,7 +174,9 @@ check. Inspection uses the last completed handoff or write and never waits
 for a read left behind by a timeout. A subsequent commit still fences stale ownership.
 
 For compacted topics, isCaughtUp(partition) checks one assigned partition.
-isCaughtUp() requires a nonempty assignment and checks them all. Neither
-method queries PostgreSQL. Both reject time-based topics. A later poll can
+isCaughtUp() checks only assigned compacted partitions and returns false
+when there are none. An unassigned or time-based partition returns false
+in a mixed subscription. Both methods reject a subscription with no
+compacted topic. Neither method queries PostgreSQL. A later poll can
 make the answer false again. See [rebuilding](rebuilding.md) for the state
 and acknowledgement requirements.

@@ -1,0 +1,139 @@
+package io.github.jocube.jpgmq
+
+// Bound plan size and relation locks. Four default rings touch at most
+// 32 log leaves, regardless of the length of the subscription.
+internal const val TOPICS_PER_READ = 4
+
+internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean) {
+    private val bases = buildMap {
+        var index = 0
+        for (topic in topics) {
+            put(topic, index)
+            index = Math.addExact(index, topic.config.partitions)
+        }
+    }
+    val size = topics.sumOf { it.config.partitions }
+    var first = 0
+    val compact = topics.filter { it.compacted }
+    val sql = readSql()
+
+    fun index(p: TopicPartition): Int? = bases[p.topic]?.plus(p.partition)
+
+    private fun readSql(): String {
+        if (topics.isEmpty()) return """
+            $membership
+            SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$primary,
+                   f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.restarts
+            FROM me LEFT JOIN jpgmq.assignments a USING (group_id,member_id)
+            LEFT JOIN jpgmq.heads h USING (topic_id,partition_id)
+            LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+        """.trim()
+        val single = onlyGroup && topics.size == 1
+        val index = if (single) "a.partition_id" else bases.entries.joinToString(
+            " ", "a.partition_id + CASE a.topic_id ", " END"
+        ) { (topic, base) -> "WHEN ${topic.id} THEN $base" }
+        val floorJoin = if (compact.isEmpty()) "" else
+            "LEFT JOIN jpgmq.floors f ON f.topic_id=a.topic_id AND f.partition_id=a.partition_id"
+        val bounds = if (compact.isEmpty()) "" else """
+            ,f.compacted_to AS f,f.forgotten_to AS h,f.expired_to AS d,a.started_at,
+            CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts,
+            CASE WHEN i.pos<f.compacted_to THEN CASE a.topic_id
+            ${compact.joinToString(" ") { "WHEN ${it.id} THEN (SELECT record_offset FROM jpgmq.latest_${it.id} WHERE partition_id=a.partition_id ORDER BY record_offset DESC LIMIT 1)" }}
+            END END AS tail
+        """
+        val candidates = topics.joinToString(" UNION ALL ") { topic ->
+            val scan = if (topic.compacted) compactScan(topic.id) else timeScan(topic.id)
+            if (single) scan else "SELECT * FROM ($scan) rows_for_topic WHERE o.t=${topic.id}"
+        }
+        val logs = topics.joinToString(" UNION ALL ") {
+            """(SELECT appended_at,keys,vals,headers FROM jpgmq.log_${it.id}
+                WHERE ${if (single) "" else "o.t=${it.id} AND "}o.slot>=0 AND partition_id=o.p
+                AND last_offset=o.e AND slot=o.slot LIMIT 1)"""
+        }
+        val latest = if (compact.isEmpty()) "" else compact.joinToString(
+            " UNION ALL ", "LEFT JOIN LATERAL (", ") l ON true"
+        ) {
+            """(SELECT appended_at,key,value,headers FROM jpgmq.latest_${it.id}
+                WHERE o.t=${it.id} AND o.slot=-1 AND partition_id=o.p AND record_offset=o.e LIMIT 1)"""
+        }
+        // Return the proof only once per compacted partition.
+        val initial = if (compact.isEmpty()) "" else
+            ",row_number() OVER (PARTITION BY o.wrapped,o.t,o.p ORDER BY s.e)=1 AS initial"
+        fun fields(vararg names: String) = names.joinToString(",") {
+            if (compact.isEmpty()) "o.$it" else "CASE WHEN initial THEN o.$it END"
+        }
+        val proof = if (compact.isEmpty()) "" else
+            ",${fields("f","h","d","started_at","target","restarts","tail")},l.appended_at,l.key,l.value,l.headers"
+        val topic = if (single) "" else ",o.t"
+        return """
+            $membership, input AS (
+                SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
+            ), owned AS MATERIALIZED (
+                SELECT a.topic_id AS t,a.partition_id AS p,a.generation AS g,a.position AS k,
+                       i.pos AS c,h.next_offset AS n,j.idx < ? AS wrapped $bounds
+                FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
+                JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
+                $floorJoin
+                CROSS JOIN LATERAL (SELECT $index AS idx) j
+                CROSS JOIN LATERAL (
+                    SELECT CASE WHEN generations[j.idx+1]=a.generation THEN offsets[j.idx+1]
+                                ELSE a.position END AS pos FROM input
+                ) i
+                ${if (single) "WHERE a.topic_id=${topics.single().id}" else ""}
+            ), candidates AS (
+                SELECT o.t,o.p,o.wrapped,x.*
+                FROM (SELECT *,?::int AS cap FROM owned WHERE c<n AND wrapped IS NOT NULL ORDER BY wrapped,t,p) o
+                CROSS JOIN LATERAL ($candidates) x
+                ORDER BY o.wrapped,o.t,o.p,x.e LIMIT ?
+            ), sized AS (
+                SELECT *,sum(charge) OVER (ORDER BY wrapped,t,p,e ROWS UNBOUNDED PRECEDING)-charge AS prior
+                FROM candidates
+            ), page AS MATERIALIZED (
+                SELECT * FROM sized WHERE prior<?
+            ), ordered AS (
+                SELECT me.retry,o.*,s.slot,s.b,s.e,s.charge $initial
+                FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON (o.t,o.p)=(s.t,s.p)
+                ORDER BY o.wrapped,o.t,o.p,s.e
+            )
+            SELECT o.retry,o.p,${fields("g","k","c","n")},o.slot,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
+                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic
+            FROM ordered o $latest LEFT JOIN LATERAL ($logs) g ON true
+            ORDER BY o.wrapped,o.t,o.p,o.e
+        """.trim()
+    }
+}
+
+private const val primary = "NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'"
+
+private const val membership = """WITH me AS MATERIALIZED (
+    SELECT group_id,member_id,rebalance OR EXISTS (
+        SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.lease_until<=statement_timestamp()
+    ) AS retry
+    FROM jpgmq.members m WHERE group_id=? AND member_id=? AND lease_until>statement_timestamp()
+)"""
+
+// A missing candidate inside the window proves expiry up to the head.
+private fun timeScan(id: Long): String = """
+    SELECT l.base_offset AS b,l.last_offset AS e,coalesce(l.slot::int,-3) AS slot,
+           greatest(l.bytes,(l.last_offset-l.base_offset+1)::int*64,0) AS charge
+    FROM (VALUES (1)) v LEFT JOIN LATERAL (
+        SELECT base_offset,last_offset,bytes,slot FROM jpgmq.log_$id
+        WHERE partition_id=o.p AND last_offset>=o.c ORDER BY last_offset LIMIT o.cap
+    ) l ON true
+"""
+
+private fun compactScan(id: Long): String = """
+    WITH low AS MATERIALIZED (
+        SELECT record_offset AS b,record_offset AS e,-1 AS slot,
+            greatest(64,octet_length(key)+coalesce(octet_length(value),0)+coalesce(octet_length(headers),0)) AS charge
+        FROM jpgmq.latest_$id WHERE partition_id=o.p AND record_offset>=o.c AND record_offset<o.f
+        ORDER BY record_offset LIMIT o.cap
+    )
+    TABLE low UNION ALL
+    (SELECT base_offset,last_offset,slot::int,greatest(bytes,(last_offset-base_offset+1)::int*64)
+     FROM jpgmq.log_$id WHERE partition_id=o.p AND last_offset>=greatest(o.c,o.f)
+         AND o.n>greatest(o.c,o.f)
+     ORDER BY last_offset LIMIT o.cap-(SELECT count(*) FROM low))
+    -- A sentinel in the byte window proves that the log reached N.
+    UNION ALL SELECT o.n,o.n,-2,0 WHERE o.n>greatest(o.c,o.f)
+"""

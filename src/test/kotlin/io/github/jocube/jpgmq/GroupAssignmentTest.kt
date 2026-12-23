@@ -81,6 +81,23 @@ class GroupAssignmentTest {
     }
 
     @Test
+    fun `remainders balance the total and retain the same holders on the next pass`() {
+        val random = Random(918)
+        repeat(500) {
+            val subscribers = members.take(1 + random.nextInt(members.size))
+            val owners = List(20) { List(1 + random.nextInt(9)) { members[random.nextInt(members.size)] } }
+            fun share(previous: List<List<UUID?>>): List<List<UUID?>> {
+                val totals = mutableMapOf<UUID, Int>()
+                val result = previous.map { stickyOwners(it, subscribers.shuffled(random), totals) }
+                assertTrue(totals.values.max() - totals.values.min() <= 1)
+                return result
+            }
+            val balanced = share(owners)
+            assertEquals(balanced, share(balanced))
+        }
+    }
+
+    @Test
     fun `no active members leaves partitions unowned`() {
         assertEquals(listOf<UUID?>(null, null, null), stickyOwners(members.take(3), emptyList()))
         assertEquals(emptyList<UUID?>(), stickyOwners(emptyList(), members))
