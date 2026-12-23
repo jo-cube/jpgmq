@@ -51,6 +51,24 @@ internal class RecoveryTest : StorageFixture() {
         }
     }
 
+    @Test fun `unresolved writes block every retry and close fences late arrivals by leaving`() {
+        publish(2)
+        val faults = LostReplies(source)
+        consumer(faults, limit = 1).use { c ->
+            val batch = c.poll(ZERO)
+            faults.loseWrite = true
+            faults.recoveries = 10
+            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(batch) }.outcome)
+            repeat(8) {
+                assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
+                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
+                assertThrows(IllegalStateException::class.java) { c.seekToEnd(0) }
+            }
+        }
+        assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
+        consumer().use { assertEquals(1L, it.poll(ZERO).single().offset) }
+    }
+
     @Test fun `the same member after a round trip through another owner is no evidence`() {
         publish()
         val faults = LostReplies(source)
