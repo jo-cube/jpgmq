@@ -103,10 +103,9 @@ internal class FaultTest : StorageFixture() {
     }
 
     @Test fun `defaults refused clearly and returned unchanged`() {
-        for (mode in listOf("autoCommit", "writable", "READ COMMITTED")) {
+        for (mode in listOf("writable", "READ COMMITTED")) {
             oneSlot(source) {
                 when (mode) {
-                    "autoCommit" -> isAutoCommit = false
                     "writable" -> isReadOnly = true
                     else -> transactionIsolation = "TRANSACTION_REPEATABLE_READ"
                 }

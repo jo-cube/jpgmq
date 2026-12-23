@@ -12,7 +12,9 @@ public class ConsumerConfig @JvmOverloads constructor(
     public val groupId: String,
     configure: Configure<Options> = Configure {},
 ) {
+    public val requestTimeout: Duration
     public class Options internal constructor() {
+        public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
         public var autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST
         public var maxPollRecords: Int = 500
         public var sessionTimeout: Duration = Duration.ofSeconds(45)
@@ -31,6 +33,8 @@ public class ConsumerConfig @JvmOverloads constructor(
 
     init {
         val options = configure.options(Options())
+        requestTimeout = options.requestTimeout
+        requestTimeout.requestMillis()
         autoOffsetReset = options.autoOffsetReset
         maxPollRecords = options.maxPollRecords
         sessionTimeout = options.sessionTimeout
@@ -52,7 +56,8 @@ public class ConsumerConfig @JvmOverloads constructor(
 
 internal data class Member(val group: Long, val topic: Topic, val id: UUID)
 
-internal class Membership(private val source: DataSource, private val config: ConsumerConfig, val topic: Topic) {
+internal class Membership(source: DataSource, private val config: ConsumerConfig, val topic: Topic) {
+    private val source = TimedSource(source, config.requestTimeout)
     private val lease = minOf(config.sessionTimeout, config.maxPollInterval).toMillis()
 
     fun join(): Member = source.transaction { c ->

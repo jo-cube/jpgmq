@@ -80,7 +80,6 @@ internal class Change(val member: Member, val moves: List<Move>) {
         FROM held h WHERE $key AND h.member_id=? AND h.generation IN (h.g,h.g+1)
         RETURNING a.partition_id,a.position
     """).use { s ->
-        s.queryTimeout = 5
         s.executeQuery().use { r -> buildMap { while (r.next()) put(r.getInt(1), r.getLong(2)) } }
     }
 }

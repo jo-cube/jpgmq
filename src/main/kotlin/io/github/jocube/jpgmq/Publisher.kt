@@ -60,9 +60,10 @@ internal class Work {
 }
 
 public class Publisher @JvmOverloads constructor(
-    private val dataSource: DataSource,
+    dataSource: DataSource,
     private val config: PublisherConfig = PublisherConfig(),
 ) : AutoCloseable {
+    private val dataSource = TimedSource(dataSource, config.requestTimeout)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
     private val active = mutableSetOf<Work>()
@@ -145,16 +146,12 @@ public class Publisher @JvmOverloads constructor(
     private fun execute(work: Work, messages: List<Message>) {
         try {
             val append = Append(messages, next)
-            val loan = dataSource.connection
-            try {
-                require(loan.autoCommit) { "Publisher pool requires autoCommit=true." }
-                require(!loan.isReadOnly) { "Publisher pool requires a writable connection." }
+            dataSource.borrow { loan ->
                 work.result.complete(append.execute(loan, work::execute, ::warn))
-            } finally {
-                runCatching { loan.closeBorrowed() }.onFailure { logger.warn("Failed to release a publisher connection.", it) }
             }
         } catch (error: Throwable) {
-            work.reject(error)
+            if (work.result.isDone) logger.warn("Publisher connection failed after completion.", error)
+            else work.reject(error)
         }
     }
 

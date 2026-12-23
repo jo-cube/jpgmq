@@ -36,7 +36,7 @@ close methods declare TimeoutException and InterruptedException.
 
 One call takes one topic and returns offsets in input order. The immediate
 overloads wait for an independent auto-commit statement on a library thread.
-Use a writable READ COMMITTED pool with auto-commit on. Configure finite
+Use a writable READ COMMITTED pool with either auto-commit setting. Configure finite
 pool, server statement and socket timeouts. Use the same primary, durable
 storage and synchronous commits. A publisher warns once when it observes
 `synchronous_commit=off`. A crash or asynchronous failover can lose such writes.

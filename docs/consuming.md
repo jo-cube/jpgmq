@@ -1,6 +1,6 @@
 # Consuming a time-based topic
 
-Use a writable READ COMMITTED pool with auto-commit on and finite pool,
+Use a writable READ COMMITTED pool with either auto-commit setting and finite pool,
 statement and network timeouts. Use the same durable primary as the publisher.
 The application closes the pool after closing its handles.
 

@@ -15,11 +15,12 @@ public class ConsumerBatch internal constructor(
 // Only the serial database worker mutates this state, except for the handoff to
 // the waiting thread, after fetch completed and before it admits any more work.
 internal class Consumption(
-    private val source: DataSource,
+    source: DataSource,
     private val config: ConsumerConfig,
     topic: Topic,
 ) {
     private val group = Membership(source, config, topic)
+    private val source = TimedSource(source, config.requestTimeout)
     @Volatile private var member: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
     private var epoch: Any? = Any()
@@ -171,7 +172,7 @@ internal class Consumption(
         try {
             source.transaction { c ->
                 val transaction = change.begin(c) ?: reject("Batch is stale. Poll again.")
-                action(c)
+                c.application(action)
                 if (!change.apply(c, transaction)) reject("Transaction or assignment changed. Poll again.")
                 committing = true
             }

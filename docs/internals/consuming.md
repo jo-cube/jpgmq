@@ -68,8 +68,7 @@ increment again or undo a newer write. Going away and returning needs at
 least two owner changes. Thus one retained assignment proves the outcome
 of an atomic move, whereas no retained row proves nothing. Seeking to the
 already saved position is idempotent. An unresolved fence blocks further
-delivery. Recovery uses a five second statement timeout in addition to the
-pool and transport limits. It never extends a lease.
+delivery. Recovery uses the same request timeout as the original write. It never extends a lease.
 ## Effects
 
 The worker starts the transaction. One unlocked validation checks ownership

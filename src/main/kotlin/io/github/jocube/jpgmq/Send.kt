@@ -10,7 +10,9 @@ import java.util.concurrent.TimeoutException
 public class PublisherConfig @JvmOverloads constructor(
     configure: Configure<Options> = Configure {},
 ) {
+    public val requestTimeout: Duration
     public class Options internal constructor() {
+        public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
         public var linger: Duration = Duration.ofMillis(5)
         public var bufferMemory: Long = 32L * MIB
         public var maxBlock: Duration = Duration.ofMinutes(1)
@@ -26,6 +28,8 @@ public class PublisherConfig @JvmOverloads constructor(
 
     init {
         val options = configure.options(Options())
+        requestTimeout = options.requestTimeout
+        requestTimeout.requestMillis()
         linger = options.linger
         bufferMemory = options.bufferMemory
         maxBlock = options.maxBlock
