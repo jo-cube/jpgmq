@@ -282,7 +282,7 @@ private class PathRun(
             sql("UPDATE jpgmq.segments SET closed_at=clock_timestamp()-interval '9 days' WHERE topic_id=${turn.id}")
             measure("turn$slots-empty", 1) { _, _, _ -> check(maintain(consumerPool) == turn.id) }
         }
-        sql("ALTER TABLE jpgmq.topics ALTER COLUMN slots SET DEFAULT 4")
+        sql("ALTER TABLE jpgmq.topics ALTER COLUMN slots SET DEFAULT 8")
     }
 
     private fun rotate(t: Topic) {

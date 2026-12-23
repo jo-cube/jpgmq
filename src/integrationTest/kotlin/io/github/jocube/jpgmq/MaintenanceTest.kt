@@ -54,29 +54,30 @@ internal class MaintenanceTest : StorageFixture() {
     }
 
     @Test fun `even a backwards clock and a busy oldest leaf cannot empty a younger segment first`() {
-        repeat(3) { publish(); rotate() }
-        assertEquals("0/3", current())
+        val last = topic.slots - 1
+        repeat(last) { publish(); rotate() }
+        assertEquals("0/$last", current())
         assertTrue(scalar("SELECT blocked_on FROM jpgmq.topics").contains("segment 0"))
         expire(1)
         db.execute("UPDATE jpgmq.segments SET closed_at=clock_timestamp()+interval '1 hour' WHERE number=0")
         assertNull(maintain(source))
-        assertEquals("3", scalar("SELECT count(*) FROM $log"))
+        assertEquals(last.toString(), scalar("SELECT count(*) FROM $log"))
         expire(0)
         source.connection.use { gate ->
             gate.autoCommit = false
             gate.createStatement().use { it.execute("SELECT * FROM $log") }
             maintain(source)
-            assertEquals("0/3", current())
+            assertEquals("0/$last", current())
             assertEquals("${log}_0", scalar("SELECT blocked_on FROM jpgmq.topics WHERE attempts=1"))
             assertEquals("1", scalar("SELECT count(*) FROM ${log}_1"))
             gate.rollback()
         }
         due()
         maintain(source)
-        assertEquals("1/3", current())
+        assertEquals("1/$last", current())
         maintain(source)
-        assertEquals("2/3", current())
-        assertEquals("1", scalar("SELECT count(*) FROM $log"))
+        assertEquals("2/$last", current())
+        assertEquals((last - 2).toString(), scalar("SELECT count(*) FROM $log"))
     }
 
     @Test fun `open readers force bounded cleanup and another publisher can still use the active leaf`() {
@@ -122,17 +123,17 @@ internal class MaintenanceTest : StorageFixture() {
                 expire(0)
                 s.execute("SELECT first_segment FROM jpgmq.topics")
                 maintain(source)
-                repeat(3) {
+                repeat(topic.slots - 1) {
                     publish()
                     rotate()
                     expire(it + 1)
                     maintain(source)
                 }
                 publish()
-                assertEquals("4/4", current())
+                assertEquals("${topic.slots}/${topic.slots}", current())
                 s.execute("SELECT jpgmq.maintain(0)")
                 delayed.commit()
-                assertEquals("1", scalar("SELECT count(*) FROM ${log}_0 WHERE base_offset=4"))
+                assertEquals("1", scalar("SELECT count(*) FROM ${log}_0 WHERE base_offset=${topic.slots}"))
             }
         }
     }

@@ -29,7 +29,7 @@ public data class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
     internal val rowLimit: Int,
-    internal val slots: Int = 4,
+    internal val slots: Int,
 )
 
 // Leave room for page and tuple headers, alignment, index keys and the array header.

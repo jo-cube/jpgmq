@@ -23,7 +23,8 @@ internal class TopicStorageTest : StorageFixture() {
 
     @Test fun `ring logged owned and rolled back together`() {
         val log = "jpgmq.log_${topic.id}"
-        assertEquals("5", scalar("""
+        assertEquals(8, topic.slots)
+        assertEquals("9", scalar("""
             SELECT count(*) FROM pg_partition_tree('$log') t JOIN pg_class c ON c.oid=t.relid
             WHERE relpersistence='p' AND pg_get_userbyid(relowner)=current_user
         """))

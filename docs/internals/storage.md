@@ -2,7 +2,7 @@
 
 Flyway installs the topic catalog and partition heads in the `jpgmq` schema. Initialization refuses pre-18 servers and validates migration checksums.
 
-Each topic owns a logged parent named by its numeric id and four list
+Each topic owns a logged parent named by its numeric id and by default eight list
 partitions allocated at creation. A head holds the next offset and segment
 for one partition. The slot is the segment modulo the ring size. The topic stores its
 ring size. The fixed fields of the log run from widest to narrowest

@@ -9,7 +9,7 @@ CREATE TABLE jpgmq.topics (
     partitioner text NOT NULL CHECK (partitioner IN ('MURMUR2', 'MURMUR3')),
     compression text NOT NULL CHECK (compression IN ('LZ4', 'OFF')),
     key_lookup boolean NOT NULL,
-    slots smallint NOT NULL DEFAULT 4 CHECK (slots IN (4, 8)),
+    slots smallint NOT NULL DEFAULT 8 CHECK (slots IN (4, 8)),
     first_segment bigint NOT NULL DEFAULT 0 CHECK (first_segment >= 0),
     write_segment bigint NOT NULL DEFAULT 0 CHECK (write_segment BETWEEN first_segment AND first_segment + slots - 1),
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),

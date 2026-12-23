@@ -13,8 +13,9 @@ between checks and changes no rows. Only use the writable primary with
 auto-commit, READ COMMITTED and bounded pool and socket waits.
 
 Retention defaults to seven days. It is measured from segment closure.
-A segment normally stays open for half the retention period with four
-tables. Commit delays, pool waits, lock contention, scan intervals and
+With the default eight tables, a segment normally stays open for one
+sixth of that period. Records can stay up to about 17% longer than
+requested (28 extra hours for seven days). Commit delays, pool waits, lock contention, scan intervals and
 worker downtime can extend retention further. Database clock jumps can
 delay cleanup or cause early expiry. A slow consumer does not prevent
 deletion. See [consumption errors](consuming.md#handling-failures).
