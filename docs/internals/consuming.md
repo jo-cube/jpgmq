@@ -225,3 +225,19 @@ reads do not carry that count and an end seek never increments it. For
 those statements a fresh UUID in assignments.boundary_seek identifies
 the write after fencing. Neither ordinary polls nor commits send the UUID.
 The pre-release V1 schema requires fresh initialization.
+
+## Pause and position
+
+At handoff publish C, K and N minus C alongside the immutable assignment.
+Only the next handoff can update this picture. A negative input offset
+suppresses candidates for a paused or revoking owner while retaining the
+membership row, head and announcement. Pause moves the suffix to a separate
+budget. Charge at least 64 bytes per record, key and value lengths, and
+a conservative allowance for escaped headers. Dropping a suffix rewinds
+the fetched boundary to C. Release, reset and seek discard affected pages.
+
+A retained page proves the interval through its fetched boundary, including
+any observed markers. Before handing a resumed compacted suffix back,
+recheck D and H at that boundary with a zero-row read. A forgotten marker
+beyond the proven interval can invalidate the rebuild. No buffered suffix
+by itself advances C or certifies a claim.

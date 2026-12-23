@@ -238,3 +238,32 @@ statement. A seek takes effect immediately and retires outstanding batches
 across the subscription. Use seekToBeginning(partitions) { connection -> ... }
 to clear all affected state in the same transaction. The block runs once
 and follows the commit block rules above.
+
+## Pausing partitions
+
+Call pause(partitions) and resume(partitions) with assigned partitions.
+They are local, idempotent operations. paused() returns an immutable set.
+Continue polling even when all partitions are paused. No paused records
+are delivered. Membership, last observed heads and transfers still advance.
+A new assignment starts unpaused. These methods also work in callbacks.
+
+The consumer keeps buffered suffixes up to fetchMaxBytes in total for
+paused partitions, in addition to its active fetch. Larger suffixes can
+be fetched again. A resumed compacted suffix gets a fresh validity check
+before delivery. Handle an expired rebuild in the usual way.
+
+## Offsets
+
+position(partition) is the local next offset. It can point into a gap on a
+compacted topic. committed(partition) is the saved next position as last
+observed by this consumer. currentLag(partition) subtracts position from
+the last observed head. It counts offsets, including removed values, and
+can be negative after a seek beyond that observation. These methods use
+the assignment snapshot, require an assigned partition and make no query.
+They do not prove continued ownership.
+
+beginningOffsets(partitions) and endOffsets(partitions) return maps in one
+query per nonempty collection, even before subscription. Beginning is the
+first retained log offset or head for an empty time-based partition.
+For compacted topics it is the age floor D. End is the next offset to be
+published. Neither lookup moves the consumer or refreshes its local lag.

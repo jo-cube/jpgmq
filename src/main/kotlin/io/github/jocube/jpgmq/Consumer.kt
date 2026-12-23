@@ -152,6 +152,53 @@ public class Consumer(
     /** Local ownership as of the last completed assignment check. */
     public fun assignment(): Set<TopicPartition> = inspect { assignment() }
 
+    /** Next delivery position at the last handoff. */
+    public fun position(partition: TopicPartition): Long = inspect { progress(partition).position }
+
+    /** Last known durable position. */
+    public fun committed(partition: TopicPartition): Long = inspect { progress(partition).saved }
+
+    /** Last observed head minus local position, in offsets. */
+    public fun currentLag(partition: TopicPartition): Long = inspect { progress(partition).lag }
+
+    @Throws(SQLException::class)
+    public fun beginningOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
+        offsets(partitions, Boundary.BEGINNING)
+
+    @Throws(SQLException::class)
+    public fun endOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
+        offsets(partitions, Boundary.END)
+
+    private fun offsets(partitions: Collection<TopicPartition>, boundary: Boundary): Map<TopicPartition, Long> =
+        exclusive(nested = true) {
+            if (partitions.isEmpty()) return@exclusive emptyMap()
+            val selected = partitions.toSet()
+            lateinit var result: Map<TopicPartition, Long>
+            lock.withLock {
+                submit { result = TimedSource(dataSource, config.requestTimeout).borrow { boundary.read(it, selected) } }
+            }.result()
+            result
+        }
+
+    public fun pause(partitions: Collection<TopicPartition>): Unit = changePause(partitions, true)
+    public fun resume(partitions: Collection<TopicPartition>): Unit = changePause(partitions, false)
+    public fun paused(): Set<TopicPartition> = inspect { paused() }
+
+    private fun changePause(partitions: Collection<TopicPartition>, pause: Boolean): Unit = exclusive(nested = true) {
+        val state = subscribed()
+        lock.withLock {
+            if (reading == null) {
+                state.pause(partitions, pause)
+                state.snapshot()
+                return@exclusive
+            }
+            submit {
+                state.pause(partitions, pause)
+                state.snapshot()
+            }
+        }.result()
+    }
+
     /** Acknowledged through both the initial target and the last observed compaction boundary. */
     public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { caughtUp(partition) }
 

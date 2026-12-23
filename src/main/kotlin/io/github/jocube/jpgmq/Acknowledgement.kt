@@ -175,4 +175,26 @@ internal enum class Boundary {
                WHERE partition_id=n.partition_id ORDER BY last_offset LIMIT 1),n.next_offset)"""
         }
     }
+
+    fun read(c: Connection, partitions: Set<TopicPartition>): Map<TopicPartition, Long> = c.prepareStatement("""
+        SELECT n.topic_id,n.partition_id,${offset(partitions)}
+        FROM unnest(?::bigint[],?::int[]) w(t,p)
+        JOIN jpgmq.heads n ON n.topic_id=w.t AND n.partition_id=w.p
+        ${if (this == BEGINNING) "LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
+        WHERE NOT pg_is_in_recovery()
+    """).use { s ->
+        s.setObject(1, partitions.map { it.topic.id }.toLongArray(), Types.ARRAY)
+        s.setObject(2, partitions.map { it.partition }.toIntArray(), Types.ARRAY)
+        val topics = partitions.associate { it.topic.id to it.topic }
+        s.executeQuery().use { rows ->
+            buildMap {
+                while (rows.next()) {
+                    val p = TopicPartition(topics.getValue(rows.getLong(1)), rows.getInt(2))
+                    put(p, rows.getLong(3))
+                    check(!rows.wasNull()) { "Missing floor for $p." }
+                }
+                check(size == partitions.size) { "Missing head or standby server." }
+            }
+        }
+    }
 }

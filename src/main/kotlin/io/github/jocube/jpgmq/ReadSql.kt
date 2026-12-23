@@ -50,7 +50,7 @@ internal class ReadGroup(
         """
         val history = if (compact.isEmpty()) "" else """
             ,f.forgotten_to AS h,f.expired_to AS d,a.started_at,
-            CASE WHEN i.pos<f.compacted_to THEN CASE a.topic_id
+            CASE WHEN i.pos>=0 AND i.pos<f.compacted_to THEN CASE a.topic_id
             ${compact.joinToString(" ") { "WHEN ${it.id} THEN (SELECT record_offset FROM jpgmq.latest_${it.id} WHERE partition_id=a.partition_id ORDER BY record_offset DESC LIMIT 1)" }}
             END END AS tail
         """
@@ -103,7 +103,7 @@ internal class ReadGroup(
                 ${if (single) "WHERE a.topic_id=${topics.single().id}" else ""}
             ), candidates AS (
                 SELECT o.t,o.p,o.wrapped,x.*
-                FROM (SELECT *,?::int AS cap FROM owned WHERE c<n AND NOT leaving AND wrapped IS NOT NULL ORDER BY wrapped,t,p) o
+                FROM (SELECT *,?::int AS cap FROM owned WHERE c>=0 AND c<n AND NOT leaving AND wrapped IS NOT NULL ORDER BY wrapped,t,p) o
                 CROSS JOIN LATERAL ($candidates) x
                 ORDER BY o.wrapped,o.t,o.p,x.e LIMIT ?
             ), sized AS (

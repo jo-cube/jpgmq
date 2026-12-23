@@ -57,6 +57,7 @@ internal data class Cursor(
     var restarts: Long = 0,
     var skipTo: Long = 0,
     var head: Long = 0,
+    var suppressed: Boolean = false,
 )
 
 internal class Page {
@@ -94,7 +95,7 @@ internal fun readPage(
         for ((p, cursor) in positions) {
             val index = group.index(p) ?: continue
             generations[index] = cursor.generation
-            offsets[index] = cursor.fetched
+            offsets[index] = if (cursor.suppressed) -1 else cursor.fetched
         }
         s.setObject(3, generations, Types.ARRAY)
         s.setObject(4, offsets, Types.ARRAY)

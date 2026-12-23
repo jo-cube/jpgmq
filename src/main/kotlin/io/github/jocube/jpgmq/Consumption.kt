@@ -37,6 +37,7 @@ internal class Consumption(
     private var epoch: Any? = Any()
     private val positions = mutableMapOf<TopicPartition, Cursor>()
     private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
+    private val pauses = Pauses(config.fetchMaxBytes)
     private var rowCharge = (64 * topics.first().rowLimit).takeIf { it <= config.fetchMaxBytes } ?: 64
     private var checkedAt = 0L
     @Volatile private var recheck = false
@@ -56,6 +57,8 @@ internal class Consumption(
         for (p in announced) {
             val cursor = positions[p] ?: continue
             deadlines.putIfAbsent(p, clock() + config.maxPollInterval.toNanos())
+            pauses.discard(p)
+            if (notices != null) cursor.suppressed = true
             cursor.skipTo = 0
             cursor.fetched = cursor.delivered
             cursor.target = null
@@ -84,6 +87,7 @@ internal class Consumption(
 
     private fun forget(p: TopicPartition, involuntary: Boolean) {
         notices?.forget(p, involuntary)
+        pauses.remove(p)
         positions.remove(p)
         deadlines.remove(p)
     }
@@ -120,6 +124,7 @@ internal class Consumption(
         epoch = if (epoch == null || positions.values.any { it.lastRecordEnd > it.saved }) null else Any()
         readFailure = null
         buffered.clear()
+        pauses.clearBuffers()
         staged = false
         for (cursor in positions.values) {
             cursor.lastRecordEnd = cursor.saved
@@ -131,6 +136,8 @@ internal class Consumption(
     }
 
     private var assigned = emptySet<TopicPartition>()
+    private var progress = emptyMap<TopicPartition, Progress>()
+    private var paused = emptySet<TopicPartition>()
     private var ready = emptySet<TopicPartition>()
     private var compactCount = 0
 
@@ -140,7 +147,10 @@ internal class Consumption(
         if (assigned != positions.keys) {
             assigned = java.util.Set.copyOf(positions.keys)
             compactCount = assigned.count { it.topic.compacted }
+            progress = positions.mapValues { Progress() }
         }
+        for ((p, cursor) in positions) progress.getValue(p).publish(cursor)
+        if (paused != pauses.partitions) paused = java.util.Set.copyOf(pauses.partitions)
         if (compacted) ready = if (pending != null || readFailure != null) emptySet() else buildSet {
             for ((p, cursor) in positions) {
                 val target = cursor.target ?: continue
@@ -150,6 +160,22 @@ internal class Consumption(
     }
 
     fun assignment(): Set<TopicPartition> = assigned
+    fun paused(): Set<TopicPartition> = paused
+    fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }
+
+    fun pause(selected: Collection<TopicPartition>, pause: Boolean) {
+        require(positions.keys.containsAll(selected)) { "Pause and resume require assigned partitions." }
+        for (p in selected) {
+            val cursor = positions.getValue(p)
+            if (pause) {
+                pauses.pause(p, cursor, buffered)
+                if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
+            } else {
+                pauses.resume(p, buffered)
+            }
+            cursor.suppressed = pause || notices != null && p in deadlines
+        }
+    }
 
     fun caughtUp(partition: TopicPartition?): Boolean {
         check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
@@ -168,6 +194,7 @@ internal class Consumption(
         val current = member ?: return
         member = null
         if (notices != null) for (p in positions.keys) notices.forget(p, true)
+        pauses.clear()
         deadlines.clear()
         releasing = emptyMap()
         reset()
@@ -177,7 +204,7 @@ internal class Consumption(
 
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
-        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
+        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty() || pauses.checking.isNotEmpty()) return false
         if (notice() != null) return false
         if (deadlines.any { (p, end) -> clock() - end >= 0 || positions.getValue(p).let { it.lastRecordEnd <= it.saved } }) return false
         val now = System.nanoTime()
@@ -189,7 +216,7 @@ internal class Consumption(
     private fun nextGroup(): ReadGroup {
         if (chunks.size == 1) return chunks.single()
         val busy = buildSet {
-            for ((p, cursor) in positions) if (p !in deadlines && cursor.fetched != cursor.head) add(byTopic.getValue(p.topic))
+            for ((p, cursor) in positions) if (!cursor.suppressed && p !in deadlines && cursor.fetched != cursor.head) add(byTopic.getValue(p.topic))
         }
         for (i in chunks.indices) {
             val chunk = chunks[(turn + i) % chunks.size]
@@ -245,7 +272,12 @@ internal class Consumption(
             staged = true
             recheck = false
             checkedAt = System.nanoTime()
-            val chunk = if (limit == 0 && heads != null) heads else nextGroup()
+            val checking = pauses.checking.firstOrNull()
+            val chunk = when {
+                checking != null -> byTopic.getValue(checking.topic)
+                limit == 0 && heads != null -> heads
+                else -> nextGroup()
+            }
             val page = source.readWithRetry(chunk) { c ->
                 readPage(c, current, config.groupId, positions, chunk, limit, budget)
             }
@@ -279,7 +311,7 @@ internal class Consumption(
                     cursor.restarts = seen.restarts
                 }
                 if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
-                if (chunk.index(p) == null) continue
+                if (cursor.suppressed || chunk.index(p) == null) continue
                 if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
                 if (p.topic.compacted) {
                     // An abandoned empty read can advance fetched before
@@ -298,6 +330,10 @@ internal class Consumption(
                 readFailure = page.expired
                 giveUp()
                 return
+            }
+            if (checking != null) {
+                pauses.checking.removeAll { chunk.index(it) != null }
+                if (pauses.checking.isNotEmpty()) return@repeat
             }
             if (chunk !== heads && limit > 0) turn = (chunks.indexOf(chunk) + 1) % chunks.size
             if (page.rows > 0) {
@@ -324,6 +360,7 @@ internal class Consumption(
         val starts = if (compacted) mutableMapOf<TopicPartition, Long>() else null
         if (starts != null) {
             for ((p, cursor) in positions) {
+                if (cursor.suppressed) continue
                 if (cursor.skipTo > cursor.delivered) {
                     // A skip alone must not tie another partition's effects
                     // to this ownership. Still allow explicitly saving a
@@ -435,7 +472,9 @@ internal class Consumption(
             buffered.removeAll { it.first().topicPartition in selected }
             for (p in selected) {
                 val cursor = positions.getValue(p)
-                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
+                pauses.discard(p)
+                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head,
+                    suppressed = cursor.suppressed)
             }
         }
     }

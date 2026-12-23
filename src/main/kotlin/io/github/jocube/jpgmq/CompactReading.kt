@@ -38,16 +38,16 @@ internal fun decodePage(
                 page.announced.add(p)
                 continue
             }
-            if (group.index(p) == null) continue
+            if (group.index(p) == null || start < 0) continue
             if (start > cursor.head) page.loss = DataLossException(groupId, p, start, cursor.head)
             if (topic.compacted) {
-                if (limit == 0) continue
                 val forgotten = getLong(19)
                 val expired = getLong(20)
                 if (expired > start || forgotten > maxOf(start, getLong(21))) {
                     page.expired = ExpiredMessagesException(groupId, p, start, maxOf(expired, forgotten))
                     stopped = true
                 }
+                if (limit == 0) continue
                 tail = getLong(22).let { if (wasNull()) -1 else it }
                 if (start > tail && start < cursor.floor) {
                     cursor.fetched = cursor.floor
