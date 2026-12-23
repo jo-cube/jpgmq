@@ -21,7 +21,7 @@ internal fun StorageFixture.consumer(
 ): Consumer = Consumer(pool, ConsumerConfig(group) {
     autoOffsetReset = start
     maxPollRecords = limit
-}).also { it.subscribe(topic) }
+}).also { it.subscribe(subscription) }
 
 internal fun StorageFixture.keyFor(p: Int): ByteArray? = if (!topic.compacted) null else
     generateSequence(0) { it + 1 }.map { it.toString().toByteArray() }
@@ -39,7 +39,7 @@ internal class CompactConsumerTest : ConsumerTest() {
 }
 
 internal open class ConsumerTest : StorageFixture() {
-    private fun saved(p: Int = 0) = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=$p").toLong()
+    private fun saved(p: Int = 0) = scalar("SELECT position FROM jpgmq.consumer_lag WHERE topic='${topic.config.name}' AND partition=$p").toLong()
 
     @Test fun `commit after durable seek is local unless a delivery was discarded`() {
         publish(4)
@@ -97,7 +97,7 @@ internal open class ConsumerTest : StorageFixture() {
             maxPollRecords = 1
             fetchMaxBytes = 1500
         }).use { c ->
-            c.subscribe(topic)
+            c.subscribe(subscription)
             c.poll(ZERO)
             pool.calls.set(0)
             assertEquals(1L, c.poll(ZERO).single().offset)
@@ -112,7 +112,7 @@ internal open class ConsumerTest : StorageFixture() {
         val state = Consumption(source, ConsumerConfig("workers") {
             autoOffsetReset = AutoOffsetReset.EARLIEST
             maxPollRecords = 1
-        }, listOf(topic))
+        }, subscription)
         try {
             state.fetch()
             state.deliver()
@@ -133,7 +133,7 @@ internal open class ConsumerTest : StorageFixture() {
     @Test fun `a low fetch wait caps repeated empty reads`() {
         val pool = Intercept(source)
         Consumer(pool, ConsumerConfig("quiet") { fetchMaxWait = Duration.ofMillis(5) }).use { c ->
-            c.subscribe(topic)
+            c.subscribe(subscription)
             c.poll(ZERO)
             pool.calls.set(0)
             assertTrue(c.poll(Duration.ofSeconds(1)).isEmpty())
@@ -192,14 +192,14 @@ internal open class ConsumerTest : StorageFixture() {
                 repeat(2) {
                     assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit() }.outcome)
                 }
-                assertEquals("0", scalar("SELECT sum(position) FROM jpgmq.assignments"))
+                assertEquals("0", scalar("SELECT sum(position) FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
                 assertEquals(2, a.poll(ZERO).size)
                 assertThrows(CommitException::class.java) { a.commit(all) }
                 assertEquals(2, a.poll(ZERO).size)
             }
             assertEquals(2, a.poll(ZERO).size)
             a.commit()
-            assertEquals("4", scalar("SELECT sum(position) FROM jpgmq.assignments"))
+            assertEquals("4", scalar("SELECT sum(position) FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
         }
     }
 
@@ -282,8 +282,8 @@ internal class FetchGate(source: DataSource) : Intercept(source) {
     }
 }
 
-internal class TimeBasedGapTest : StorageFixture() {
-    private fun saved() = scalar("SELECT position FROM jpgmq.consumer_lag WHERE partition=0").toLong()
+internal open class TimeBasedGapTest : StorageFixture() {
+    private fun saved() = scalar("SELECT position FROM jpgmq.consumer_lag WHERE topic='${topic.config.name}' AND partition=0").toLong()
 
     @Test fun `rolling back after expiry reports the missing prefix from the saved position`() {
         publish(3)

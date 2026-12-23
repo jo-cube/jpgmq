@@ -76,7 +76,7 @@ internal class Consumption(
             positions.remove(p)
             deadlines.remove(p)
         }
-        try { finishRelease() } catch (_: java.sql.SQLException) {
+        try { finishRelease() } catch (_: Exception) {
             // The next poll retries exactly these generations before reading.
             recheck = true
         }

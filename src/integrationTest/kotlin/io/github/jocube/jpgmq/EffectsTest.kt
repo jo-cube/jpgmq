@@ -23,7 +23,7 @@ internal open class EffectsTest : StorageFixture() {
 
     private fun Connection.insert(n: Int = 1) = createStatement().use { it.executeUpdate("INSERT INTO effects VALUES ($n)") }
     private fun count() = scalar("SELECT count(*) FROM effects").toInt()
-    private fun position() = scalar("SELECT sum(position) FROM jpgmq.assignments").toLong()
+    private fun position() = scalar("SELECT sum(position) FROM jpgmq.assignments WHERE topic_id=${topic.id}").toLong()
 
     @Test fun `application writes and publishing share the transaction and one connection`() {
         HikariDataSource(HikariConfig().apply {

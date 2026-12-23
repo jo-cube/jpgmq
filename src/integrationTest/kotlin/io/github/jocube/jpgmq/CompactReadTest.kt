@@ -7,12 +7,12 @@ import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.time.Duration.ZERO
 
-internal class CompactReadTest : CompactFixture() {
+internal open class CompactReadTest : CompactFixture() {
     private fun reader(bytes: Int, limit: Int = 500) = Consumer(source, ConsumerConfig("workers") {
         autoOffsetReset = AutoOffsetReset.EARLIEST
         fetchMaxBytes = bytes
         maxPollRecords = limit
-    }).also { it.subscribe(topic) }
+    }).also { it.subscribe(subscription) }
 
     @Test fun `sparse starts and an empty suffix are acknowledged with effects`() {
         state { deleteRetention = ZERO }
@@ -25,7 +25,7 @@ internal class CompactReadTest : CompactFixture() {
             assertEquals(0L, batch.starts[TopicPartition(topic, 0)])
             assertEquals(3L, batch.ends[TopicPartition(topic, 0)]?.end)
             c.commit(batch) { it.createStatement().use { s -> s.execute("SELECT 1") } }
-            assertEquals("3", scalar("SELECT position FROM jpgmq.assignments"))
+            assertEquals("3", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
         }
     }
 
@@ -56,7 +56,7 @@ internal class CompactReadTest : CompactFixture() {
         consumer(pool).use { c ->
             val error = assertThrows(SQLException::class.java) { c.poll(ZERO) }
             assertTrue("partition 0 missing log offset 1" in error.message!!, error.message)
-            assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
+            assertEquals("0", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
         }
     }
 
@@ -64,10 +64,10 @@ internal class CompactReadTest : CompactFixture() {
         state()
         put(item("key"))
         val config = ConsumerConfig("old") { autoOffsetReset = AutoOffsetReset.EARLIEST }
-        val member = Membership(source, config, listOf(topic)).join()
+        val member = Membership(source, config, subscription).join()
         rotate()
         var attempts = 0
-        val page = source.readWithRetry(ReadGroup(listOf(topic), true)) { connection ->
+        val page = source.readWithRetry(ReadGroup(subscription, true)) { connection ->
             val c = if (++attempts == 1) {
                 // Establish the pre-fold snapshot before the leaf is opened.
                 connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
@@ -85,7 +85,7 @@ internal class CompactReadTest : CompactFixture() {
                 }
                 connection
             }
-            readPage(c, member, config.groupId, emptyMap(), ReadGroup(listOf(topic), true), 500, MIB)
+            readPage(c, member, config.groupId, emptyMap(), ReadGroup(subscription, true), 500, MIB)
         }
         assertEquals(2, attempts)
         assertEquals(0L, page!!.records.single().single().offset)
@@ -98,14 +98,14 @@ internal class CompactReadTest : CompactFixture() {
         steps(3)
         val reader = Consumption(source, ConsumerConfig("interrupted") {
             autoOffsetReset = AutoOffsetReset.EARLIEST
-        }, listOf(topic))
+        }, subscription)
         try {
             reader.fetch() // interrupt between the completed statement and delivery
             reader.fetch()
             val batch = reader.deliver()
             assertTrue(batch.isEmpty())
             assertEquals(1L, batch.ends[TopicPartition(topic, 0)]?.end)
-            assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
+            assertEquals("0", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
             reader.commit(batch)
             reader.snapshot()
             assertTrue(reader.caughtUp(TopicPartition(topic, 0)))

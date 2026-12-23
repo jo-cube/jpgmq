@@ -96,8 +96,8 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
                 FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON (o.t,o.p)=(s.t,s.p)
                 ORDER BY o.wrapped,o.t,o.p,s.e
             )
-            SELECT o.retry,o.p,${fields("g","k","c","n")},o.slot,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
-                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic,o.leaving
+            SELECT o.retry,o.p,${fields("g","k","c","n")},CASE WHEN o.leaving THEN -4 ELSE o.slot END,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
+                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic
             FROM ordered o $latest LEFT JOIN LATERAL ($logs) g ON true
             ORDER BY o.wrapped,o.t,o.p,o.e
         """.trim()

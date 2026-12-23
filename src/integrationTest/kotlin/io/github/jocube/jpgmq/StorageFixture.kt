@@ -9,6 +9,22 @@ import java.util.concurrent.TimeUnit
 @Timeout(35)
 internal abstract class StorageFixture {
     open val policy = CleanupPolicy.DELETE
+    open val multiple = false
+    // A second history with the same partition numbers but no surviving
+    // value. Poll still has to cross its prefix and fence it independently.
+    private val companionTopic by lazy {
+        val state = create(TopicConfig("companion", 4) { cleanupPolicy = CleanupPolicy.COMPACT })
+        val key = generateSequence(0) { it + 1 }.map { "other-$it".toByteArray() }.first { murmur2(it) and 3 == 0 }
+        Publisher(source).use { p ->
+            p.publish(listOf(PublishRecord(state, byteArrayOf(42), key), PublishRecord(state, null, key)))
+        }
+        db.execute("""
+            UPDATE jpgmq.floors SET compacted_to=2,forgotten_to=2 WHERE topic_id=${state.id} AND partition_id=0;
+            UPDATE jpgmq.topics SET next_run='infinity' WHERE id=${state.id}
+        """)
+        state
+    }
+    val subscription get() = if (multiple) listOf(topic, companionTopic).sortedBy { it.id } else listOf(topic)
     val db = TestDatabase()
     val source = db.dataSource()
     lateinit var topic: Topic

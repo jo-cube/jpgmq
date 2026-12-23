@@ -15,9 +15,9 @@ internal class CompactMembershipTest : MembershipTest() {
 
 internal open class MembershipTest : StorageFixture() {
     private fun group(reset: AutoOffsetReset = AutoOffsetReset.LATEST) =
-        Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, listOf(topic))
+        Membership(source, ConsumerConfig("workers") { autoOffsetReset = reset }, subscription)
 
-    private fun owned(m: Member) = scalar("SELECT count(*) FROM jpgmq.assignments WHERE member_id='${m.id}'").toInt()
+    private fun owned(m: Member) = scalar("SELECT count(*) FROM jpgmq.assignments WHERE topic_id=${topic.id} AND member_id='${m.id}'").toInt()
 
     @Test fun `joins skip held assignments then balance and fence even when nobody owns them`() {
         val g = group()
@@ -25,7 +25,7 @@ internal open class MembershipTest : StorageFixture() {
         assertEquals(4, owned(a))
         val b = source.connection.use { gate ->
             gate.autoCommit = false
-            gate.createStatement().use { it.execute("SELECT FROM jpgmq.assignments WHERE partition_id>=2 FOR UPDATE") }
+            gate.createStatement().use { it.execute("SELECT FROM jpgmq.assignments WHERE topic_id=${topic.id} AND partition_id>=2 FOR UPDATE") }
             g.join().also {
                 assertEquals(0, owned(it))
                 assertEquals("t", scalar("SELECT bool_and(rebalance) FROM jpgmq.members"))
@@ -33,7 +33,7 @@ internal open class MembershipTest : StorageFixture() {
             }
         }
         fun release() {
-            val offers = db.query("SELECT partition_id FROM jpgmq.assignments WHERE next_member_id IS NOT NULL")
+            val offers = db.query("SELECT partition_id FROM jpgmq.assignments WHERE topic_id=${topic.id} AND next_member_id IS NOT NULL")
             if (offers.isNotEmpty()) g.release(a, offers.associate { TopicPartition(topic, it.toInt()) to 1L })
         }
         g.rebalance()
@@ -42,17 +42,17 @@ internal open class MembershipTest : StorageFixture() {
         val c = g.join()
         release()
         g.release(b, (0..3).associate { TopicPartition(topic, it) to 2L }.filterKeys { key ->
-            scalar("SELECT (next_member_id IS NOT NULL) FROM jpgmq.assignments WHERE partition_id=${key.partition}") == "t"
+            scalar("SELECT (next_member_id IS NOT NULL) FROM jpgmq.assignments WHERE topic_id=${topic.id} AND partition_id=${key.partition}") == "t"
         })
         assertEquals(listOf(1, 1, 2), listOf(a, b, c).map(::owned).sorted())
         g.rebalance(c)
         assertEquals(0, owned(c))
         assertFalse(g.heartbeat(c, System.nanoTime() + SECONDS.toNanos(45)))
         g.rebalance(b)
-        val before = db.query("SELECT generation+1 FROM jpgmq.assignments ORDER BY partition_id")
+        val before = db.query("SELECT generation+1 FROM jpgmq.assignments WHERE topic_id=${topic.id} ORDER BY partition_id")
         g.rebalance(a)
-        assertEquals(before, db.query("SELECT generation FROM jpgmq.assignments WHERE member_id IS NULL ORDER BY partition_id"))
-        assertEquals("4", scalar("SELECT count(*) FROM jpgmq.consumer_lag WHERE lease_until IS NULL"))
+        assertEquals(before, db.query("SELECT generation FROM jpgmq.assignments WHERE topic_id=${topic.id} AND member_id IS NULL ORDER BY partition_id"))
+        assertEquals("4", scalar("SELECT count(*) FROM jpgmq.consumer_lag WHERE topic='events' AND lease_until IS NULL"))
     }
 
     @Test fun `latest is saved before delivery and earliest starts at retained history`() {
@@ -67,9 +67,9 @@ internal open class MembershipTest : StorageFixture() {
             rotate()
             maintain(source)
         } else db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=0")
-        Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic)).join()
+        Membership(source, ConsumerConfig("new") { autoOffsetReset = AutoOffsetReset.EARLIEST }, subscription).join()
         assertEquals(if (topic.compacted) listOf("0", "1") else listOf("1", "1"),
-            db.query("SELECT position FROM jpgmq.consumer_lag WHERE partition=0 ORDER BY position"))
+            db.query("SELECT position FROM jpgmq.consumer_lag WHERE topic='${topic.config.name}' AND partition=0 ORDER BY position"))
     }
 
     @Test fun `heartbeat queued before expiry cannot revive the member after the lock`() {
@@ -105,7 +105,7 @@ internal open class MembershipTest : StorageFixture() {
             }
         }
         val config = ConsumerConfig("workers") { maxPollInterval = Duration.ofSeconds(2) }
-        val state = Consumption(pool, config, listOf(topic))
+        val state = Consumption(pool, config, subscription)
         state.fetch()
         val original = scalar("SELECT lease_until FROM jpgmq.members")
         pool.delay = true
@@ -126,7 +126,7 @@ internal open class MembershipTest : StorageFixture() {
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
             val members = List(6) { tasks.submit<Member> { g.join() } }.map { it.get(10, SECONDS) }
             val planned = members.map { member ->
-                scalar("SELECT count(*) FROM jpgmq.assignments WHERE coalesce(next_member_id,member_id)='${member.id}'").toInt()
+                scalar("SELECT count(*) FROM jpgmq.assignments WHERE topic_id=${topic.id} AND coalesce(next_member_id,member_id)='${member.id}'").toInt()
             }
             assertEquals(listOf(0, 0, 1, 1, 1, 1), planned.sorted())
         }

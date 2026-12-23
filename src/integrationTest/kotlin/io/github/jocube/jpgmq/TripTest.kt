@@ -40,7 +40,7 @@ internal open class TripTest : StorageFixture() {
                 }
                 turns("send", 1) { p.send(record).get() }
             }
-            val group = Membership(pool, ConsumerConfig("probe"), listOf(topic))
+            val group = Membership(pool, ConsumerConfig("probe"), subscription)
             val first = group.join()
             turns("heartbeat", 1) { assertTrue(group.heartbeat(first, System.nanoTime() + 45_000_000_000L)) }
             lateinit var second: Member

@@ -7,7 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
 import java.time.Duration.ZERO
 
-internal class RestartTest : CompactFixture() {
+internal open class RestartTest : CompactFixture() {
     @ParameterizedTest @ValueSource(booleans = [false, true])
     fun `a restart reply at unchanged and changed positions needs the durable restart count`(advanced: Boolean) {
         state()
@@ -33,10 +33,10 @@ internal class RestartTest : CompactFixture() {
                     assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
                 }
                 assertEquals(if (!stored && advanced) "1" else "0", scalar(
-                    "SELECT position FROM jpgmq.consumer_lag WHERE group_id='restart-$stored'",
+                    "SELECT position FROM jpgmq.consumer_lag WHERE topic='state' AND group_id='restart-$stored'",
                 ))
                 assertEquals(if (stored) "0" else "1", scalar("SELECT count(*) FROM effects"))
-                assertEquals(if (stored) "1" else "0", scalar("SELECT sum(restarts) FROM jpgmq.assignments"))
+                assertEquals(if (stored) "1" else "0", scalar("SELECT sum(restarts) FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
             }
             db.execute("DELETE FROM effects")
         }
@@ -64,11 +64,11 @@ internal class RestartTest : CompactFixture() {
                 }.exceptionOrNull()
                 assertNotNull(failure)
                 if (mode == "kill") assertInstanceOf(SQLException::class.java, failure)
-                assertEquals("1/0", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments"))
+                assertEquals("1/0", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
                 assertEquals("1", scalar("SELECT count(*) FROM effects"))
             }
             c.seekToBeginning(TopicPartition(topic, 0)) { it.createStatement().use { s -> s.execute("DELETE FROM effects") } }
-            assertEquals("0/1", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments"))
+            assertEquals("0/1", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
             assertEquals("0", scalar("SELECT count(*) FROM effects"))
             assertEquals(0L, c.poll(ZERO).single().offset)
         }
@@ -90,7 +90,7 @@ internal class RestartTest : CompactFixture() {
                 val empty = c.poll(ZERO)
                 assertTrue(empty.isEmpty())
                 c.commit(empty) { it.createStatement().use { s -> s.execute("SELECT 1") } }
-                assertEquals(index + 1L, scalar("SELECT position FROM jpgmq.assignments").toLong())
+                assertEquals(index + 1L, scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id}").toLong())
             }
         }
     }

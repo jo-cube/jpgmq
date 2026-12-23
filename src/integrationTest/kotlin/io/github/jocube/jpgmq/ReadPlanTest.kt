@@ -11,7 +11,7 @@ import java.sql.ResultSet
 import java.sql.Types
 import java.time.Duration
 
-internal class ReadPlanTest : StorageFixture() {
+internal open class ReadPlanTest : StorageFixture() {
     @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
     fun `only reads prepare early and disabled preparation stays disabled`(cleanup: CleanupPolicy) {
         if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
@@ -40,20 +40,20 @@ internal class ReadPlanTest : StorageFixture() {
             INSERT INTO $log(partition_id,slot,base_offset,last_offset,bytes,keys,vals,key_prints)
             SELECT 0,0,n,n,1000,ARRAY['k'::bytea],ARRAY[repeat('x',1000)::bytea],ARRAY[0]
             FROM generate_series(0,4999) n;
-            UPDATE jpgmq.heads SET next_offset=5000 WHERE partition_id=0;
+            UPDATE jpgmq.heads SET next_offset=5000 WHERE topic_id=${topic.id} AND partition_id=0;
             ANALYZE $log
         """)
         val config = ConsumerConfig("plan") { autoOffsetReset = AutoOffsetReset.EARLIEST }
-        val member = Membership(source, config, listOf(topic)).join()
+        val member = Membership(source, config, subscription).join()
         fun temp() = scalar("SELECT temp_bytes FROM pg_stat_database WHERE datname=current_database()")
         val before = temp()
         for (budget in setOf(config.fetchMaxBytes, 4 * MIB)) {
             val limit = 1 + (budget - 1) / 1000
             source.connection.use { c ->
-                val page = readPage(c, member, config.groupId, emptyMap(), ReadGroup(listOf(topic), true), limit, budget)
+                val page = readPage(c, member, config.groupId, emptyMap(), ReadGroup(subscription, true), limit, budget)
                 assertEquals(limit, page!!.rows)
                 c.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " +
-                    ReadGroup(listOf(topic), true).sql).use { s ->
+                    ReadGroup(subscription, true).sql).use { s ->
                     s.setLong(1, member.group)
                     s.setObject(2, member.id)
                     s.setObject(3, longArrayOf(), Types.ARRAY)

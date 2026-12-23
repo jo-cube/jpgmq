@@ -7,15 +7,20 @@ import java.time.Duration.ZERO
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 
-internal class RebuildTest : CompactFixture() {
-    private fun lag(field: String) = scalar("SELECT $field FROM jpgmq.consumer_lag")
+internal open class RebuildTest : CompactFixture() {
+    private fun lag(field: String) = scalar("SELECT $field FROM jpgmq.consumer_lag WHERE topic='state'")
 
     @Test fun `only a compacted nonempty assignment can qualify and inspection is local`() {
         consumer().use { c ->
             c.poll(ZERO)
-            assertEquals((0..3).map { TopicPartition(topic, it) }.toSet(), c.assignment())
-            assertThrows(IllegalStateException::class.java) { c.isCaughtUp() }
-            assertThrows(IllegalStateException::class.java) { c.isCaughtUp(TopicPartition(topic, 0)) }
+            assertEquals(subscription.flatMap { t -> (0..3).map { TopicPartition(t, it) } }.toSet(), c.assignment())
+            if (multiple) {
+                assertTrue(c.isCaughtUp())
+                assertFalse(c.isCaughtUp(TopicPartition(topic, 0)))
+            } else {
+                assertThrows(IllegalStateException::class.java) { c.isCaughtUp() }
+                assertThrows(IllegalStateException::class.java) { c.isCaughtUp(TopicPartition(topic, 0)) }
+            }
         }
         state()
         val pool = Intercept(source)
@@ -24,7 +29,7 @@ internal class RebuildTest : CompactFixture() {
             assertTrue(c.assignment().isEmpty())
             assertTrue(c.poll(ZERO).isEmpty())
             pool.calls.set(0)
-            assertEquals(setOf(TopicPartition(topic, 0)), c.assignment())
+            assertEquals(setOf(TopicPartition(topic, 0)), c.assignment().filter { it.topic == topic }.toSet())
             assertTrue(c.isCaughtUp())
             assertTrue(c.isCaughtUp(TopicPartition(topic, 0)))
             assertThrows(IllegalArgumentException::class.java) { TopicPartition(topic, 1) }
@@ -155,7 +160,7 @@ internal class RebuildTest : CompactFixture() {
         consumer(start = AutoOffsetReset.LATEST).use { c ->
             assertTrue(c.poll(ZERO).isEmpty())
             assertFalse(c.isCaughtUp())
-            c.seekToBeginning(TopicPartition(topic, 0))
+            for (p in c.assignment()) c.seekToBeginning(p)
             c.commit(c.poll(ZERO))
             assertTrue(c.isCaughtUp())
             c.seek(TopicPartition(topic, 0), 0)

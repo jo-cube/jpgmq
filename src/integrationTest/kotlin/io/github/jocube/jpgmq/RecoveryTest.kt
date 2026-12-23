@@ -16,7 +16,7 @@ internal class CompactRecoveryTest : RecoveryTest() {
 }
 
 internal open class RecoveryTest : StorageFixture() {
-    private fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE partition_id=0")
+    private fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE topic_id=${topic.id} AND partition_id=0")
 
     @Test fun `lost reply after commit or seek is resolved without rewinding later deliveries`() {
         publish(5)

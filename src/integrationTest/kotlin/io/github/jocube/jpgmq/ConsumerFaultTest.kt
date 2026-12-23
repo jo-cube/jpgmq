@@ -27,7 +27,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
             maxPollInterval = Duration.ofMillis(750)
         }
         Consumer(pool, config).use { c ->
-            c.subscribe(topic)
+            c.subscribe(subscription)
             pool.armed.set(true)
             val a = c.poll(ZERO)
             val old = scalar("SELECT member_id FROM jpgmq.members")
@@ -57,7 +57,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
                 sessionTimeout = Duration.ofMillis(1500)
             }
             val c = Consumer(pool, config)
-            c.subscribe(topic)
+            c.subscribe(subscription)
             val batch = if (index == 0) null else c.poll(ZERO)
             val action = FutureTask {
                 runCatching {
@@ -112,7 +112,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
 
     @Test fun `an acknowledgement and heartbeat never wait for cleanup or each other`() {
         publish()
-        val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic))
+        val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, subscription)
         val member = g.join()
         val change = Change(member, listOf(Move(TopicPartition(topic, 0), 1, 0, 1)))
         due()
@@ -163,10 +163,10 @@ private class StatementBarrier(private val source: DataSource, private val phase
     }
 }
 
-internal class TimeBasedTruncateTest : StorageFixture() {
+internal open class TimeBasedTruncateTest : StorageFixture() {
     @Test fun `old snapshot during truncate sees explicit expiry instead of a false empty read`() {
         publish()
-        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, listOf(topic))
+        val g = Membership(source, ConsumerConfig("snapshot") { autoOffsetReset = AutoOffsetReset.EARLIEST }, subscription)
         val m = g.join()
         rotate()
         expire(0)
@@ -182,7 +182,7 @@ internal class TimeBasedTruncateTest : StorageFixture() {
                 override fun prepareStatement(sql: String): PreparedStatement =
                     c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
             }
-            val page = readPage(diagnostic, m, "snapshot", emptyMap(), ReadGroup(listOf(topic), true), 500, MIB)!!
+            val page = readPage(diagnostic, m, "snapshot", emptyMap(), ReadGroup(subscription, true), 500, MIB)!!
             assertEquals(0L, page.expired!!.from)
             assertEquals(1L, page.expired!!.until)
             c.rollback()
