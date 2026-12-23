@@ -6,8 +6,8 @@ Each topic owns a logged parent named by its numeric id and four list
 partitions allocated at creation. A head holds the next offset and segment
 for one partition. The slot is the segment modulo the ring size. There is no
 rotation yet. The fixed fields of the log run from widest to narrowest
-before the arrays to avoid padding between them. Index entries include optional 32-bit prints. The maximum number
-of records is 500, reduced on small pages to leave room for B-tree overhead.
+before the arrays to avoid padding between them. Index entries include optional
+32-bit prints. The maximum number of records is 500, reduced on small pages to leave room for B-tree overhead.
 
 Publishing groups records by partition, splitting at the page-dependent
 record cap and 1 MiB of message bytes. The client supplies the number of
@@ -20,15 +20,38 @@ The final left join always evaluates the count check, even with no matching
 heads. Direct DML, rules, row filters and triggers on library tables are
 unsupported. Counting detects suppression but cannot detect substitution.
 
-The sender seals and removes batches under the same lock as admission and
-shutdown. Each batch owns a single private result, read by index. Observers
-receive independent completions. A flush seals the current tail and waits for
-its batch number. The sender releases space and advances the completed number
-without waiting for observer code. Dispatch and deadline rejection synchronize
-on the work item, so a rejected unsent batch cannot start later.
+The sender keeps one growing batch per topic in opening order. A ready
+batch joins a FIFO once and can still grow until taken. A replacement goes
+to the end of the opening order. Before each dequeue the sender checks the
+oldest linger deadline, even under sustained load. Once ready, a batch
+cannot be overtaken by newly ready batches. Each topic's predecessor enters
+the FIFO before its successor. One sender removes batches under the same
+lock as admission and shutdown and executes them serially.
+
+Flush queues every remaining batch and clears the growing set under that
+lock. Waiting for the resulting FIFO tail (or the executing batch if the
+queue is empty) covers exactly the admitted prefix, regardless of the order
+batches opened. Each batch owns one result read by index. Observers receive
+independent completions. Dispatch and deadline rejection synchronize on the
+work item, so a rejected unsent batch cannot start later.
 
 The covering index contains CRC32C of each key as a signed int4 with
 unchanged bits. Null keys use zero and cannot match a byte key. The lookup
 joins candidates back by partition, last offset and slot, then checks exact
 key bytes to eliminate collisions. Absent headers use a SQL null for the
 whole row. Otherwise the array holds one optional JSON text per record.
+
+Each JSON document is an ordered array of two-element arrays. The first
+element is the header name as a JSON string. Names may repeat and escaped
+NUL is preserved in `json`. The second element is either a JSON string for
+strict UTF-8 without NUL (including the empty string), or an object whose
+sole field `hex` holds two lowercase hexadecimal digits per original byte.
+Decode strings by JSON unescaping followed by UTF-8 encoding, without
+normalization. Decode objects by hex decoding. The JSON type distinguishes
+even text that looks exactly like a binary object. Ordinary text costs its
+UTF-8 length plus framing and JSON escapes. The encoded size counts toward
+message and batch limits. The format requires fresh pre-release storage.
+
+```json
+[["type","application/json"],["a",""],["a",{"hex":"00ff"}],["a","{\"hex\":\"00ff\"}"]]
+```

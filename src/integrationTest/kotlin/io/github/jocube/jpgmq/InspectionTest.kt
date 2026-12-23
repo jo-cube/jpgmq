@@ -27,7 +27,7 @@ internal class InspectionTest : StorageFixture() {
             SELECT count(*) FROM $view WHERE key IS NULL AND value IS NULL
             AND encode(key_bytes, 'hex')='$hex' AND encode(value_bytes,'hex')='$hex'
         """))
-        assertEquals("""[["名前\u0000🙂","$hex"],["a",""],["a","ff"]]""",
+        assertEquals("""[["名前\u0000🙂",{"hex":"$hex"}],["a",""],["a",{"hex":"ff"}]]""",
             scalar("SELECT headers::text FROM $view WHERE headers IS NOT NULL"))
         assertEquals("1", scalar("SELECT count(*) FROM $view WHERE key='' AND value_bytes IS NULL"))
         assertEquals("1", scalar("SELECT count(*) FROM $view WHERE key_bytes IS NULL AND value=''"))
@@ -75,6 +75,26 @@ internal class InspectionTest : StorageFixture() {
                     WHERE crc32c(k) = (print::bigint & 4294967295)
                 """))
             }
+        }
+    }
+
+    @Test fun `headers distinguish text from bytes without doubling ordinary values`() {
+        val fields = listOf(
+            Header("type", "application/json".toByteArray()),
+            Header("q\"\\", "🙂\"\\\n".toByteArray()),
+            Header("bin", byteArrayOf(-61, 40)),
+            Header("bin", byteArrayOf(65, 0)),
+            Header("bin", """{"hex":"4100"}""".toByteArray()),
+        )
+        Publisher(source).use { p ->
+            p.publish(PublishRecord(topic, null, headers = fields))
+            assertEquals(
+                """[["type","application/json"],["q\"\\","🙂\"\\\u000a"],["bin",{"hex":"c328"}],["bin",{"hex":"4100"}],["bin","{\"hex\":\"4100\"}"]]""",
+                scalar("SELECT headers::text FROM jpgmq.messages_events"),
+            )
+            val text = ByteArray(800000) { 65 }
+            p.publish(PublishRecord(topic, null, headers = listOf(Header("x", text))))
+            assertEquals("800010", scalar("SELECT max(octet_length(headers::text)) FROM jpgmq.messages_events"))
         }
     }
 }

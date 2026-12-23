@@ -75,7 +75,9 @@ Publisher(pool).use { producer ->
 }
 ```
 
-One sender per publisher writes batches in admission order. Mixing immediate
+One sender per publisher gathers each topic independently and preserves
+admission order within a partition. A ready topic can pass another topic
+that is still waiting for linger. Mixing immediate
 publishes with sends can put the immediate record first. A failed batch
 affects only its own receipts. Inspect each receipt even after flushing.
 `get()` wraps storage failures in `ExecutionException`. Cancelling a stage
@@ -87,9 +89,10 @@ does not wait for them. Bound any work and outstanding observers you attach.
 16 KiB batch target, 32 MiB buffer and one minute maximum wait for space.
 The charge includes payload and encoded headers plus 64 bytes per record.
 This bounds admitted work including in-flight data, not exact JVM heap usage.
-A larger record that fits the buffer and record limit goes alone. A topic
-change, 500 records, full buffer, flush or close also seals a batch. A full
-buffer timeout means the record was never accepted. An interrupted admission
+Reaching `batchSize` makes the batch ready without waiting for linger.
+While the sender is busy, that batch can keep growing up to 500 records
+or 16 MiB of charged bytes. Buffer pressure, flush and close also make
+pending batches ready. A buffer timeout means the record was never accepted. An interrupted admission
 has no pending result. Avoid holding the last pool connection during a wait.
 
 `flush()` waits for sends admitted before the call. `close()` rejects new
@@ -112,7 +115,8 @@ Quote mixed-case or punctuated view names. Names over 63 bytes are shortened
 to fit a final dollar sign and the topic id. Keys and values that PostgreSQL
 cannot represent as UTF-8 text (including NUL) display as SQL null in the
 text columns. The byte columns are authoritative. Headers are an ordered
-JSON array of name and hex-value pairs, null if absent. Repeated names are
-preserved. Lookup checks all partitions unless you supply a partition.
+JSON array of name and value pairs, null if absent. Repeated names are
+preserved. A value is a string for UTF-8 text without NUL, otherwise an
+object such as `{"hex":"00ff"}`. See the [stored format](internals/storage.md). Lookup checks all partitions unless you supply a partition.
 With key lookup disabled the function scans the log. With it enabled,
 the index still has to scan prints and visibility can require heap visits.

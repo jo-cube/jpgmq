@@ -11,6 +11,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.TimeoutException
 
@@ -18,7 +19,7 @@ internal class SendTest : StorageFixture() {
     private fun item(n: Int = 0) = PublishRecord(topic, byteArrayOf(n.toByte()), partition = 0)
     private val linger = PublisherConfig(linger = Duration.ofSeconds(20))
 
-    @Test fun `batching snapshots records and seals by bytes count or topic`() {
+    @Test fun `batching snapshots records and wakes by bytes count or flush`() {
         val probe = Intercept(source)
         Publisher(probe, linger.copy(batchSize = 130)).use { p ->
             val bytes = byteArrayOf(1)
@@ -37,6 +38,7 @@ internal class SendTest : StorageFixture() {
             val pending = p.send(item())
             val another = create(TopicConfig("other", 1))
             p.send(PublishRecord(another, null))
+            p.flush()
             pending.get(6, SECONDS)
         }
         assertEquals(5, probe.calls.get())
@@ -175,7 +177,13 @@ internal class SendTest : StorageFixture() {
             }
         }
         Publisher(probe, linger.copy(batchSize = 130)).use { p ->
-            val records = List(6) { p.send(item(it)) }
+            val records = List(6) {
+                // Delimit the three fault injections even if the sender is still executing.
+                if (it == 2 || it == 4) runCatching { p.flush(Duration.ZERO) }.onFailure { e ->
+                    assertInstanceOf(TimeoutException::class.java, e)
+                }
+                p.send(item(it))
+            }
             p.flush()
             assertEquals(List(2) { PublicationOutcome.NOT_COMMITTED }, records.take(2).map(::outcome))
             assertEquals(List(2) { PublicationOutcome.UNKNOWN }, records.drop(2).take(2).map(::outcome))
@@ -201,4 +209,89 @@ internal class SendTest : StorageFixture() {
 
     private fun outcome(receipt: SendFuture): PublicationOutcome =
         (assertThrows(ExecutionException::class.java) { receipt.get(5, SECONDS) }.cause as PublicationException).outcome
+
+    @Test fun `default backlog gathers by topic and keeps partition order`() {
+        val other = create(TopicConfig("other", 2))
+        val gate = Gate(source)
+        Publisher(gate).use { p ->
+            val first = p.send(PublishRecord(topic, ByteArray(16384), partition = 3))
+            gate.entered.pass()
+            val pending = try {
+                List(400) { i ->
+                    val t = if (i % 2 == 0) topic else other
+                    p.send(PublishRecord(t, ByteArray(256), partition = i / 2 % 2))
+                }
+            } finally { gate.proceed.countDown() }
+            p.flush()
+            assertTrue(first.isDone)
+            pending.forEachIndexed { i, f ->
+                assertEquals(PublishedRecord(if (i % 2 == 0) topic else other, i / 2 % 2, i / 4L), f.get())
+            }
+            assertEquals(3, gate.calls.get())
+        }
+    }
+
+    @Test fun `default single topic backlog outgrows the byte target`() {
+        val gate = Gate(source)
+        Publisher(gate).use { p ->
+            p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+            gate.entered.pass()
+            val pending = try {
+                List(300) { p.send(PublishRecord(topic, ByteArray(256), partition = 0)) }
+            } finally { gate.proceed.countDown() }
+            p.flush()
+            assertEquals(300L, pending.last().get().offset)
+            assertEquals(2, gate.calls.get())
+        }
+    }
+
+    @Test fun `ready topic passes lingering topic and flush waits for both but excludes later admissions`() {
+        val other = create(TopicConfig("other", 1))
+        val gates = List(3) { Gate(source) }
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                gates[calls.get() - 1].execute(connection, statement)
+        }
+        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+            try {
+                val cold = p.send(item())
+                val hot = p.send(PublishRecord(other, ByteArray(100)))
+                gates[0].entered.pass()
+                val flush = FutureTask { p.flush() }
+                val waiter = Thread.startVirtualThread(flush)
+                eventually { waiter.state == Thread.State.TIMED_WAITING }
+                val later = p.send(PublishRecord(topic, ByteArray(100), partition = 0))
+                gates[0].proceed.countDown()
+                gates[1].entered.pass()
+                assertTrue(hot.isDone)
+                assertFalse(cold.isDone)
+                assertFalse(flush.isDone)
+                gates[1].proceed.countDown()
+                gates[2].entered.pass()
+                flush.get(5, SECONDS)
+                assertEquals(0L, cold.get().offset)
+                assertFalse(later.isDone)
+            } finally { gates.forEach { it.proceed.countDown() } }
+        }
+    }
+
+    @Test fun `a rejection affects only the gathered topic`() {
+        val other = create(TopicConfig("other", 1))
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if (calls.get() == 1) throw SQLException("rejected", "23514")
+                return statement.executeQuery()
+            }
+        }
+        Publisher(probe, linger).use { p ->
+            val a = p.send(item())
+            val b = p.send(PublishRecord(other, null))
+            val c = p.send(item())
+            p.flush()
+            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(a))
+            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(c))
+            assertEquals(0L, b.get().offset)
+            assertEquals(2, probe.calls.get())
+        }
+    }
 }

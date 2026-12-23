@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import java.nio.charset.CharacterCodingException
 import java.sql.SQLException
 import java.util.HexFormat
 import java.util.concurrent.Future
@@ -57,20 +58,32 @@ private fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
     if (headers.isEmpty()) return null
     val hex = HexFormat.of()
     return buildString {
-        append('[')
-        for (header in headers) {
-            require(length + header.name.length.toLong() + header.value.size * 2L <= remaining) { "Headers exceed message limit." }
-            require(Charsets.UTF_8.newEncoder().canEncode(header.name)) { "Invalid UTF-8 header name." }
-            if (length > 1) append(',')
-            append("[\"")
-            for (c in header.name) {
+        fun string(text: String) {
+            append('"')
+            for (c in text) {
                 when {
                     c == '"' || c == '\\' -> append('\\').append(c)
                     c < ' ' -> append("\\u").append(hex.toHexDigits(c))
                     else -> append(c)
                 }
             }
-            append("\",\"").append(hex.formatHex(header.value)).append("\"]")
+            append('"')
+        }
+        append('[')
+        for ((index, header) in headers.withIndex()) {
+            val value = header.value
+            require(length + header.name.length.toLong() + value.size <= remaining) { "Headers exceed message limit." }
+            require(Charsets.UTF_8.newEncoder().canEncode(header.name)) { "Invalid UTF-8 header name." }
+            if (index > 0) append(',')
+            append('[')
+            string(header.name)
+            append(',')
+            val text = try {
+                value.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) { null }
+            if (text != null && '\u0000' !in text) string(text)
+            else append("{\"hex\":\"").append(hex.formatHex(value)).append("\"}")
+            append(']')
         }
         append(']')
         require(length <= remaining) { "Headers exceed message limit." }

@@ -39,19 +39,21 @@ public class SendFuture internal constructor(
     }
 }
 
-internal class Batch(val number: Long, val started: Long = System.nanoTime()) {
+internal const val SEND_LIMIT = 500
+
+internal class Batch(val topic: Topic) {
+    val started = System.nanoTime()
     val work = Work()
     val messages = ArrayList<Message>()
     var bytes = 0L
-    var sealed = false
+    var queued = false
 
-    fun accepts(message: Message, size: Int): Boolean =
-        !sealed && messages.first().topic == message.topic && bytes + message.charge <= size
+    fun accepts(message: Message): Boolean =
+        messages.size < SEND_LIMIT && bytes + message.charge <= MAX_CALL_BYTES
 
-    fun add(message: Message, size: Int): SendFuture {
+    fun add(message: Message): SendFuture {
         messages.add(message)
         bytes += message.charge
-        sealed = messages.size == 500 || bytes >= size
         return SendFuture(work.result, messages.lastIndex)
     }
 }

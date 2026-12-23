@@ -161,10 +161,10 @@ public class Publisher @JvmOverloads constructor(
         if (Thread.interrupted()) throw PublishInterruptedException(null)
     }
 
+    // A ready batch can still grow until the sender takes it or a flush seals it.
+    private val open = linkedMapOf<Topic, Batch>()
     private val queue = ArrayDeque<Batch>()
     private var buffered = 0L
-    private var accepted = 0L
-    private var completed = 0L
     private var sender: Thread? = null
     private var executing: Batch? = null
 
@@ -175,49 +175,65 @@ public class Publisher @JvmOverloads constructor(
         val receipt = lock.withLock {
             awaitCapacity("Buffer full") {
                 val full = config.bufferMemory - buffered < message.charge
-                if (full) {
-                    queue.lastOrNull()?.sealed = true
-                    changed.signalAll()
-                }
+                if (full) sealAll()
                 full
             }
             if (sender == null) sender = Thread.ofVirtual().name("jpgmq-send").start(::sendLoop)
-            val previous = queue.lastOrNull()
-            val batch = if (previous != null && previous.accepts(message, config.batchSize)) previous else {
-                previous?.sealed = true
-                Batch(++accepted).also(queue::addLast)
+            val previous = open[message.topic]
+            val batch = if (previous != null && previous.accepts(message)) previous else {
+                if (previous != null) {
+                    ready(previous)
+                    open.remove(message.topic) // A replacement starts a new linger interval at the tail.
+                }
+                Batch(message.topic).also {
+                    open[message.topic] = it
+                    changed.signalAll()
+                }
             }
             buffered += message.charge
-            val result = batch.add(message, config.batchSize)
-            if (batch.messages.size == 1 || batch.sealed) changed.signalAll()
+            val result = batch.add(message)
+            if (batch.messages.size == SEND_LIMIT || batch.bytes >= config.batchSize) ready(batch)
             result
         }
         if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
         return receipt
     }
 
+    private fun ready(batch: Batch) {
+        if (!batch.queued) {
+            batch.queued = true
+            queue.addLast(batch)
+            changed.signalAll()
+        }
+    }
+
+    private fun sealAll() {
+        open.values.forEach(::ready)
+        open.clear()
+    }
+
+    private fun takeBatch(): Batch? = lock.withLock {
+        while (true) {
+            val oldest = open.values.firstOrNull()
+            val delay = if (oldest == null) 0 else config.linger.toNanos() - (System.nanoTime() - oldest.started)
+            if (oldest != null && delay <= 0) ready(oldest)
+            if (queue.isNotEmpty()) break
+            if (closing) return null
+            if (oldest == null) changed.await() else changed.awaitNanos(delay)
+        }
+        queue.removeFirst().also {
+            open.remove(it.topic, it)
+            executing = it
+        }
+    }
+
     private fun sendLoop() {
         while (true) {
-            val batch = lock.withLock {
-                while (queue.isEmpty()) {
-                    if (closing) return
-                    changed.await()
-                }
-                val first = queue.first()
-                while (!first.sealed && !closing) {
-                    val delay = config.linger.toNanos() - (System.nanoTime() - first.started)
-                    if (delay <= 0) break
-                    changed.awaitNanos(delay)
-                }
-                // A close deadline may have rejected the whole waiting queue.
-                if (queue.isEmpty()) return
-                queue.removeFirst().also { executing = it }
-            }
+            val batch = takeBatch() ?: return
             execute(batch.work, batch.messages)
             lock.withLock {
                 executing = null
                 buffered -= batch.bytes
-                completed = maxOf(completed, batch.number)
                 changed.signalAll()
             }
         }
@@ -228,10 +244,10 @@ public class Publisher @JvmOverloads constructor(
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
         var left = timeout.toNanos()
         lock.withLock {
-            val target = accepted
-            queue.lastOrNull()?.sealed = true
-            changed.signalAll()
-            while (completed < target) {
+            sealAll()
+            // The entire prefix is now in FIFO order, ahead of all later admissions.
+            val tail = queue.lastOrNull() ?: executing ?: return
+            while (!tail.work.result.isDone) {
                 if (left <= 0) throw TimeoutException("Flush incomplete. Check the pending receipts.")
                 left = changed.awaitNanos(left)
             }
@@ -245,6 +261,7 @@ public class Publisher @JvmOverloads constructor(
         require(left >= 0)
         val thread = lock.withLock {
             closing = true
+            sealAll()
             changed.signalAll()
             while (active.isNotEmpty() || callers != 0 || executing != null || queue.isNotEmpty()) {
                 if (left <= 0) {
@@ -253,7 +270,6 @@ public class Publisher @JvmOverloads constructor(
                     executing?.work?.reject(error)
                     queue.forEach { it.work.reject(error) }
                     queue.clear()
-                    completed = accepted
                     changed.signalAll()
                     throw error
                 }
