@@ -194,6 +194,7 @@ CREATE TABLE jpgmq.assignments (
     start_target bigint,
     eligible boolean,
     restarts bigint,
+    boundary_seek uuid,
     PRIMARY KEY (group_id, topic_id, partition_id)
 ) WITH (fillfactor = 60);
 

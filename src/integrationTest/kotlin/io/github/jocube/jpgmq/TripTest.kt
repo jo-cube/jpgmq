@@ -59,7 +59,7 @@ internal open class TripTest : StorageFixture() {
                 turns("read", 1) { batch = c.poll(ZERO) }
                 faults.loseWrite = true
                 turns("lost reply", 2) { c.commit(batch) }
-                turns("seek end", 2) { c.seekToEnd(TopicPartition(topic, 0)) }
+                turns("seek end", 1) { c.seekToEnd(TopicPartition(topic, 0)) }
                 c.seek(TopicPartition(topic, 0), 0)
                 if (topic.compacted) {
                     turns("restart", 1) { c.seekToBeginning(TopicPartition(topic, 0)) }

@@ -228,3 +228,13 @@ in a mixed subscription. Both methods reject a subscription with no
 compacted topic. Neither method queries PostgreSQL. A later poll can
 make the answer false again. See [rebuilding](rebuilding.md) for the state
 and acknowledgement requirements.
+
+## Seeking a collection
+
+Pass one TopicPartition or a nonempty collection of assigned partitions
+to seekToBeginning or seekToEnd. Each distinct partition moves once.
+The library samples all boundaries and saves them atomically in one
+statement. A seek takes effect immediately and retires outstanding batches
+across the subscription. Use seekToBeginning(partitions) { connection -> ... }
+to clear all affected state in the same transaction. The block runs once
+and follows the commit block rules above.

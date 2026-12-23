@@ -181,7 +181,12 @@ public class Consumer(
     /** Clear application state and restart this partition in one transaction. */
     @Throws(SQLException::class)
     public fun seekToBeginning(partition: TopicPartition, block: ConsumerEffects): Unit =
-        withEffects(block) { action -> seek(partition, null, true, action) }
+        seekToBeginning(listOf(partition), block)
+
+    /** Clear state and restart all selected partitions in the same transaction. */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partitions: Collection<TopicPartition>, block: ConsumerEffects): Unit =
+        withEffects(block) { action -> seek(partitions, Boundary.BEGINNING, action = action) }
 
     private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive(nested = true) {
         val offered = CompletableFuture<Connection>()
@@ -208,13 +213,19 @@ public class Consumer(
     }
 
     @Throws(SQLException::class)
-    public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(partition, offset, false) }
+    public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(listOf(partition), null, offset) }
 
     @Throws(SQLException::class)
-    public fun seekToBeginning(partition: TopicPartition): Unit = write { seek(partition, null, true) }
+    public fun seekToBeginning(partition: TopicPartition): Unit = seekToBeginning(listOf(partition))
 
     @Throws(SQLException::class)
-    public fun seekToEnd(partition: TopicPartition): Unit = write { seek(partition, null, false) }
+    public fun seekToBeginning(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.BEGINNING) }
+
+    @Throws(SQLException::class)
+    public fun seekToEnd(partition: TopicPartition): Unit = seekToEnd(listOf(partition))
+
+    @Throws(SQLException::class)
+    public fun seekToEnd(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.END) }
 
     private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
 

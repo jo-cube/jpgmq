@@ -408,28 +408,35 @@ internal class Consumption(
         accepted(change)
     }
 
-    fun seek(p: TopicPartition, position: Long?, beginning: Boolean, action: ((java.sql.Connection) -> Unit)? = null) {
+    fun seek(
+        partitions: Collection<TopicPartition>,
+        boundary: Boundary?,
+        offset: Long? = null,
+        action: ((java.sql.Connection) -> Unit)? = null,
+    ) {
         check(pending == null) { "Unresolved write. Poll before seeking." }
-        val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
-        val current = checkNotNull(member)
-        // A compacted restart samples D, F and N in the fenced update itself.
-        val target = if (beginning && p.topic.compacted) cursor.saved else
-            position ?: source.borrow { boundary(it, p, beginning) }
-        require(target >= 0) { "Negative position for $p." }
-        val clean = cursor.lastRecordEnd <= cursor.saved
-        val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,
-            restartFrom = cursor.restarts.takeIf { beginning && (p.topic.compacted || action != null) })
+        val selected = partitions.toSet()
+        require(selected.isNotEmpty()) { "Seek requires at least one partition." }
+        require(offset == null || offset >= 0) { "Negative position." }
+        val moves = selected.map { p ->
+            val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
+            Move(p, cursor.generation, cursor.saved, offset ?: cursor.saved, cursor.restarts)
+        }
+        val clean = positions.values.none { it.lastRecordEnd > it.saved }
+        val change = Change(checkNotNull(member), moves, seek = true, boundary = boundary)
         if (action == null) save(change) else transaction(change, action)
-        if (clean) cursor.lastRecordEnd = cursor.saved
-        // Seeking invalidates all batch tokens. Keep proven suffixes on
-        // unaffected partitions unless a delivery there must be replayed.
-        if (positions.any { (key, other) -> key != p && other.lastRecordEnd > other.saved }) {
+        // A seek retires every batch. Replay outstanding deliveries on
+        // other partitions, otherwise keep their proven suffixes.
+        if (positions.any { (key, other) -> key !in selected && other.lastRecordEnd > other.saved }) {
             reset()
         } else {
             epoch = if (clean && epoch != null) Any() else null
             readFailure = null
-            buffered.removeAll { it.first().topicPartition == p }
-            positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
+            buffered.removeAll { it.first().topicPartition in selected }
+            for (p in selected) {
+                val cursor = positions.getValue(p)
+                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
+            }
         }
     }
 
@@ -450,8 +457,8 @@ internal class Consumption(
     private fun accepted(change: Change) {
         for (move in change.moves) {
             val cursor = positions.getValue(move.partition)
-            cursor.saved = change.restartedAt ?: move.target
-            change.restartFrom?.let { cursor.restarts = it + 1 }
+            cursor.saved = change.targets?.getValue(move.partition) ?: move.target
+            if (change.boundary == Boundary.BEGINNING) cursor.restarts++
         }
         observe(change.announced)
     }
@@ -482,11 +489,7 @@ internal class Consumption(
         val retained = change.moves.filter { it.partition in saved }
         val stored = retained.isNotEmpty() && retained.all {
             val seen = saved.getValue(it.partition)
-            when {
-                change.restarting -> seen.restarts == change.restartFrom!! + 1
-                change.seek && it.partition.topic.compacted -> !seen.eligible && seen.position == it.target
-                else -> seen.position == it.target
-            }
+            change.stored(it, seen)
         }
         if (failure == null || !stored || saved.size != change.moves.size) reset()
         if (failure != null && !stored) {

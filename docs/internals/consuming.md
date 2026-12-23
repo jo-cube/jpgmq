@@ -209,3 +209,19 @@ disables reentry, including during a JDBC effects block which has a worker
 waiting for its loan. A concurrent close requests shutdown, signals the
 poll and waits outside the lock. Its serial ownership check queues behind
 any abandoned read and never joins as a new member.
+
+## Boundary writes
+
+A collection seek uses one ordered lock set and one validity test for all
+rows. The UPDATE samples each head or first retained log offset, and D,
+F and N for a compacted restart. RETURNING identifies each target by topic
+and partition. Never aggregate restart counts. If two rows start at 2
+and 0, the only successful result is 3 and 1.
+
+A boundary chosen in SQL may never reach the caller. A recovered K equal
+to its old value cannot distinguish a successful seek to the same offset
+from rollback. Compacted restarts compare each previous count. Time-based
+reads do not carry that count and an end seek never increments it. For
+those statements a fresh UUID in assignments.boundary_seek identifies
+the write after fencing. Neither ordinary polls nor commits send the UUID.
+The pre-release V1 schema requires fresh initialization.
