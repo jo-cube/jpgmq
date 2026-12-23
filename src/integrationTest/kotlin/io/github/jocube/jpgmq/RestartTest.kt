@@ -2,18 +2,23 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
 import java.time.Duration.ZERO
 
 internal class RestartTest : CompactFixture() {
-    @Test fun `a restart reply at the same position needs the durable restart count`() {
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `a restart reply at unchanged and changed positions needs the durable restart count`(advanced: Boolean) {
         state()
+        put(item("first"))
         db.execute("CREATE TABLE effects(v int)")
         for (stored in listOf(false, true)) {
             db.execute("INSERT INTO effects VALUES (1)")
             val pool = CommitFault(source)
             consumer(pool, "restart-$stored").use { c ->
-                c.poll(ZERO)
+                val batch = c.poll(ZERO)
+                if (advanced) c.commit(batch)
                 pool.commit = stored
                 var calls = 0
                 val result = runCatching {
@@ -27,6 +32,9 @@ internal class RestartTest : CompactFixture() {
                     val failure = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
                     assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
                 }
+                assertEquals(if (!stored && advanced) "1" else "0", scalar(
+                    "SELECT position FROM jpgmq.consumer_lag WHERE group_id='restart-$stored'",
+                ))
                 assertEquals(if (stored) "0" else "1", scalar("SELECT count(*) FROM effects"))
                 assertEquals(if (stored) "1" else "0", scalar("SELECT sum(restarts) FROM jpgmq.assignments"))
             }

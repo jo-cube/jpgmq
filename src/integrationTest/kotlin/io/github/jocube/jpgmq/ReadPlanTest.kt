@@ -1,7 +1,8 @@
 package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.postgresql.PGStatement
 import org.postgresql.ds.PGSimpleDataSource
 import java.sql.Connection
@@ -11,7 +12,9 @@ import java.sql.Types
 import java.time.Duration
 
 internal class ReadPlanTest : StorageFixture() {
-    @Test fun `only reads prepare early and disabled preparation stays disabled`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `only reads prepare early and disabled preparation stays disabled`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         for (threshold in listOf(0, 5)) {
             val driver = db.proxied(db.port) as PGSimpleDataSource
             driver.prepareThreshold = threshold
@@ -29,11 +32,13 @@ internal class ReadPlanTest : StorageFixture() {
         }
     }
 
-    @Test fun `single message rows stay in memory at default work_mem`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `single message rows stay in memory at default work_mem`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         val log = "jpgmq.log_${topic.id}"
         db.execute("""
             INSERT INTO $log(partition_id,slot,base_offset,last_offset,bytes,keys,vals,key_prints)
-            SELECT 0,0,n,n,1000,ARRAY[NULL::bytea],ARRAY[repeat('x',1000)::bytea],ARRAY[0]
+            SELECT 0,0,n,n,1000,ARRAY['k'::bytea],ARRAY[repeat('x',1000)::bytea],ARRAY[0]
             FROM generate_series(0,4999) n;
             UPDATE jpgmq.heads SET next_offset=5000 WHERE partition_id=0;
             ANALYZE $log
@@ -47,7 +52,8 @@ internal class ReadPlanTest : StorageFixture() {
             source.connection.use { c ->
                 val page = readPage(c, member, config.groupId, emptyMap(), 0, limit, budget)
                 assertEquals(limit, page!!.rows)
-                c.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + readSql(topic.id)).use { s ->
+                c.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " +
+                    if (topic.compacted) compactReadSql(topic.id) else readSql(topic.id)).use { s ->
                     s.setLong(1, member.group)
                     s.setObject(2, member.id)
                     s.setObject(3, intArrayOf(), Types.ARRAY)

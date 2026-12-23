@@ -2,14 +2,18 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
 internal class TopicStorageTest : StorageFixture() {
-    @Test fun `nonstandard rings and larger messages survive reopen and fetch`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `nonstandard rings and larger messages survive reopen and fetch`(cleanup: CleanupPolicy) {
         val config = TopicConfig("custom", 1) {
+            cleanupPolicy = cleanup
             segments = 5
             maxMessageBytes = 4 * MIB
         }
@@ -20,7 +24,7 @@ internal class TopicStorageTest : StorageFixture() {
         assertThrows(IllegalArgumentException::class.java) { create(TopicConfig("custom", 1) { maxMessageBytes = 4 * MIB }) }
         val value = ByteArray(4 * MIB) { it.toByte() }
         Publisher(source).use { p ->
-            p.publish(PublishRecord(topic, value))
+            p.publish(PublishRecord(topic, value, if (topic.compacted) byteArrayOf() else null))
             assertThrows(PublicationException::class.java) { p.send(PublishRecord(topic, value, byteArrayOf(1))) }
         }
         Consumer(source, ConsumerConfig("custom") {

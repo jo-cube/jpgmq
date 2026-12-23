@@ -2,6 +2,8 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.postgresql.ds.PGSimpleDataSource
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -18,7 +20,7 @@ import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
 
 internal class CancelTest : StorageFixture() {
-    private val record get() = PublishRecord(topic, null, partition = 0)
+    private val record get() = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
     private val config = PublisherConfig { requestTimeout = Duration.ofMillis(400) }
 
     private fun blocked(action: () -> Unit) {
@@ -92,7 +94,9 @@ internal class CancelTest : StorageFixture() {
         }
     }
 
-    @Test fun `a pool can hide all driver statement types`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `a pool can hide all driver statement types`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         val pool = object : DataSource by source {
             override fun getConnection(): Connection {
                 val c = source.connection

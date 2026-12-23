@@ -185,4 +185,24 @@ internal class RebuildTest : CompactFixture() {
             }
         }
     }
+
+    @Test fun `an age floor crossing the checkpoint expires an unfinished rebuild`() {
+        state { cleanupPolicy = CleanupPolicy.COMPACT_DELETE }
+        put(item("a"), item("b"))
+        consumer(limit = 1).use { c ->
+            c.commit(c.poll(ZERO))
+            assertFalse(c.isCaughtUp())
+        }
+        db.execute("UPDATE $log SET appended_at=now()-interval '9 days'")
+        rotate()
+        steps(3)
+        consumer().use { c ->
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(1L, gap.from)
+            assertEquals(2L, gap.until)
+            c.seekToBeginning(0)
+            assertTrue(c.poll(ZERO).isEmpty())
+            assertTrue(c.isCaughtUp())
+        }
+    }
 }

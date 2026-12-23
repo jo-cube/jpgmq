@@ -134,7 +134,10 @@ Use a separate owner for `Jpgmq.initialize` and `createTopic`. Give the
 runtime role CONNECT on this database and the following grants as owner.
 Open topics with `Jpgmq.openTopic(connection, "events")`. Run the DO block
 again in the creation transaction for later topics. It grants parent
-access for publish and consume, and leaf TRUNCATE for cleanup. Omit
+access for publish and consume, and leaf TRUNCATE for cleanup. Grant
+table-level SELECT on the log parent so a compacted reader can take
+ACCESS SHARE locks when retrying a suspected log hole. A reader also
+needs SELECT on floors and the topic's latest table. Omit
 cleanup rights if another trusted process runs maintenance. Only grant
 that role to trusted applications. It can truncate live data directly
 and modify retained state. Use a separate role with SELECT and only
@@ -190,8 +193,7 @@ BEGIN
         END IF;
         EXECUTE format('GRANT INSERT(slot, partition_id, base_offset, last_offset,
             bytes, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
-        EXECUTE format('GRANT SELECT(partition_id, base_offset, last_offset, slot, bytes,
-            appended_at, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
+        EXECUTE format('GRANT SELECT ON jpgmq.log_%s TO jpgmq_app', t.id);
         FOR i IN 0..t.slots - 1 LOOP
             EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);
         END LOOP;

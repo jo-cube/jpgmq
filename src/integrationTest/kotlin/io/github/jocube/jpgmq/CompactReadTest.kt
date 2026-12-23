@@ -90,4 +90,24 @@ internal class CompactReadTest : CompactFixture() {
         assertEquals(2, attempts)
         assertEquals(0L, page!!.records.single().single().offset)
     }
+
+    @Test fun `interrupt before handoff preserves progress through an entirely empty interval`() {
+        state { deleteRetention = ZERO }
+        put(item("gone", null))
+        rotate()
+        steps(3)
+        val reader = Consumption(source, ConsumerConfig("interrupted") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+        }, topic)
+        try {
+            reader.fetch() // interrupt between the completed statement and delivery
+            reader.fetch()
+            val batch = reader.deliver()
+            assertTrue(batch.isEmpty())
+            assertEquals(1L, batch.ends[0])
+            assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
+            reader.commit(batch)
+            assertTrue(reader.caughtUp(0))
+        } finally { reader.leave() }
+    }
 }

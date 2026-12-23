@@ -2,6 +2,8 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.postgresql.PGConnection
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -61,6 +63,10 @@ internal class EnvironmentTest : StorageFixture() {
                         reader.seekToBeginning(0) { it.createStatement().use { s -> s.execute("SELECT 1") } }
                         reader.commit(reader.poll(ZERO))
                         assertTrue(reader.isCaughtUp())
+                        // A missing tail requires ACCESS SHARE on the whole log.
+                        db.execute("UPDATE jpgmq.heads SET next_offset=next_offset+1 WHERE topic_id=${topic.id}")
+                        val error = assertThrows(java.sql.SQLException::class.java) { reader.poll(ZERO) }
+                        assertTrue("missing log offset" in error.message!!, error.message)
                     }
                     continue
                 }
@@ -107,7 +113,9 @@ internal class EnvironmentTest : StorageFixture() {
         }
     }
 
-    @Test fun `one connection restores settings on success and failure and never limits caller work`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `one connection restores settings on success and failure and never limits caller work`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         val timeout = Duration.ofMillis(1234)
         oneSlot(source) { isAutoCommit = false }.use { pool ->
             val settings = ConcurrentLinkedQueue<Pair<Boolean, Int>>()
@@ -124,7 +132,7 @@ internal class EnvironmentTest : StorageFixture() {
             }
             val original = pool.connection.use { it.networkTimeout }
             Publisher(probe, PublisherConfig { requestTimeout = timeout }).use { p ->
-                val item = PublishRecord(topic, null, partition = 0)
+                val item = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
                 p.publish(item)
                 p.send(item).get(4, SECONDS)
                 pool.connection.use {
@@ -163,7 +171,9 @@ internal class EnvironmentTest : StorageFixture() {
         }
     }
 
-    @Test fun `transactions and statements use different real PostgreSQL sessions`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `transactions and statements use different real PostgreSQL sessions`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         val sessions = mutableSetOf<Int>()
         // PGSimpleDataSource opens a fresh session on each checkout. Assert that
         // no autocommit loan spans two statements, or transaction loan two commits.
@@ -189,7 +199,7 @@ internal class EnvironmentTest : StorageFixture() {
                 }
             }
         }
-        Publisher(changing).use { it.publish(PublishRecord(topic, null, partition = 0)) }
+        Publisher(changing).use { it.publish(PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)) }
         consumer(changing).use { c ->
             c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
             c.seekToBeginning(0)
@@ -197,6 +207,6 @@ internal class EnvironmentTest : StorageFixture() {
             c.commit()
         }
         maintain(changing)
-        assertTrue(sessions.size >= 9)
+        assertTrue(sessions.size >= if (topic.compacted) 8 else 9)
     }
 }

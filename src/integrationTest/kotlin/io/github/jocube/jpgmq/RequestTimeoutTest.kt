@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.postgresql.PGConnection
@@ -52,7 +53,9 @@ internal class RequestTimeoutTest : StorageFixture() {
         }
     }
 
-    @Test fun `cancelled acknowledgements replay without attempting a fence behind the same lock`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `cancelled acknowledgements replay without attempting a fence behind the same lock`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         publish()
         oneSlot(source).use { pool ->
             val pid = pool.pid()
@@ -78,7 +81,9 @@ internal class RequestTimeoutTest : StorageFixture() {
         }
     }
 
-    @Test fun `blocked join and cleanup release their loan on cancellation`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `blocked join and cleanup release their loan on cancellation`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         oneSlot(source).use { pool ->
             val pid = pool.pid()
             source.connection.use { gate ->
@@ -94,7 +99,9 @@ internal class RequestTimeoutTest : StorageFixture() {
         }
     }
 
-    @Test fun `a cancelled fence leaves the original outcome unresolved until poll`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `a cancelled fence leaves the original outcome unresolved until poll`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         publish()
         oneSlot(source).use { pool ->
             val faults = LostReplies(pool)

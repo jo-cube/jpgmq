@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.api.parallel.Isolated
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -101,7 +102,9 @@ internal class StandbyTest : StorageFixture() {
         assertEquals("1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
     }
 
-    @Test fun `local positions survive cancelled standby waits including effects seek and recovery`() {
+    @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
+    fun `local positions survive cancelled standby waits including effects seek and recovery`(cleanup: CleanupPolicy) {
+        if (cleanup == CleanupPolicy.COMPACT) topic = create(TopicConfig("state", 4) { cleanupPolicy = cleanup })
         db.execute("CREATE TABLE effect(n int)")
         publish(3)
         val faults = LostReplies(source)

@@ -129,7 +129,9 @@ internal class Consumption(
                 if (compacted) {
                     cursor.floor = seen.floor
                     cursor.target = seen.target
-                    if (limit > 0) cursor.skipTo = seen.skipTo
+                    // An abandoned empty read can advance fetched before
+                    // delivery. Its successor starts beyond the skipped tail.
+                    cursor.skipTo = maxOf(cursor.skipTo, seen.skipTo)
                 }
             }
             page.loss?.let {
