@@ -187,7 +187,7 @@ internal class FaultTest : StorageFixture() {
     }
 
     @Test fun `resource rejection differs from uncertain completion`() {
-        for (state in listOf("40003", "08007", "57P01", "ZZ999", null, "53100")) {
+        for (state in listOf("40003", "08007", "57P01", "25P04", "ZZ999", null, "53100")) {
             val e = failed(SQLException("injected", state), dispatched = true)
             assertEquals(if (state == "53100") PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN, e.outcome, state)
         }

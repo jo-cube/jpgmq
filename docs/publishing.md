@@ -55,9 +55,9 @@ binary inputs.
 
 `PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
 A PostgreSQL rejection such as a lock timeout or full disk is
-`NOT_COMMITTED`. A lost reply, server termination or unclear outcome after
-dispatch is `UNKNOWN`. The library never retries. Retrying an uncertain write
-can duplicate it.
+`NOT_COMMITTED`. A lost reply, server termination (including transaction
+timeout `25P04`) or unclear outcome after dispatch is `UNKNOWN`. The library
+never retries. Retrying an uncertain write can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
 publisher leaves the pool open.
@@ -92,8 +92,9 @@ The charge includes payload and encoded headers plus 64 bytes per record.
 This bounds admitted work including in-flight data, not exact JVM heap usage.
 Reaching `batchSize` or 500 records makes the batch ready without waiting
 for linger. While the sender is busy, it can keep growing up to 2,000 records
-or 16 MiB of charged bytes. Buffer pressure, flush and close also make
-pending batches ready. A buffer timeout means the record was never accepted.
+or 16 MiB of charged bytes. A full buffer makes all pending batches ready
+and lets them keep growing until the sender takes them. Flush and close
+seal pending batches. A buffer timeout means the record was never accepted.
 An interrupted admission has no pending result. Avoid holding the last
 pool connection during a wait.
 

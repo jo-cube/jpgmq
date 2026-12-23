@@ -93,6 +93,35 @@ internal class SendTest : StorageFixture() {
         }
     }
 
+    @Test fun `capacity pressure lets queued topics keep gathering until taken`() {
+        val other = create(TopicConfig("other", 1))
+        val gates = List(2) { Gate(source) }
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                gates.getOrNull(calls.get() - 1)?.execute(connection, statement) ?: statement.executeQuery()
+        }
+        val second = PublishRecord(other, byteArrayOf(1))
+        Publisher(probe, linger.copy(bufferMemory = 260, batchSize = 130)).use { p ->
+            try {
+                // Hold 130 bytes in flight, then fill the rest with two lingering topics.
+                val first = p.send(PublishRecord(topic, ByteArray(66), partition = 0))
+                gates[0].entered.pass()
+                val a = p.send(item())
+                val b = p.send(second)
+                val blocked = FutureTask { p.send(second) }
+                val thread = Thread.startVirtualThread(blocked)
+                eventually { thread.state == Thread.State.TIMED_WAITING }
+                gates[0].proceed.countDown()
+                gates[1].entered.pass()
+                val later = blocked.get(5, SECONDS)
+                gates[1].proceed.countDown()
+                p.flush()
+                assertEquals(listOf(0L, 1L, 0L, 1L), listOf(first, a, b, later).map { it.get().offset })
+                assertEquals(3, probe.calls.get())
+            } finally { gates.forEach { it.proceed.countDown() } }
+        }
+    }
+
     @Test fun `capacity timeouts and invalid sends leave queue healthy`() {
         val gate = Gate(source)
         Publisher(gate, PublisherConfig(bufferMemory = 65, maxBlock = Duration.ZERO)).use { p ->

@@ -22,7 +22,8 @@ internal fun failed(cause: Throwable, dispatched: Boolean = false): PublicationE
     // Only a positive rejection proves rollback after auto-commit execution starts.
     val state = (cause as? SQLException)?.sqlState
     val rejected = when (state?.take(2)) {
-        "0A", "21", "22", "23", "25", "42", "53", "54", "55", "P0" -> true
+        "0A", "21", "22", "23", "42", "53", "54", "55", "P0" -> true
+        "25" -> state != "25P04" // transaction timeout terminates the session
         "40" -> state != "40003" // statement completion unknown
         "57" -> state == "57014" // query cancelled, never infer rollback from server termination
         else -> false
@@ -175,7 +176,7 @@ public class Publisher @JvmOverloads constructor(
         val receipt = lock.withLock {
             awaitCapacity("Buffer full") {
                 val full = config.bufferMemory - buffered < message.charge
-                if (full) sealAll()
+                if (full) open.values.forEach(::ready)
                 full
             }
             if (sender == null) sender = Thread.ofVirtual().name("jpgmq-send").start(::sendLoop)
