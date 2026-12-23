@@ -152,7 +152,7 @@ internal class RecoveryTest : StorageFixture() {
         }
 }
 
-private class LostReplies(source: DataSource) : Intercept(source) {
+internal class LostReplies(source: DataSource) : Intercept(source) {
     var loseWrite = false
     var recoveries = 0
     var beforeRecovery = {}

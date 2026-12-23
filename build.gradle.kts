@@ -185,6 +185,10 @@ val benchmark = sourceSets.create("benchmark") {
     compileClasspath += sourceSets.main.get().output
     runtimeClasspath += sourceSets.main.get().output
 }
+// Use the same socket meter for integration contracts and distance measurements.
+for (suite in listOf("integrationTest", "benchmark")) {
+    kotlin.sourceSets.named(suite) { kotlin.srcDir("src/fixtures/kotlin") }
+}
 // The standalone agent application requires the consumer and instrumentation APIs.
 kotlin.sourceSets.named("benchmark") { kotlin.exclude("**/AgentValidation.kt") }
 
