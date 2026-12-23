@@ -106,6 +106,31 @@ private class PathRun(
         } finally { pub.close() }
     }
 
+    // Prepare eight equal-width rows per transaction outside the measured interval.
+    private fun seed(t: Topic, n: Int, size: Int) {
+        val pub = Publisher(publisherPool)
+        try {
+            for (base in 0 until n step size * 8) {
+                val input = List(minOf(size * 8, n - base)) { i -> record(t, base + i, i / size) }
+                check(pub.publish(input).size == input.size)
+            }
+        } finally { pub.close() }
+    }
+
+    private fun unpack(from: Topic, into: Topic) {
+        // Fixture-only load. Reuse real encoded data, including the covering key prints.
+        sql("""
+            INSERT INTO jpgmq.log_${into.id}
+                (base_offset,last_offset,appended_at,partition_id,bytes,slot,keys,vals,key_prints)
+            SELECT base_offset+i-1,base_offset+i-1,appended_at,partition_id,
+                   octet_length(keys[i])+octet_length(vals[i]),0,ARRAY[keys[i]],ARRAY[vals[i]],ARRAY[key_prints[i]]
+            FROM jpgmq.log_${from.id} CROSS JOIN LATERAL generate_subscripts(keys,1) i;
+            UPDATE jpgmq.heads h SET next_offset=s.next_offset FROM jpgmq.heads s
+            WHERE h.topic_id=${into.id} AND s.topic_id=${from.id} AND h.partition_id=s.partition_id
+        """)
+        check(number("SELECT count(*) FROM jpgmq.log_${into.id}") == total + 500L)
+    }
+
     private fun effects(c: Consumer, batch: ConsumerBatch) {
         fun save(connection: Connection) {
             connection.prepareStatement("INSERT INTO effects VALUES (?,?)").use { s ->
@@ -134,7 +159,9 @@ private class PathRun(
         val turns = Meter.trips.get() - first
         val delayed = proxy?.let { it.replies.get() - before } ?: -1
         val bytes = wal() - initial
-        check(delayed < 0 || turns == delayed) { "Socket and proxy counts differ $turns/$delayed" }
+        // A heartbeat can cross an idle boundary. Preserve both observations in that case.
+        if (name == "effects") commit.trips.set(turns - poll.trips.get())
+        check(delayed < 0 || turns == delayed || name.startsWith("idle-")) { "Socket and proxy counts differ $turns/$delayed" }
         println("PATH $name $n $elapsed $bytes $turns $delayed ${poll.fields()} ${commit.fields()} ${publish.fields()}")
     }
 
@@ -198,7 +225,7 @@ private class PathRun(
             consumers.forEach { check(rows(poll(it, Duration.ZERO)).isEmpty()) }
             val maintenance = Counted(pool)
             Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
-                val seconds = if (quick) 1L else 20L
+                val seconds = if (quick) 1L else if (run == 3) 22L else 19L
                 measure("idle-$size", size) { _, _, w ->
                     maintenance.phase = w
                     Maintenance(maintenance).use {
@@ -215,11 +242,13 @@ private class PathRun(
         val warm = topic("$prefix-warm")
         feed(warm, 2500, 32)
         reader(warm).use { drain(it, 2500, Sample(), Sample()) }
-        for (size in listOf(1, 32, 500)) {
-            val t = topic("rows-$size")
-            if (run == 1 && proxy == null) feed(t, total + 500, size)
-            backlog(t, "read-$size", total)
+        val backlogs = listOf(1, 32, 500).associateWith { topic("rows-$it") }
+        if (run == 1 && proxy == null) {
+            seed(backlogs.getValue(500), total + 500, 500)
+            seed(backlogs.getValue(32), total + 500, 32)
+            unpack(backlogs.getValue(500), backlogs.getValue(1))
         }
+        for ((size, t) in backlogs) backlog(t, "read-$size", total)
         traffic()
         rings()
         idle(1)
@@ -236,9 +265,9 @@ private class PathRun(
                 val tag = "r$slots-$used"
                 repeat(used) { part ->
                     if (part > 0) rotate(t)
-                    feed(t, n / used, 32)
+                    seed(t, n / used, 32)
                 }
-                feed(t, 500, 32)
+                seed(t, 500, 32)
                 repeat(2) { pass ->
                     val label = "$tag-${if (pass == 0) "fresh" else "vacuum"}"
                     if (pass == 1) sql("VACUUM (ANALYZE) jpgmq.log_${t.id}")

@@ -70,11 +70,16 @@ group counts consumer activity and the third counts maintenance. The
 turn cases charge the maintenance statements to the first group. WAL
 includes concurrent cluster activity. Measure alone on a durable fixture.
 
-Backlogs have 8 partitions and 256-byte JSON values. After an initial
+Backlogs have 8 partitions and 256-byte JSON values. Fixture setup
+publishes eight rows at a time for the wider cases. It unpacks the
+500-record rows into the single-record fixture in SQL and copies the
+heads. This direct load is for the disposable benchmark only. After an initial
 500-record poll and commit the sample drains 100,000 messages with a
 commit per poll. The live test publishes 32 per call concurrently with
-the reader. The effects test inserts each message separately. Each idle
-observation lasts 20 seconds per population, one group per consumer.
+the reader. The effects test inserts each message separately. Idle
+observations last 19, 19 and 22 seconds per population across the three
+repetitions, one group per consumer. The idle counter may see a heartbeat
+in flight at a boundary. Both socket and proxy totals are recorded.
 The ring study changes the schema default **only in the disposable
 benchmark database** before topic creation. It compares one occupied
 segment, half and all, then repeats after VACUUM ANALYZE. Turn timing
