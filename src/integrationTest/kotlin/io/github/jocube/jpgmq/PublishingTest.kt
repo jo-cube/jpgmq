@@ -149,6 +149,17 @@ internal class PublishingTest : StorageFixture() {
     @Test fun `crossing publishers take lower head first and make consecutive ranges`() {
         Publisher(source).use { p ->
             Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+                // Hold the lower head. A descending input must wait here *before* touching the higher one.
+                source.connection.use { gate ->
+                    gate.autoCommit = false
+                    gate.createStatement().use { it.execute("SELECT * FROM jpgmq.heads WHERE partition_id=0 FOR UPDATE") }
+                    val descending = tasks.submit<List<PublishedRecord>> { p.publish(listOf(item(1), item())) }
+                    try {
+                        waitForBlocker(gate)
+                        gate.createStatement().use { it.execute("SELECT * FROM jpgmq.heads WHERE partition_id=1 FOR UPDATE NOWAIT") }
+                    } finally { gate.rollback() }
+                    descending.get(5, SECONDS)
+                }
                 val start = CyclicBarrier(2)
                 val both = List(2) { i ->
                     tasks.submit<List<PublishedRecord>> {
@@ -157,7 +168,7 @@ internal class PublishingTest : StorageFixture() {
                     }
                 }.flatMap { it.get(8, SECONDS) }
                 repeat(2) { part ->
-                    assertEquals((0L..1001L).toList(), both.filter { it.partition == part }.map { it.offset }.sorted())
+                    assertEquals((1L..1002L).toList(), both.filter { it.partition == part }.map { it.offset }.sorted())
                 }
             }
         }

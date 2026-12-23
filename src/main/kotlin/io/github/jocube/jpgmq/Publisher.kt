@@ -18,7 +18,7 @@ import kotlin.concurrent.withLock
 internal fun failed(cause: Throwable, dispatched: Boolean = false): PublicationException {
     // Only a positive rejection proves rollback after auto-commit execution starts.
     val state = (cause as? SQLException)?.sqlState
-    val rejected = state?.take(2) in setOf("22", "23", "25", "40", "42", "P0") || state == "57014"
+    val rejected = state != "40003" && state?.take(2) in setOf("22", "23", "25", "40", "42", "P0") || state == "57014"
     val outcome = if (dispatched && !rejected) PublicationOutcome.UNKNOWN else PublicationOutcome.NOT_COMMITTED
     return PublicationException(outcome, cause)
 }
