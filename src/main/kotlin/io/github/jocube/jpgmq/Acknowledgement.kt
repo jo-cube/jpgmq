@@ -45,16 +45,30 @@ internal class Change(val member: Member, val moves: List<Move>, val seek: Boole
 
     private val key = "(a.group_id,a.topic_id,a.partition_id)=(h.group_id,h.topic_id,h.partition_id)"
 
-    fun apply(c: Connection): Boolean = statement(c, """
+    // Observe without pinning assignments during arbitrary application work.
+    fun begin(c: Connection): String? = statement(c, """
+        WITH wanted AS (
+            SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[],?::bigint[]) w(p,g,k,target)
+        )
+        SELECT pg_current_xact_id()::text
+        FROM wanted w JOIN jpgmq.assignments a ON a.partition_id=w.p
+        WHERE a.group_id=? AND a.topic_id=$id AND a.member_id=? AND a.generation=w.g
+            AND a.position=w.k AND w.target>w.k AND current_setting('transaction_isolation')='read committed'
+        HAVING count(*)=(SELECT count(*) FROM wanted)
+    """).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else null } }
+
+    fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, """
         $input, valid AS MATERIALIZED (
             SELECT count(*)=(SELECT count(*) FROM wanted) AS ok
             FROM held WHERE member_id=? AND generation=g AND position=k
+                ${if (transaction == null) "" else "AND pg_current_xact_id_if_assigned()=?::xid8"}
         ), moved AS (
             UPDATE jpgmq.assignments a SET position=h.target
             FROM held h,valid v WHERE $key AND v.ok RETURNING 1
         )
         SELECT count(*) FROM moved
     """).use { s ->
+        if (transaction != null) s.setString(7, transaction)
         s.executeQuery().use { r -> check(r.next()); r.getInt(1) == moves.size }
     }
 

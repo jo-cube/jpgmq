@@ -1,6 +1,7 @@
 package io.github.jocube.jpgmq
 
 import org.slf4j.LoggerFactory
+import java.sql.Connection
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -109,6 +110,29 @@ public class Consumer(
     public fun commit(): Unit = write { commit(null) }
 
     public fun commit(batch: ConsumerBatch): Unit = write { commit(batch) }
+
+    /** Run effects on this thread. The worker owns the connection outside the block. */
+    public fun commit(batch: ConsumerBatch, block: (Connection) -> Unit): Unit = exclusive {
+        val offered = CompletableFuture<Connection>()
+        val returned = CompletableFuture<Unit>()
+        val task = lock.withLock {
+            val state = subscribed()
+            submit {
+                state.effects(batch) { c ->
+                    offered.complete(c)
+                    returned.result()
+                }
+            }
+        }
+        task.whenComplete { _, error -> if (error != null) offered.completeExceptionally(error) }
+        try {
+            Effects().run(offered.result(), block)
+            returned.complete(Unit)
+        } catch (error: Throwable) {
+            returned.completeExceptionally(error)
+        }
+        task.result()
+    }
 
     public fun seek(partition: Int, offset: Long): Unit = write { seek(partition, offset, false) }
 

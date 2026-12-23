@@ -63,3 +63,29 @@ An expired, unreplaced owner can still commit. The next poll rejoins.
 
 See the [protocol](internals/consuming.md) and inspect jpgmq.consumer_lag
 for the saved next position, head, distance, owner and lease deadline.
+## Saving results with the acknowledgement
+
+```kotlin
+if (batch.isNotEmpty()) reader.commit(batch) { connection ->
+    for (record in batch) storeResult(connection, record)
+    publisher.publish(connection, outgoing)
+}
+```
+
+Use this overload in delivery order, once per nonempty batch. The start
+on each affected partition must equal its saved position. It cannot
+certify an earlier unprocessed batch. The consumer borrows one connection
+and runs the block on your thread. Use that connection synchronously,
+including for publishing. Do not keep it or its statements. Do not
+change transaction boundaries or settings, including through SQL.
+Savepoints inside the block are allowed. Releasing or rolling back your
+own savepoint leaves the rest of the transaction intact.
+
+A thrown error rolls back the transaction. Discard every outstanding
+batch and poll again. The same applies if ownership changes and the
+acknowledgement is rejected. A lost reply is resolved like an ordinary
+commit. The library never retries a block. For UNKNOWN, check your own
+durable receipt before repeating work. Only changes in this transaction
+are atomic with progress. Explicit SQL COMMIT can independently commit
+effects and is unsupported. The consumer refuses to acknowledge that
+ended transaction. Close the consumer outside the block.

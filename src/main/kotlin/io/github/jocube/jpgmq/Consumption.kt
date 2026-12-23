@@ -119,6 +119,32 @@ internal class Consumption(
         if (moves.isNotEmpty()) save(Change(checkNotNull(member), moves))
     }
 
+    fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {
+        if (batch.epoch !== epoch || batch.isEmpty()) reject("Expected a nonempty current batch.")
+        val starts = linkedMapOf<Int, Long>()
+        for (record in batch) starts.putIfAbsent(record.partition, record.offset)
+        val moves = starts.map { (p, start) ->
+            val cursor = positions.getValue(p)
+            if (cursor.saved != start) reject("Commit effects in order, exactly once per batch.")
+            Move(p, cursor.generation, start, batch.ends.getValue(p))
+        }
+        val change = Change(checkNotNull(member), moves)
+        var committing = false
+        try {
+            source.transaction { c ->
+                val transaction = change.begin(c) ?: reject("Batch is stale. Poll again.")
+                action(c)
+                if (!change.apply(c, transaction)) reject("Transaction or assignment changed. Poll again.")
+                committing = true
+            }
+        } catch (failure: Throwable) {
+            if (committing) return resolve(change, failure)
+            reset()
+            throw failure
+        }
+        for (move in moves) positions.getValue(move.partition).saved = move.target
+    }
+
     fun seek(p: Int, position: Long?, beginning: Boolean) {
         check(pending == null) { "Unresolved write. Poll before seeking." }
         val cursor = requireNotNull(positions[p]) { "Partition $p is not assigned. Poll first." }

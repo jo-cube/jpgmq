@@ -126,3 +126,5 @@ With key lookup disabled the function scans the log. With it enabled,
 the index still has to scan prints and visibility can require heap visits.
 
 See [consuming](consuming.md) for group starts, replay and explicit acknowledgements.
+
+Inside a [consumer effects block](consuming.md#saving-results-with-the-acknowledgement), publish with the supplied connection. The consumer owns commit and rollback.

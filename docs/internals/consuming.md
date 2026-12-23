@@ -61,3 +61,23 @@ of an atomic move, whereas no retained row proves nothing. Seeking to the
 already saved position is idempotent. An unresolved fence blocks further
 delivery. Recovery uses a five second statement timeout in addition to the
 pool and transport limits. It never extends a lease.
+## Effects
+
+The worker starts the transaction. One unlocked validation checks ownership
+and exact starts and obtains the PostgreSQL transaction id. A synchronous
+handoff lends the connection to the application thread for the block.
+During this interval the worker waits. JDBC wrappers prevent transaction
+control and access through statement and result back references.
+
+After handback the worker acquires the usual ordered assignment locks and
+requires the original full transaction id as well. An ended transaction
+cannot pass that test, even after another BEGIN. A swallowed statement
+error leaves PostgreSQL unable to run the acknowledgement until rollback.
+An application savepoint made after validation retains the transaction id.
+The database rolls back the entire unit on rejection. Once COMMIT has been
+attempted only the usual generation fence may decide a lost reply.
+
+Take application locks first, optional publish heads next and assignment
+locks last. Avoid reverse ordering across calls. A stalled application
+can hold its own locks but does not pin an assignment during its block.
+A timed-out close must be retried after the caller cooperates.

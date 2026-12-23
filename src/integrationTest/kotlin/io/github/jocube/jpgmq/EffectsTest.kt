@@ -1,0 +1,180 @@
+package io.github.jocube.jpgmq
+
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.sql.Connection
+import java.sql.SQLException
+import java.time.Duration.ZERO
+import javax.sql.DataSource
+
+internal class EffectsTest : StorageFixture() {
+    @BeforeEach fun effects() {
+        db.execute("CREATE TABLE effects (n int primary key)")
+        publish(2)
+    }
+
+    private fun Connection.insert(n: Int = 1) = createStatement().use { it.executeUpdate("INSERT INTO effects VALUES ($n)") }
+    private fun count() = scalar("SELECT count(*) FROM effects").toInt()
+    private fun position() = scalar("SELECT sum(position) FROM jpgmq.assignments").toLong()
+
+    @Test fun `application writes and publishing share the transaction and one connection`() {
+        HikariDataSource(HikariConfig().apply {
+            dataSource = source
+            maximumPoolSize = 1
+            connectionTimeout = 2000
+        }).use { pool ->
+            val thread = Thread.currentThread()
+            val result = create(TopicConfig("result", 1))
+            Publisher(pool).use { producer ->
+                consumer(pool).use { c ->
+                    var leaked: Connection? = null
+                    fun write(connection: Connection) {
+                        assertSame(thread, Thread.currentThread())
+                        assertFalse(connection.autoCommit)
+                        connection.insert()
+                        producer.publish(connection, listOf(PublishRecord(result, null)))
+                        leaked = connection
+                    }
+                    val a = c.poll(ZERO)
+                    assertThrows(IllegalArgumentException::class.java) {
+                        c.commit(a) { write(it); throw IllegalArgumentException("abandon") }
+                    }
+                    assertEquals(0, count())
+                    assertEquals(0L, position())
+                    assertEquals("0", scalar("SELECT count(*) FROM jpgmq.log_${result.id}"))
+                    assertThrows(IllegalStateException::class.java) { leaked!!.createStatement() }
+                    val b = c.poll(ZERO)
+                    c.commit(b, ::write)
+                    assertEquals(1, count())
+                    assertEquals(2L, position())
+                    assertEquals("1", scalar("SELECT count(*) FROM jpgmq.log_${result.id}"))
+                    assertThrows(CommitException::class.java) { c.commit(b) { fail<Unit>("duplicate ran") } }
+                    assertTrue(c.poll(ZERO).isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test fun `rollback invalidates later tokens and the next batch alone cannot skip work`() {
+        consumer(limit = 1).use { c ->
+            val a = c.poll(ZERO)
+            val b = c.poll(ZERO)
+            assertThrows(IllegalStateException::class.java) { c.commit(a) { it.insert(); error("failed") } }
+            assertThrows(CommitException::class.java) { c.commit(b) { fail<Unit>("ran after failure") } }
+            assertEquals(0L, c.poll(ZERO).single().offset)
+            val next = c.poll(ZERO)
+            assertThrows(CommitException::class.java) { c.commit(next) { fail<Unit>("skipped earlier records") } }
+            assertEquals(0L, position())
+            assertEquals(0, count())
+            c.commit(c.poll(ZERO)) { it.insert() }
+            c.commit(c.poll(ZERO)) { it.insert(2) }
+            assertEquals(2, count())
+        }
+    }
+
+    @Test fun `JDBC transaction controls and back references cannot escape`() {
+        consumer().use { c ->
+            val actions = listOf<(Connection) -> Unit>(
+                { it.commit() }, { it.rollback() }, { it.autoCommit = true }, { it.close() },
+                { it.createStatement().use { s -> s.connection.commit() } },
+                { it.metaData.connection.rollback() }, { it.unwrap(Connection::class.java).commit() },
+            )
+            for (action in actions) {
+                val batch = c.poll(ZERO)
+                assertThrows(SQLException::class.java) { c.commit(batch) { it.insert(); action(it) } }
+                assertEquals(0, count())
+                assertEquals(0L, position())
+            }
+        }
+    }
+
+    @Test fun `SQL rollback or a swallowed database error cannot acknowledge the batch`() {
+        consumer().use { c ->
+            for (command in listOf("ROLLBACK", "ROLLBACK AND CHAIN", "SELECT 1/0")) {
+                val a = c.poll(ZERO)
+                assertThrows(SQLException::class.java) {
+                    c.commit(a) { connection ->
+                        connection.insert()
+                        runCatching { connection.createStatement().use { it.execute(command) } }
+                    }
+                }
+                assertEquals(0, count())
+                assertEquals(0L, position())
+            }
+            c.commit(c.poll(ZERO)) {
+                it.insert()
+                val savepoint = it.setSavepoint()
+                it.insert(2)
+                it.rollback(savepoint)
+            }
+            assertEquals(1, count())
+            assertEquals(2L, position())
+        }
+    }
+
+    @Test fun `a stale batch is refused before the block or rolled back if ownership changes inside it`() {
+        publish(p = 3)
+        consumer().use { a ->
+            val first = a.poll(ZERO)
+            consumer().use { b ->
+                b.poll(ZERO)
+                assertThrows(CommitException::class.java) { a.commit(first) { fail<Unit>("ran stale block") } }
+            }
+            val next = a.poll(ZERO)
+            assertEquals(3, next.size)
+            consumer().use { b ->
+                assertThrows(CommitException::class.java) {
+                    a.commit(next) {
+                        it.insert()
+                        assertEquals(1, b.poll(ZERO).size)
+                    }
+                }
+            }
+            assertEquals(0, count())
+            assertEquals(0L, position())
+            assertEquals(3, a.poll(ZERO).size)
+        }
+    }
+
+    @Test fun `a lost COMMIT reply never repeats the block for either real outcome`() {
+        for (store in listOf(false, true)) {
+            val fault = CommitFault(source)
+            consumer(fault, "effects-$store").use { c ->
+                val a = c.poll(ZERO)
+                fault.commit = store
+                var calls = 0
+                val result = runCatching { c.commit(a) { calls++; it.insert() } }
+                assertEquals(1, calls)
+                if (store) {
+                    result.getOrThrow()
+                    assertEquals(1, count())
+                    assertTrue(c.poll(ZERO).isEmpty())
+                } else {
+                    val error = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
+                    assertEquals(CommitOutcome.NOT_COMMITTED, error.outcome)
+                    assertEquals(0, count())
+                    assertEquals(2, c.poll(ZERO).size)
+                }
+            }
+        }
+    }
+}
+
+private class CommitFault(private val source: DataSource) : DataSource by source {
+    var commit: Boolean? = null
+    override fun getConnection(): Connection {
+        val c = source.connection
+        return object : Connection by c {
+            override fun commit() {
+                val store = this@CommitFault.commit ?: return c.commit()
+                this@CommitFault.commit = null
+                if (store) c.commit() else c.rollback()
+                c.close()
+                throw SQLException("Connection lost during commit", "08006")
+            }
+        }
+    }
+}
