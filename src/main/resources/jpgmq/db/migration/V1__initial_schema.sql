@@ -32,6 +32,9 @@ CREATE TABLE jpgmq.topics (
     idle_inserts bigint,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     next_run timestamptz NOT NULL DEFAULT '-infinity',
+    last_attempt timestamptz,
+    error_since timestamptz,
+    expiry_due timestamptz,
     last_error text,
     failures integer NOT NULL DEFAULT 0,
     blocked_on text,
@@ -415,7 +418,8 @@ $$;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
-CREATE FUNCTION jpgmq.maintain(after_id bigint, timeout_ms integer DEFAULT 30000) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
+CREATE FUNCTION jpgmq.maintain(after_id bigint, goal_ms integer DEFAULT 7500,
+    OUT worked bigint, OUT waiting numeric, OUT failure text) LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -437,6 +441,7 @@ DECLARE
     stamp timestamptz;
     expiry record;
     wake timestamptz;
+    expiry_at timestamptz;
     quiet integer;
     elapsed numeric;
     capacity numeric;
@@ -461,7 +466,8 @@ BEGIN
             EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
     ) END
     ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
-    IF NOT FOUND THEN RETURN NULL; END IF;
+    IF NOT FOUND THEN RETURN; END IF;
+    worked := t.id;
 
     BEGIN
         SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
@@ -533,6 +539,7 @@ BEGIN
                     END IF;
                 ELSIF phase=2 OR (phase=3 AND t.cleanup_policy='COMPACT_DELETE') THEN
                     SELECT * INTO expiry FROM jpgmq.next_expiry(t,phase=2);
+                    expiry_at := least(expiry_at,expiry.deadline);
                     wake := least(wake,expiry.deadline);
                     IF expiry.part IS NOT NULL THEN
                         p := expiry.part;
@@ -637,15 +644,25 @@ BEGIN
             IF action IN ('fold','expire') THEN
                 elapsed := greatest(0.001,extract(epoch FROM clock_timestamp()-statement_timestamp())*1000);
                 previous := CASE WHEN action='fold' THEN t.pass_limit ELSE t.expiry_limit END;
-                capacity := attempted::numeric*timeout_ms/(4*elapsed);
+                capacity := attempted::numeric*goal_ms/elapsed;
                 capacity := greatest(1,least(2*previous,capacity));
-                IF 4*elapsed<=timeout_ms THEN capacity := greatest(previous,capacity); END IF;
+                IF elapsed<=goal_ms THEN capacity := greatest(previous,capacity); END IF;
+            END IF;
+            -- Sample the unprocessed offsets only after a fold. Include new
+            -- arrivals in the open segment so a growing backlog is visible.
+            IF action='fold' THEN
+                SELECT sum(h.next_offset-f.compacted_to) INTO waiting
+                FROM jpgmq.heads h JOIN jpgmq.floors f USING (topic_id,partition_id)
+                WHERE h.topic_id=t.id;
             END IF;
             IF t.last_error IS NOT NULL THEN
                 SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
                 WHERE topic_id=t.id AND fold_error IS NOT NULL ORDER BY fold_retry_at LIMIT 1;
             END IF;
             UPDATE jpgmq.topics SET
+                last_attempt=clock_timestamp(),
+                expiry_due=CASE WHEN action IS NULL THEN expiry_at ELSE expiry_due END,
+                error_since=CASE WHEN problem IS NOT NULL THEN t.error_since END,
                 next_phase=CASE WHEN action IS NULL THEN 0 ELSE (phase+1)%5 END,
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
                 marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
@@ -664,8 +681,9 @@ BEGIN
                     THEN least(t.attempts+retry::int,1000) ELSE retry::int END,
                 last_error=problem, failures=coalesce(consecutive,0)
             WHERE id=t.id;
-        ELSIF reason IS NOT NULL OR t.blocked_on IS NOT NULL OR t.last_error IS NOT NULL THEN
-            UPDATE jpgmq.topics SET last_error=NULL, failures=0, blocked_on=reason,
+        ELSE
+            UPDATE jpgmq.topics SET last_attempt=clock_timestamp(), error_since=NULL,
+                last_error=NULL, failures=0, blocked_on=reason,
                 blocked_since=CASE WHEN reason IS NULL THEN NULL WHEN reason=t.blocked_on THEN t.blocked_since
                     ELSE clock_timestamp() END,
                 attempts=CASE WHEN retry AND reason=t.blocked_on THEN least(t.attempts+1,1000)
@@ -675,6 +693,7 @@ BEGIN
         END IF;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
+        failure := SQLSTATE || ' ' || SQLERRM;
         -- The failed subtransaction has rolled back. Leave other partitions
         -- and expiry runnable. Only a successful fold clears this error.
         IF phase=1 AND attempted IS NOT NULL THEN
@@ -686,18 +705,67 @@ BEGIN
             WHERE topic_id=t.id AND partition_id=p RETURNING fold_failures INTO consecutive;
             UPDATE jpgmq.topics SET idle_leaf=NULL, next_phase=2, fold_partition=p+1,
                 pass_limit=CASE WHEN SQLSTATE='57014' THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
-                last_error=SQLSTATE || ' ' || SQLERRM, failures=consecutive, next_run='-infinity'
+                last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
+                last_error=failure, failures=consecutive, next_run='-infinity'
             WHERE id=t.id;
-            RETURN t.id;
+            RETURN;
         END IF;
         UPDATE jpgmq.topics SET
             idle_leaf=NULL,
             expiry_limit=CASE WHEN SQLSTATE='57014' AND attempted IS NOT NULL
                 THEN greatest(1,expiry_limit/2) ELSE expiry_limit END,
-            last_error=SQLSTATE || ' ' || SQLERRM, failures=least(t.failures+1,10),
+            last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
+            last_error=failure, failures=least(t.failures+1,10),
             next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
         WHERE id=t.id;
     END;
-    RETURN t.id;
+    RETURN;
 END
 $$;
+
+-- No heartbeat writes. Deadlines come from durable segment and cursor
+-- state, so an observer can detect overdue work even before the first pass.
+CREATE VIEW jpgmq.cleanup AS
+WITH backlog AS (
+    SELECT h.topic_id, bool_or(h.next_offset>h.segment_start) AS active,
+           sum(h.next_offset-coalesce(f.compacted_to,h.segment_start)) AS pending,
+           sum(h.segment_start-f.compacted_to) AS unfolded,
+           min(f.waiting_since) AS waiting_since,
+           min(f.fold_retry_at) AS retry_at, sum(f.live_keys) AS live_keys
+    FROM jpgmq.heads h LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+    GROUP BY h.topic_id
+), deadlines AS (
+    SELECT t.*, b.pending, b.unfolded, b.retry_at, s.closed_at,
+           CASE WHEN b.active AND t.write_segment-t.first_segment<t.slots-1 THEN
+               t.opened_at + interval '1 millisecond' * least(
+                   CASE WHEN t.cleanup_policy<>'COMPACT' THEN t.retention_millis::numeric/(t.slots-2) END,
+                   CASE WHEN t.cleanup_policy<>'DELETE' THEN t.max_compaction_lag_millis END,
+                   3153600000000) END AS turn_at,
+           CASE WHEN t.cleanup_policy='DELETE' THEN
+               s.closed_at + interval '1 millisecond' * least(t.retention_millis,3153600000000)
+           WHEN b.unfolded>0 THEN coalesce(b.waiting_since,s.closed_at) +
+               interval '1 millisecond' * least(t.min_compaction_lag_millis,3153600000000)
+           ELSE s.closed_at END AS drain_at,
+           CASE WHEN EXISTS (SELECT FROM jpgmq.segments m WHERE m.topic_id=t.id AND m.closed_at IS NULL)
+               THEN t.opened_at END AS move_at
+    FROM jpgmq.topics t JOIN backlog b ON b.topic_id=t.id
+    LEFT JOIN jpgmq.segments s ON s.topic_id=t.id AND s.number=t.first_segment
+), due AS (
+    SELECT d.*, least(turn_at,drain_at,move_at,expiry_due,error_since,
+           CASE WHEN attempts>0 THEN blocked_since END) AS deadline
+    FROM deadlines d
+)
+SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
+       CASE WHEN deadline<=statement_timestamp() THEN deadline END AS overdue_since,
+       CASE deadline WHEN error_since THEN 'retry' WHEN move_at THEN 'move heads'
+           WHEN turn_at THEN 'rotate' WHEN expiry_due THEN 'expire keys'
+           WHEN drain_at THEN CASE WHEN unfolded>0 THEN 'compact' ELSE 'empty segment' END
+           WHEN blocked_since THEN 'retry lock' END AS work,
+       CASE WHEN last_error IS NOT NULL THEN 'failing'
+            WHEN attempts>0 THEN 'blocked'
+            WHEN deadline>statement_timestamp() OR deadline IS NULL THEN 'idle'
+            WHEN last_attempt IS NULL OR last_attempt<statement_timestamp()-interval '5 minutes'
+                THEN 'no recent worker'
+            ELSE 'pending' END AS status,
+       last_attempt, blocked_on, blocked_since, attempts, last_error, error_since, retry_at, next_run
+FROM due;

@@ -68,13 +68,23 @@ internal fun maintain(
     source: DataSource,
     after: Long = 0,
     requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT,
-): Long? = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("SELECT jpgmq.maintain(?, ?)").use { s ->
+): Long? = cleanupPass(source, after, requestTimeout, maxOf(1, requestTimeout.requestMillis() / 4))?.id
+
+internal class CleanupPass(val id: Long, val waiting: Double?, val failure: String?)
+
+internal fun cleanupPass(
+    source: DataSource,
+    after: Long,
+    requestTimeout: Duration,
+    goalMillis: Int,
+): CleanupPass? = TimedSource(source, requestTimeout).borrow { c ->
+    c.prepareStatement("SELECT * FROM jpgmq.maintain(?, ?)").use { s ->
         s.setLong(1, after)
-        s.setInt(2, requestTimeout.requestMillis())
+        s.setInt(2, goalMillis)
         s.executeQuery().use { r ->
             check(r.next())
-            r.getLong(1).takeUnless { r.wasNull() }
+            val id = r.getLong(1)
+            if (r.wasNull()) null else CleanupPass(id, r.getDouble(2).takeUnless { r.wasNull() }, r.getString(3))
         }
     }
 }

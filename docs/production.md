@@ -176,12 +176,12 @@ GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live
     marker_seen_to, marker_seen_at, fold_error, fold_failures, fold_retry_at) ON jpgmq.floors TO jpgmq_app;
 GRANT UPDATE(segment, segment_start) ON jpgmq.heads TO jpgmq_app;
 GRANT UPDATE(first_segment, write_segment, next_partition, opened_at, next_run,
-    last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
+    last_attempt, error_since, expiry_due, last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
     marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
 
 -- Inspect
-GRANT SELECT ON jpgmq.compaction, jpgmq.consumer_lag TO jpgmq_app;
+GRANT SELECT ON jpgmq.cleanup, jpgmq.compaction, jpgmq.consumer_lag TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
     jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
     jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text) TO jpgmq_app;

@@ -134,3 +134,18 @@ or expire with it. D (expired_to) advances through a prefix of all latest
 rows by append age for COMPACT_DELETE. Neither pass skips a young entry.
 Both delete by partition, identity and exact offset and check the number
 removed before advancing the corresponding floor and reducing the count.
+
+## Cleanup scheduling and inspection
+
+A pass takes a target in milliseconds. JDBC cancellation is independent of
+this target. A completed fold returns the topic and the remaining offsets,
+including arrivals since rotation. A failed step returns the database error
+after rolling back its subtransaction. These are scheduling hints. The next
+decision still locks the topic and checks the heads, segment and floors.
+
+The cleanup view derives due work from the open and oldest segment clocks,
+the outstanding moves, the first waiting prefix and the most recently
+observed expiry deadline. A failed pass preserves the first failure time
+until recovery. Last attempt records work on this topic. Idle checks never
+write a heartbeat. A missing or stale attempt on overdue work is evidence
+of absent progress, not proof that no process exists.

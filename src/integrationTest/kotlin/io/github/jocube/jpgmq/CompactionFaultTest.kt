@@ -26,7 +26,7 @@ internal class CompactionFaultTest : CompactFixture() {
             source.connection.use { c ->
                 c.autoCommit = false
                 c.createStatement().use { s ->
-                    val pid = s.executeQuery("SELECT pg_backend_pid(), jpgmq.maintain(0)").use {
+                    val pid = s.executeQuery("SELECT pg_backend_pid(), worked FROM jpgmq.maintain(0)").use {
                         it.next()
                         assertEquals(topic.id, it.getLong(2))
                         it.getInt(1)
