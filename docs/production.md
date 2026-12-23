@@ -103,6 +103,11 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 |---|---|---|---|
 | Topic name, partitions | topic, partitions | required | Choose identity and parallelism at creation. |
 | retention | retention.ms | 7 days | History must last longer or use less space. |
+| cleanupPolicy | cleanup.policy | DELETE | Use COMPACT or COMPACT_DELETE for [keyed state](compaction.md). |
+| minCompactionLag | min.compaction.lag.ms | 0 | Preserve recent log rows longer. |
+| maxCompactionLag | max.compaction.lag.ms | 7 days | Turn quieter topics sooner. |
+| minCleanableDirtyRatio | min.cleanable.dirty.ratio | 0.5 | Balance outstanding work against repeated writes. |
+| deleteRetention | delete.retention.ms | 1 day | Allow longer to observe delete markers. |
 | segments | — | 8 | Trade extra retention of 1 / (segments − 2) for more tables. |
 | maxMessageBytes | max.message.bytes | 1 MiB | Enforce smaller records or permit up to 4 MiB including keys and encoded headers. |
 | partitioner | partitioner.class | MURMUR2 | Use MURMUR3 for an existing key mapping. |
@@ -134,8 +139,7 @@ cleanup rights if another trusted process runs maintenance. Only grant
 that role to trusted applications. It can truncate live data directly.
 
 The role needs UPDATE on one groups column to lock the group. Identity
-columns need no explicit sequence grants. The inspection views are optional
-and excluded. Grant access to application tables used in effects separately.
+columns need no explicit sequence grants. The example includes optional inspection of messages and compaction. Grant access to application tables used in effects separately.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;
@@ -154,19 +158,35 @@ GRANT SELECT, INSERT(group_id, topic_id, partition_id, position),
 
 -- Clean up
 GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint) TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
+    jpgmq.next_expiry, jpgmq.expire_prefix TO jpgmq_app;
+GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live_keys,
+    marker_seen_to, marker_seen_at) ON jpgmq.floors TO jpgmq_app;
 GRANT UPDATE(segment, segment_start) ON jpgmq.heads TO jpgmq_app;
 GRANT UPDATE(first_segment, write_segment, next_partition, opened_at, next_run,
-    last_error, failures, blocked_on, blocked_since, attempts) ON jpgmq.topics TO jpgmq_app;
+    last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
+    marker_partition, age_partition, pass_limit, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
+
+-- Inspect
+GRANT SELECT ON jpgmq.compaction TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
+    jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
+    jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text) TO jpgmq_app;
 
 DO $$
 DECLARE t record;
 BEGIN
-    FOR t IN SELECT id, slots FROM jpgmq.topics LOOP
+    FOR t IN SELECT id, name, slots, cleanup_policy FROM jpgmq.topics LOOP
+        EXECUTE format('GRANT SELECT ON jpgmq.%I TO jpgmq_app', CASE WHEN length(t.name)<=54
+            THEN 'messages_'||t.name ELSE 'messages_'||left(t.name,53-length(t.id::text))||'$'||t.id END);
+        IF t.cleanup_policy <> 'DELETE' THEN
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON jpgmq.latest_%s TO jpgmq_app', t.id);
+        END IF;
         EXECUTE format('GRANT INSERT(slot, partition_id, base_offset, last_offset,
             bytes, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
         EXECUTE format('GRANT SELECT(partition_id, base_offset, last_offset, slot, bytes,
-            appended_at, keys, vals, headers) ON jpgmq.log_%s TO jpgmq_app', t.id);
+            appended_at, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
         FOR i IN 0..t.slots - 1 LOOP
             EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);
         END LOOP;

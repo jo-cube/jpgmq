@@ -101,6 +101,7 @@ RETURNS TABLE (
 DECLARE
     topic jpgmq.topics;
     candidates text;
+    history text := '';
 BEGIN
     SELECT * INTO STRICT topic FROM jpgmq.topics WHERE name = topic_name;
     IF topic.key_lookup THEN
@@ -112,10 +113,21 @@ BEGIN
     ELSE
         candidates := format('SELECT * FROM jpgmq.log_%s WHERE ($2 IS NULL OR partition_id = $2)', topic.id);
     END IF;
+    IF topic.cleanup_policy <> 'DELETE' THEN
+        history := format('
+            AND l.base_offset >= (SELECT compacted_to FROM jpgmq.floors
+                WHERE topic_id=%1$s AND partition_id=l.partition_id)
+            UNION ALL
+            SELECT v.partition_id, v.record_offset, v.appended_at,
+                   jpgmq.utf8(v.key), jpgmq.utf8(v.value), v.key, v.value, v.headers::json
+            FROM jpgmq.latest_%1$s v JOIN jpgmq.floors f ON f.topic_id=%1$s AND f.partition_id=v.partition_id
+            WHERE ($2 IS NULL OR v.partition_id=$2) AND v.key_hash=substr(sha256($1),1,16)
+              AND v.key=$1 AND v.record_offset<f.compacted_to',topic.id);
+    END IF;
     RETURN QUERY EXECUTE format('
         SELECT m.* FROM (%s) l
         CROSS JOIN LATERAL jpgmq.expand_messages(l.partition_id, l.base_offset, l.appended_at, l.keys, l.vals, l.headers) m
-        WHERE m.key_bytes = $1', candidates)
+        WHERE m.key_bytes = $1 %s', candidates, history)
     USING wanted, in_partition, ((crc32c(wanted) + 2147483648) % 4294967296 - 2147483648)::integer;
 END
 $$;
@@ -127,6 +139,29 @@ RETURNS TABLE (
 ) STABLE LANGUAGE sql AS $$
     SELECT * FROM jpgmq.messages_for_key(topic_name, convert_to(wanted, 'UTF8'), in_partition)
 $$;
+
+CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted bytea)
+RETURNS TABLE (
+    partition integer, "offset" bigint, "time" timestamptz,
+    key text, value text, key_bytes bytea, value_bytes bytea, headers json
+) STABLE LANGUAGE sql AS $$
+    SELECT DISTINCT ON (m.partition) m.* FROM jpgmq.messages_for_key(topic_name, wanted) m
+    ORDER BY m.partition, m."offset" DESC
+$$;
+
+CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted text)
+RETURNS TABLE (
+    partition integer, "offset" bigint, "time" timestamptz,
+    key text, value text, key_bytes bytea, value_bytes bytea, headers json
+) STABLE LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.latest_value(topic_name, convert_to(wanted, 'UTF8'))
+$$;
+
+CREATE VIEW jpgmq.compaction AS
+SELECT t.name AS topic, f.partition_id AS partition, f.compacted_to, f.forgotten_to, f.expired_to,
+       f.live_keys, h.next_offset-f.compacted_to AS pending
+FROM jpgmq.floors f JOIN jpgmq.topics t ON t.id=f.topic_id
+JOIN jpgmq.heads h USING (topic_id,partition_id);
 
 CREATE TABLE jpgmq.groups (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

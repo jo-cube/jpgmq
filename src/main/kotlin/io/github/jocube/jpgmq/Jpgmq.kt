@@ -176,6 +176,15 @@ public object Jpgmq {
             val name = "messages_${topic.config.name}"
             val suffix = "$" + id
             val view = if (name.length <= 63) name else name.take(63 - suffix.length) + suffix
+            val history = if (topic.compacted) """
+                JOIN jpgmq.floors f ON f.topic_id=$id AND f.partition_id=l.partition_id
+                    AND l.base_offset>=f.compacted_to
+                UNION ALL
+                SELECT v.partition_id, v.record_offset, v.appended_at, jpgmq.utf8(v.key),
+                       jpgmq.utf8(v.value), v.key, v.value, v.headers::json
+                FROM jpgmq.latest_$id v JOIN jpgmq.floors f ON f.topic_id=$id AND f.partition_id=v.partition_id
+                    AND v.record_offset<f.compacted_to
+            """ else ""
             statement.execute(
                 """
                 CREATE VIEW jpgmq."$view" AS
@@ -183,6 +192,7 @@ public object Jpgmq {
                 CROSS JOIN LATERAL jpgmq.expand_messages(
                     l.partition_id, l.base_offset, l.appended_at, l.keys, l.vals, l.headers
                 ) m
+                $history
                 """.trimIndent(),
             )
             statement.executeUpdate(

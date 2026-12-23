@@ -25,8 +25,12 @@ internal class EnvironmentTest : StorageFixture() {
                     c.createStatement().use { it.execute("SET ROLE $role") }
                 }
             }
-            for (name in listOf("events", "later")) {
+            for (name in listOf("events", "later", "state")) {
                 if (name == "later") create(TopicConfig(name, 1) { segments = 5 })
+                if (name == "state") create(TopicConfig(name, 1) {
+                    cleanupPolicy = CleanupPolicy.COMPACT_DELETE
+                    deleteRetention = Duration.ZERO
+                })
                 db.execute(grants)
                 topic = app.connection.use { c ->
                     assertThrows(java.sql.SQLException::class.java) {
@@ -36,6 +40,23 @@ internal class EnvironmentTest : StorageFixture() {
                         c.createStatement().use { it.execute("UPDATE jpgmq.topics SET partitions=1 WHERE false") }
                     }
                     Jpgmq.openTopic(c, name)
+                }
+                if (name == "state") {
+                    Publisher(app).use { p ->
+                        p.publish(listOf(PublishRecord(topic, null, byteArrayOf()), PublishRecord(topic, byteArrayOf(), "a".toByteArray())))
+                    }
+                    due()
+                    repeat(6) { assertEquals(topic.id, maintain(app)) }
+                    assertEquals("", scalar("SELECT coalesce(last_error,'') FROM jpgmq.topics WHERE name='state'"))
+                    app.connection.use { c ->
+                        c.createStatement().use { s ->
+                            for (table in listOf("compaction WHERE forgotten_to=1 AND live_keys=1 AND pending=0",
+                                "messages_state", "latest_value('state','a')", "messages_for_key('state','a'::bytea)")) {
+                                s.executeQuery("SELECT count(*) FROM jpgmq.$table").use { r -> r.next(); assertEquals(1, r.getInt(1)) }
+                            }
+                        }
+                    }
+                    continue
                 }
                 Publisher(app).use { p ->
                     p.publish(List(topic.config.partitions) { PublishRecord(topic, null, partition = it) })

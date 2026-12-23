@@ -52,3 +52,25 @@ immediately when folded. COMPACT_DELETE may first remove even a marker
 by age, measured from append. It emits no extra delete when a value
 expires. Applications keeping their own state may still have expired keys.
 A database clock change can shorten or extend a wait. Offsets never rewind.
+
+## Inspect a topic
+
+```sql
+SELECT * FROM jpgmq.compaction WHERE topic = 'prices';
+SELECT * FROM jpgmq.messages_prices ORDER BY partition, "offset";
+SELECT * FROM jpgmq.messages_for_key('prices', 'apple');
+SELECT * FROM jpgmq.latest_value('prices', 'apple');
+```
+
+The message view includes retained latest rows below compacted_to and all
+log messages from that offset onwards. An unemptied leaf cannot duplicate
+a compacted message. Both functions take text or bytea keys. latest_value
+returns the highest retained offset per matching partition, including a
+marker with null value_bytes. An absent key yields no row. Time-based
+topics can have the same key in multiple partitions. Use value_bytes for
+binary data since the text column can also be null on decoding failure.
+
+The compaction view shows exclusive offsets compacted_to (F), forgotten_to
+(H, marker expiry) and expired_to (D, age expiry). live_keys counts rows
+in latest including retained markers. pending counts log messages from F
+to the head. Inspect on the primary in short READ COMMITTED statements.
