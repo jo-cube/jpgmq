@@ -150,7 +150,7 @@ internal class Consumption(
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
         if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
-        if (deadlines.values.any { clock() - it >= 0 }) return false
+        if (deadlines.any { (p, end) -> clock() - end >= 0 || positions.getValue(p).let { it.lastRecordEnd <= it.saved } }) return false
         val now = System.nanoTime()
         if (now - checkedAt >= config.heartbeatInterval) return false
         lastPoll = now
@@ -172,6 +172,11 @@ internal class Consumption(
     fun fetch() {
         pending?.let { resolve(it, null) }
         finishRelease()
+        if (deadlines.isNotEmpty()) {
+            giveUp()
+            finishRelease()
+            if (canDrain()) return
+        }
         val now = System.nanoTime()
         if (now - lastPoll >= config.maxPollInterval.toNanos()) leave()
         lastPoll = now
@@ -371,7 +376,6 @@ internal class Consumption(
             buffered.removeAll { it.first().topicPartition == p }
             positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
         }
-        giveUp()
     }
 
     private fun save(change: Change) {
@@ -395,7 +399,6 @@ internal class Consumption(
             change.restartFrom?.let { cursor.restarts = it + 1 }
         }
         observe(change.announced)
-        if (!change.seek) giveUp()
     }
 
     private fun reject(reason: String): Nothing {

@@ -31,6 +31,9 @@ internal class HandoverTest : StorageFixture() {
                     assertEquals(1, generation())
                 }
                 assertEquals("1", scalar("SELECT n FROM work"))
+                assertEquals(2, waiting())
+                assertTrue(last in holder.assignment())
+                holder.poll(ZERO)
                 assertEquals(0, waiting())
                 assertEquals(2, generation())
                 assertFalse(last in holder.assignment())
@@ -70,10 +73,11 @@ internal class HandoverTest : StorageFixture() {
                 other.poll(ZERO)
                 pool.calls.set(0)
                 c.commit(first)
-                assertEquals(2, pool.calls.get())
+                assertEquals(1, pool.calls.get())
                 val kept = c.poll(ZERO).single()
                 assertEquals(1L, kept.offset)
-                assertEquals(0, kept.topicPartition.partition)
+                assertEquals(0, kept.partition)
+                assertSame(topic, kept.topic)
                 assertEquals(2, pool.calls.get())
                 assertEquals(3, other.poll(ZERO).size)
             }
@@ -88,10 +92,11 @@ internal class HandoverTest : StorageFixture() {
             consumer().use { other ->
                 other.poll(ZERO)
                 c.commit(one)
-                assertEquals(1, waiting())
+                assertEquals(2, waiting())
                 assertTrue(c.poll(ZERO).isEmpty())
                 assertTrue(other.poll(ZERO).isEmpty())
                 c.commit(two) {}
+                assertTrue(c.poll(ZERO).isEmpty())
                 assertEquals(listOf(2L, 3L), other.poll(ZERO).map { it.offset })
             }
         }
@@ -142,9 +147,10 @@ internal class HandoverTest : StorageFixture() {
                 consumer(group = name).use { next ->
                     next.poll(ZERO)
                     holder.commit(batch)
-                    assertFalse(pool.armed)
-                    assertEquals(if (stored) 0 else 2, waiting())
+                    assertTrue(pool.armed)
+                    assertEquals(2, waiting())
                     assertTrue(holder.poll(ZERO).isEmpty())
+                    assertFalse(pool.armed)
                     assertEquals(0, waiting())
                     publish(p = 3)
                     assertEquals(batch.size.toLong(), next.poll(ZERO).single().offset)
@@ -175,6 +181,7 @@ internal class HandoverTest : StorageFixture() {
             consumer().use { next ->
                 next.poll(ZERO)
                 holder.commit(old)
+                holder.poll(ZERO)
                 next.poll(ZERO)
                 next.seek(last, 0)
             }
@@ -213,6 +220,7 @@ internal class HandoverTest : StorageFixture() {
             consumer().use { next ->
                 next.poll(ZERO)
                 holder.commit(first)
+                holder.poll(ZERO)
                 val batch = next.poll(ZERO)
                 assertEquals(listOf(1L, 2L), batch.map { it.offset })
                 assertFalse(next.isCaughtUp(last))

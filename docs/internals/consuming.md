@@ -35,7 +35,8 @@ partial index, even when it only updated a different partition. Discard
 the relevant buffered suffixes and pending skips. Resume at C if the
 announcement disappears.
 
-Release partitions with no unacknowledged deliveries in one statement.
+Only poll releases individual partitions. Group those with no
+unacknowledged deliveries in one statement. Close leaves the whole group.
 After maxPollInterval from first observation, release even with outstanding
 records and invalidate all deliveries. Release takes the group lock then
 ordered assignment locks, compares the holder and generation and installs

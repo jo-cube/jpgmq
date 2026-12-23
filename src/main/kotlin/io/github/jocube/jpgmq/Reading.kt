@@ -20,21 +20,30 @@ public class ConsumerRecord internal constructor(
     public val key: ByteArray?,
     public val value: ByteArray?,
     public val headers: List<Header>,
-)
+) {
+    public val topic: Topic get() = topicPartition.topic
+    public val partition: Int get() = topicPartition.partition
+}
 
 public class ExpiredMessagesException internal constructor(
     public val groupId: String,
     public val topicPartition: TopicPartition,
     public val from: Long,
     public val until: Long,
-) : SQLException("Group $groupId lost messages in $topicPartition within offsets [$from, $until). Seek explicitly.")
+) : SQLException("Group $groupId lost messages in $topicPartition within offsets [$from, $until). Seek explicitly.") {
+    public val topic: Topic get() = topicPartition.topic
+    public val partition: Int get() = topicPartition.partition
+}
 
 public class DataLossException internal constructor(
     public val groupId: String,
     public val topicPartition: TopicPartition,
     public val position: Long,
     public val head: Long,
-) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.")
+) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.") {
+    public val topic: Topic get() = topicPartition.topic
+    public val partition: Int get() = topicPartition.partition
+}
 
 internal data class Cursor(
     var generation: Long,

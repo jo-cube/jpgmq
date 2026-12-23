@@ -72,7 +72,8 @@ establish a position. After a crash, messages since the last saved position can 
 external operations idempotent. Use topic, partition and offset as identity.
 
 A batch can span topics. Use `record.topicPartition` for state and seeks.
-One acknowledgement advances all affected topics or none, including
+Records, ExpiredMessagesException and DataLossException also expose
+`topic` and `partition` directly. One acknowledgement advances all affected topics or none, including
 when a block saves application results. Partition order is local to one
 topic and partition. Both fetch limits cover the subscription as a whole.
 
@@ -87,7 +88,8 @@ the budget. One poll drains up to `maxPollRecords`, possibly less.
 When another consumer joins, the group announces transfers to living
 holders. The next database read or acknowledgement reports the change.
 Delivery stops on those partitions. Commit the batches you already have.
-The library gives up each partition as soon as its deliveries are saved.
+The library gives up each partition in poll once its deliveries are saved.
+Keep polling after a commit or seek to finish a transfer.
 Unrelated buffered records remain available. A new member may see empty
 polls until its first transfer. Keep polling. The view
 `jpgmq.consumer_lag.next_member_id` shows a pending recipient.
