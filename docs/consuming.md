@@ -82,10 +82,12 @@ markers in increasing partition offset order, then recent log messages.
 Replaced records leave gaps. Both sources share the fetch and record
 limits. One retained value counts as one physical row.
 
-Always commit progress, including an empty batch. Skipped offsets at
-the end of a partition are saved with the last delivery. If the whole
-interval was empty, use commit(batch). With application effects, use
-commit(batch, block) for nonempty batches in order.
+You can ignore an empty batch. Skipped offsets require no acknowledgement.
+The saved position can lag local progress until you commit a later record
+or explicitly commit the empty batch. A restart reads again from the saved
+position. If the age floor has passed it, poll reports ExpiredMessagesException
+even if the previous process saw no values there. With application effects,
+use commit(batch, block) for nonempty batches in order.
 
 ## Handling failures
 
@@ -151,7 +153,8 @@ ended transaction. Close the consumer outside the block.
 
 assignment() returns a copy of the last observed set of partition numbers,
 empty before the first poll. It cannot detect a takeover before a membership
-check. A subsequent commit still fences stale ownership.
+check. Inspection uses the last completed handoff or write and never waits
+for a read left behind by a timeout. A subsequent commit still fences stale ownership.
 
 For compacted topics, isCaughtUp(partition) checks one assigned partition.
 isCaughtUp() requires a nonempty assignment and checks them all. Neither

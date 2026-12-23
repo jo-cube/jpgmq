@@ -37,6 +37,8 @@ internal data class Cursor(
     var generation: Long,
     var saved: Long,
     var delivered: Long = saved,
+    // Empty intervals advance delivered without adding an acknowledgement obligation.
+    var lastRecordEnd: Long = saved,
     var fetched: Long = saved,
     var floor: Long = 0,
     var target: Long? = null,
@@ -66,13 +68,16 @@ internal fun readSql(id: Long): String = """
         FROM jpgmq.members m WHERE group_id=? AND member_id=? AND topic_id=$id
         AND lease_until>statement_timestamp()
     ), input AS (
-        SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[]) i(p,g,f)
+        SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
     ), owned AS MATERIALIZED (
         SELECT a.partition_id AS p,a.generation AS g,a.position AS k,
-               coalesce(i.f,a.position) AS f,h.next_offset AS n,a.partition_id < ? AS wrapped
+               i.pos AS f,h.next_offset AS n,a.partition_id < ? AS wrapped
         FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
         JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
-        LEFT JOIN input i ON i.p=a.partition_id AND i.g=a.generation
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN generations[a.partition_id+1]=a.generation
+                THEN offsets[a.partition_id+1] ELSE a.position END AS pos FROM input
+        ) i
         WHERE a.topic_id=$id
     ), candidates AS (
         SELECT o.p,o.wrapped,l.*,greatest(l.bytes, (l.last_offset-l.base_offset+1)::int * 64) AS charge
@@ -120,13 +125,19 @@ internal fun readPage(
     }
     s.setLong(1, member.group)
     s.setObject(2, member.id)
-    s.setObject(3, positions.keys.toIntArray(), Types.ARRAY)
-    s.setObject(4, positions.values.map { it.generation }.toLongArray(), Types.ARRAY)
-    s.setObject(5, positions.values.map { it.fetched }.toLongArray(), Types.ARRAY)
-    s.setInt(6, first)
+    val size = if (positions.isEmpty()) 0 else member.topic.config.partitions
+    val generations = LongArray(size) { -1 }
+    val offsets = LongArray(size)
+    for ((p, cursor) in positions) {
+        generations[p] = cursor.generation
+        offsets[p] = cursor.fetched
+    }
+    s.setObject(3, generations, Types.ARRAY)
+    s.setObject(4, offsets, Types.ARRAY)
+    s.setInt(5, first)
+    s.setInt(6, limit)
     s.setInt(7, limit)
-    s.setInt(8, limit)
-    s.setInt(9, budget)
+    s.setInt(8, budget)
     s.executeQuery().use { rows ->
         if (!rows.next()) return null
         val page = Page()

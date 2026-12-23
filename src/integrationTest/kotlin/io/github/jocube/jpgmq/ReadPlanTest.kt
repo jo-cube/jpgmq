@@ -56,13 +56,12 @@ internal class ReadPlanTest : StorageFixture() {
                     if (topic.compacted) compactReadSql(topic.id) else readSql(topic.id)).use { s ->
                     s.setLong(1, member.group)
                     s.setObject(2, member.id)
-                    s.setObject(3, intArrayOf(), Types.ARRAY)
+                    s.setObject(3, longArrayOf(), Types.ARRAY)
                     s.setObject(4, longArrayOf(), Types.ARRAY)
-                    s.setObject(5, longArrayOf(), Types.ARRAY)
-                    s.setInt(6, 0)
+                    s.setInt(5, 0)
                     s.setInt(7, limit)
-                    s.setInt(8, limit)
-                    s.setInt(9, budget)
+                    s.setInt(6, limit)
+                    s.setInt(8, budget)
                     s.executeQuery().use { plan ->
                         while (plan.next()) {
                             val line = plan.getString(1)

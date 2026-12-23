@@ -2,7 +2,10 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.time.Duration
 import java.time.Duration.ZERO
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
 
 internal class RebuildTest : CompactFixture() {
     private fun lag(field: String) = scalar("SELECT $field FROM jpgmq.consumer_lag")
@@ -26,6 +29,38 @@ internal class RebuildTest : CompactFixture() {
             assertTrue(c.isCaughtUp(0))
             assertFalse(c.isCaughtUp(1))
             assertEquals(0, pool.calls.get())
+        }
+    }
+
+    @Test fun `ignoring a wholly deleted interval permits the next effects and local readiness`() {
+        state { deleteRetention = ZERO }
+        put(item("gone", null))
+        rotate()
+        steps(3)
+        consumer().use { c ->
+            assertTrue(c.poll(ZERO).isEmpty())
+            val ready = c.isCaughtUp()
+            assertEquals("0", lag("position"))
+            put(item("next"))
+            c.commit(c.poll(ZERO)) { }
+            assertTrue(ready)
+            assertEquals("2", lag("position"))
+        }
+    }
+
+    @Test fun `inspection after timeout does not join a hung worker`() {
+        state()
+        val pool = FetchGate(source)
+        consumer(pool).use { c ->
+            try {
+                assertTrue(c.poll(Duration.ofMillis(100)).isEmpty())
+                pool.entered.pass()
+                val inspect = FutureTask { c.assignment() to c.isCaughtUp() }
+                Thread.startVirtualThread(inspect)
+                assertEquals(emptySet<Int>() to false, inspect.get(2, SECONDS))
+            } finally { pool.proceed.countDown() }
+            c.poll(ZERO)
+            assertTrue(c.isCaughtUp())
         }
     }
 
@@ -82,7 +117,7 @@ internal class RebuildTest : CompactFixture() {
             c.seekToBeginning(0)
             val empty = c.poll(ZERO)
             assertTrue(empty.isEmpty())
-            assertFalse(c.isCaughtUp())
+            assertTrue(c.isCaughtUp())
             c.commit(empty)
             assertTrue(c.isCaughtUp())
             assertEquals("2/2/1", lag("started_at||'/'||start_target||'/'||restarts"))

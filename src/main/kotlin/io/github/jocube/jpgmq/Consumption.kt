@@ -38,11 +38,12 @@ internal class Consumption(
 
     private fun reset() {
         // Invalidate every token. Only dropped deliveries make a bare commit unsafe.
-        epoch = if (epoch == null || positions.values.any { it.delivered > it.saved }) null else Any()
+        epoch = if (epoch == null || positions.values.any { it.lastRecordEnd > it.saved }) null else Any()
         readFailure = null
         buffered.clear()
         staged = false
         for (cursor in positions.values) {
+            cursor.lastRecordEnd = cursor.saved
             cursor.delivered = cursor.saved
             cursor.fetched = cursor.saved
             cursor.skipTo = 0
@@ -50,16 +51,26 @@ internal class Consumption(
         }
     }
 
-    fun assignment(): Set<Int> = positions.keys.toSet()
+    private var assigned = emptySet<Int>()
+    private var ready = emptySet<Int>()
+
+    // Publish only at the application handoff. A timed-out read can still
+    // be mutating positions while the caller inspects the previous result.
+    fun snapshot() {
+        if (assigned != positions.keys) assigned = java.util.Set.copyOf(positions.keys)
+        if (compacted) ready = if (pending != null || readFailure != null) emptySet() else buildSet {
+            for ((p, cursor) in positions) {
+                val target = cursor.target ?: continue
+                if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.floor) add(p)
+            }
+        }
+    }
+
+    fun assignment(): Set<Int> = assigned
 
     fun caughtUp(partition: Int?): Boolean {
         check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
-        if (pending != null || readFailure != null || positions.isEmpty()) return false
-        fun ready(cursor: Cursor): Boolean {
-            val target = cursor.target ?: return false
-            return cursor.saved == cursor.delivered && cursor.delivered >= target && cursor.delivered >= cursor.floor
-        }
-        return if (partition == null) positions.values.all(::ready) else positions[partition]?.let(::ready) == true
+        return if (partition == null) assigned.isNotEmpty() && ready.size == assigned.size else partition in ready
     }
 
     fun heartbeat() {
@@ -165,7 +176,7 @@ internal class Consumption(
         if (starts != null) {
             for ((p, cursor) in positions) {
                 if (cursor.skipTo > cursor.delivered) {
-                    starts[p] = cursor.delivered
+                    starts[p] = maxOf(cursor.saved, cursor.lastRecordEnd)
                     cursor.delivered = cursor.skipTo
                 }
                 cursor.skipTo = 0
@@ -176,7 +187,7 @@ internal class Consumption(
                 val partition = buffered.removeFirst()
                 val p = partition.first().partition
                 val cursor = positions.getValue(p)
-                starts?.putIfAbsent(p, cursor.delivered)
+                starts?.putIfAbsent(p, maxOf(cursor.saved, cursor.lastRecordEnd))
                 while (size < config.maxPollRecords && partition.isNotEmpty()) {
                     val record = partition.removeFirst()
                     add(record)
@@ -185,6 +196,7 @@ internal class Consumption(
                 }
                 if (partition.isNotEmpty()) buffered.addLast(partition)
                 else cursor.delivered = cursor.fetched
+                cursor.lastRecordEnd = cursor.delivered
             }
         }
         staged = false
@@ -209,8 +221,11 @@ internal class Consumption(
         }
         val moves = starts.map { (p, start) ->
             val cursor = positions.getValue(p)
-            if (cursor.saved != start) reject("Commit effects in order, exactly once per batch.")
-            Move(p, cursor.generation, start, batch.ends.getValue(p))
+            val end = batch.ends.getValue(p)
+            // A previous empty batch may have been saved after this poll. No
+            // other token can end strictly inside this batch's record range.
+            if (cursor.saved !in start until end) reject("Commit effects in order, exactly once per batch.")
+            Move(p, cursor.generation, cursor.saved, end)
         }
         transaction(Change(checkNotNull(member), moves), action)
     }
@@ -240,11 +255,11 @@ internal class Consumption(
         val target = if (beginning && compacted) cursor.saved else
             position ?: source.borrow { boundary(it, current.topic, p, beginning) }
         require(target >= 0) { "Negative position." }
-        val clean = cursor.delivered == cursor.saved
+        val clean = cursor.lastRecordEnd <= cursor.saved
         val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,
             restartFrom = cursor.restarts.takeIf { beginning && (compacted || action != null) })
         if (action == null) save(change) else transaction(change, action)
-        if (clean) cursor.delivered = cursor.saved
+        if (clean) cursor.lastRecordEnd = cursor.saved
         reset()
     }
 

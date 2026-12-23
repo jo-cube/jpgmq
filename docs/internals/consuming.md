@@ -120,8 +120,11 @@ is an error. A buffered suffix keeps its original proof until delivered.
 
 A batch carries start and end positions for changed partitions. Leading
 holes belong to that batch and trailing holes advance only as the last
-buffered record is handed off. An entirely empty prefix also requires
-explicit acknowledgement.
+buffered record is handed off. Keep the end of the last real delivery
+separate from C. A skip alone needs no acknowledgement. The next effects
+batch starts at the larger of K and the last real delivery end. An
+intervening commit of an empty interval can advance K within that gap.
+The locked comparison still uses the exact observed K.
 
 A restart block uses the effects transaction and final generation check.
 The update samples D, F and N again and increments the restart count.
@@ -131,7 +134,7 @@ eligibility even when the requested position is unchanged.
 
 ## Readiness
 
-Only an eligible run with K = C and C ≥ max(B, F) qualifies. The buffered
+Only an eligible run with all deliveries saved and C ≥ max(B, F) qualifies. The buffered
 end carries no acknowledgement. A later read can observe a larger F and
 withdraw the claim. In particular a partial pass through latest can skip
 the earlier value of a key whose replacement lies ahead. Crossing F

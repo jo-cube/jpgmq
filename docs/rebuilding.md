@@ -48,9 +48,7 @@ fun servePrices(pool: DataSource, running: () -> Boolean, ready: (Boolean) -> Un
                     }
                     continue
                 }
-                if (batch.isEmpty()) {
-                    reader.commit(batch) // even an empty interval can advance a position
-                } else {
+                if (batch.isNotEmpty()) {
                     reader.commit(batch) { db ->
                         val put = "INSERT INTO prices_by_key VALUES (?,?,?) " +
                             "ON CONFLICT (part,k) DO UPDATE SET v=excluded.v"
@@ -108,7 +106,9 @@ WHERE group_id='price-table' AND topic='prices';
 ```
 
 The view evaluates the saved checkpoint against current floors. It cannot
-see unacknowledged deliveries. Distance measures offsets to the live head.
+see unacknowledged deliveries or locally skipped empty intervals. After an
+ignored empty batch the saved position can trail a ready reader. On restart,
+an age floor beyond that checkpoint requires another rebuild. Distance measures offsets to the live head.
 Rebuild distance measures offsets to the larger of the original target
 and current compaction boundary. Neither counts retained records.
 

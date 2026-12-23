@@ -15,20 +15,23 @@ internal fun compactReadSql(id: Long): String = """
         FROM jpgmq.members m WHERE group_id=? AND member_id=? AND topic_id=$id
         AND lease_until>statement_timestamp()
     ), input AS (
-        SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[]) i(p,g,c)
+        SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
     ), owned AS MATERIALIZED (
-        SELECT a.partition_id AS p,a.generation AS g,a.position AS k,coalesce(i.c,a.position) AS c,
+        SELECT a.partition_id AS p,a.generation AS g,a.position AS k,i.pos AS c,
                h.next_offset AS n,a.partition_id < ? AS wrapped,
                f.compacted_to AS f,f.forgotten_to AS h,f.expired_to AS d,
                a.started_at,CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts,
-               CASE WHEN coalesce(i.c,a.position)<f.compacted_to THEN (
+               CASE WHEN i.pos<f.compacted_to THEN (
                    SELECT record_offset FROM jpgmq.latest_$id WHERE partition_id=a.partition_id
                    ORDER BY record_offset DESC LIMIT 1
                ) END AS tail
         FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
         JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
         JOIN jpgmq.floors f ON f.topic_id=a.topic_id AND f.partition_id=a.partition_id
-        LEFT JOIN input i ON i.p=a.partition_id AND i.g=a.generation
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN generations[a.partition_id+1]=a.generation
+                THEN offsets[a.partition_id+1] ELSE a.position END AS pos FROM input
+        ) i
         WHERE a.topic_id=$id
     ), candidates AS (
         SELECT o.p,o.wrapped,x.*
@@ -54,13 +57,18 @@ internal fun compactReadSql(id: Long): String = """
     ), page AS MATERIALIZED (
         SELECT * FROM sized WHERE prior<?
     ), ordered AS (
-        SELECT me.retry,o.*,s.slot,s.b,s.e,s.charge
+        SELECT me.retry,o.*,s.slot,s.b,s.e,s.charge,
+               row_number() OVER (PARTITION BY o.wrapped,o.p ORDER BY s.e)=1 AS initial
         FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON o.p=s.p
         ORDER BY o.wrapped,o.p,s.e
     )
-    SELECT o.retry,o.p,o.g,o.k,o.c,o.n,o.slot,o.b,o.e,g.appended_at,g.keys,g.vals,g.headers,
+    SELECT o.retry,o.p,CASE WHEN initial THEN o.g END,CASE WHEN initial THEN o.k END,
+           CASE WHEN initial THEN o.c END,CASE WHEN initial THEN o.n END,o.slot,
+           CASE WHEN o.slot<>-1 THEN o.b END,o.e,g.appended_at,g.keys,g.vals,g.headers,
            NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed',o.charge,
-           o.f,o.h,o.d,o.started_at,o.target,o.restarts,o.tail,l.appended_at,l.key,l.value,l.headers
+           CASE WHEN initial THEN o.f END,CASE WHEN initial THEN o.h END,CASE WHEN initial THEN o.d END,
+           CASE WHEN initial THEN o.started_at END,CASE WHEN initial THEN o.target END,
+           CASE WHEN initial THEN o.restarts END,CASE WHEN initial THEN o.tail END,l.appended_at,l.key,l.value,l.headers
     FROM ordered o
     LEFT JOIN LATERAL (
         SELECT appended_at,key,value,headers FROM jpgmq.latest_$id
@@ -76,15 +84,17 @@ internal fun compactReadSql(id: Long): String = """
 internal fun compactPage(rows: ResultSet, topic: Topic, group: String, page: Page, limit: Int): Page = with(rows) {
     var partition = -1
     var tail = -1L
+    var head = 0L
+    var start = 0L
     var records: ArrayDeque<ConsumerRecord>? = null
     do {
         val p = getInt(2)
         if (wasNull()) continue
-        val head = getLong(6)
         if (p != partition) {
             partition = p
             records = null
-            val start = getLong(5)
+            head = getLong(6)
+            start = getLong(5)
             val floor = getLong(16)
             val cursor = Cursor(getLong(3), getLong(4), fetched = start, floor = floor,
                 target = getLong(20).takeUnless { wasNull() }, restarts = getLong(21))
@@ -121,7 +131,7 @@ internal fun compactPage(rows: ResultSet, topic: Topic, group: String, page: Pag
                 getBytes(25), decodeHeaders(getString(26))))
             cursor.fetched = if (end == tail) cursor.floor else end + 1
         } else {
-            check(base == next || base < next && next == getLong(5)) { "Overlapping log rows in partition $p at $base" }
+            check(base == next || base < next && next == start) { "Overlapping log rows in partition $p at $base" }
             decodeLog(topic, p, base, next, end, batch)
             cursor.fetched = end + 1
         }

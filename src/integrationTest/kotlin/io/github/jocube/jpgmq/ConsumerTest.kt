@@ -265,7 +265,7 @@ internal open class ConsumerTest : StorageFixture() {
     }
 }
 
-private class FetchGate(source: DataSource) : Intercept(source) {
+internal class FetchGate(source: DataSource) : Intercept(source) {
     val entered = CountDownLatch(1)
     val proceed = CountDownLatch(1)
     override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {

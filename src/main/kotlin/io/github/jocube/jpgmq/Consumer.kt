@@ -66,12 +66,12 @@ public class Consumer(
             var batch: ConsumerBatch
             do {
                 checkPoll()
-                if (state.canDrain()) return@exclusive state.deliver()
+                if (state.canDrain()) return@exclusive state.handoff()
                 val read = submit { state.fetch() }
                 reading = read
                 if (!awaitRead(read, end)) return@exclusive emptyBatch()
                 checkPoll()
-                batch = state.deliver()
+                batch = state.handoff()
                 if (batch.isNotEmpty() || batch.starts.isNotEmpty() || end == null) {
                     backoff = initialPause
                     return@exclusive batch
@@ -87,6 +87,8 @@ public class Consumer(
         }
     }
 
+    private fun Consumption.handoff(): ConsumerBatch = try { deliver() } finally { snapshot() }
+
     private fun emptyBatch() = ConsumerBatch(emptyList(), Any(), emptyMap())
 
     private fun awaitRead(read: CompletableFuture<Unit>, end: Long?): Boolean {
@@ -99,7 +101,7 @@ public class Consumer(
             }
         }
         reading = null
-        read.result()
+        try { read.result() } catch (error: Throwable) { subscribed().snapshot(); throw error }
         return true
     }
 
@@ -122,12 +124,7 @@ public class Consumer(
     public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
 
     private fun <T> inspect(action: Consumption.() -> T): T = exclusive {
-        // A timed-out poll can still be updating cursors. Leave its outcome for poll.
-        lock.withLock { reading }?.handle { _, _ -> Unit }?.join()
-        lock.withLock {
-            check(leaving == null) { "Consumer closed." }
-            subscribed().action()
-        }
+        subscribed().action()
     }
 
     public fun wakeup(): Unit = lock.withLock {
@@ -157,10 +154,12 @@ public class Consumer(
         val task = lock.withLock {
             val state = subscribed()
             submit {
-                state.operation { c ->
-                    offered.complete(c)
-                    returned.result()
-                }
+                try {
+                    state.operation { c ->
+                        offered.complete(c)
+                        returned.result()
+                    }
+                } finally { state.snapshot() }
             }
         }
         task.whenComplete { _, error -> if (error != null) offered.completeExceptionally(error) }
@@ -196,7 +195,7 @@ public class Consumer(
     private fun write(action: Consumption.() -> Unit) = exclusive {
         val task = lock.withLock {
             val state = subscribed()
-            submit { state.action() }
+            submit { try { state.action() } finally { state.snapshot() } }
         }
         task.result()
     }

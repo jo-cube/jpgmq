@@ -107,6 +107,7 @@ internal class CompactReadTest : CompactFixture() {
             assertEquals(1L, batch.ends[0])
             assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
             reader.commit(batch)
+            reader.snapshot()
             assertTrue(reader.caughtUp(0))
         } finally { reader.leave() }
     }
