@@ -94,3 +94,24 @@ increasing numbers distinguish physical reuse. A failed step rolls back
 in a subtransaction under the topic lock. Busy resources retry after
 100 ms. Other step errors back off from one to 256 seconds. Poll cadence
 and available workers determine when the next attempt actually runs.
+
+## Compacted logs
+
+The topic row is the sole cleanup gate across movement, folding, expiry
+and truncation. Each phase runs with fresh snapshots after acquiring it.
+F (compacted_to) is the first unprocessed offset. A pass cannot reach past
+the start of the current segment. During movement it also stops before
+the first row of a draining segment, even for a head that has moved.
+The cursor checks continuity, row budgets and age in offset order. A
+future timestamp blocks the rest of that partition. Closed rows cannot
+change under the gate.
+
+Grouping by the full key yields one winning offset per key. The gaps
+between sorted winners encode a byte mask relative to F. A second scan
+streams arrays through the mask directly into the upsert. The hash index
+identity is the first 16 bytes of SHA-256. Conflict updates require exact
+key equality. A suppressed update or a second hit on the same target
+aborts the entire pass. RETURNING old.record_offset counts newly inserted
+keys, including delete markers. The count and F commit with those writes.
+The oldest closed leaf is reusable only when every partition's last
+offset there is below its own F.

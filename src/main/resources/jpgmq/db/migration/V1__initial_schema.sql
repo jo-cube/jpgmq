@@ -21,6 +21,11 @@ CREATE TABLE jpgmq.topics (
     first_segment bigint NOT NULL DEFAULT 0 CHECK (first_segment >= 0),
     write_segment bigint NOT NULL DEFAULT 0 CHECK (write_segment BETWEEN first_segment AND first_segment + slots - 1),
     next_partition integer NOT NULL DEFAULT 0 CHECK (next_partition BETWEEN 0 AND partitions),
+    next_phase integer NOT NULL DEFAULT 0,
+    fold_partition integer NOT NULL DEFAULT 0,
+    pass_limit integer NOT NULL DEFAULT 100000 CHECK (pass_limit BETWEEN 1 AND 100000),
+    idle_leaf regclass,
+    idle_inserts bigint,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     next_run timestamptz NOT NULL DEFAULT '-infinity',
     last_error text,
@@ -45,6 +50,7 @@ CREATE TABLE jpgmq.floors (
     compacted_to bigint NOT NULL DEFAULT 0 CHECK (compacted_to >= 0),
     forgotten_to bigint NOT NULL DEFAULT 0 CHECK (forgotten_to BETWEEN 0 AND compacted_to),
     expired_to bigint NOT NULL DEFAULT 0 CHECK (expired_to BETWEEN 0 AND compacted_to),
+    waiting_since timestamptz,
     live_keys bigint NOT NULL DEFAULT 0 CHECK (live_keys BETWEEN 0 AND compacted_to),
     PRIMARY KEY (topic_id, partition_id)
 );
@@ -158,6 +164,117 @@ CREATE TABLE jpgmq.segments (
     PRIMARY KEY (topic_id, number)
 );
 
+-- Return the exclusive end of a contiguous prefix. Bound the cursor even
+-- for one message per row. A first row always fits a reduced budget.
+CREATE FUNCTION jpgmq.fold_end(t jpgmq.topics, part integer, a bigint, stop_at bigint)
+RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+    z bigint := a;
+    used bigint := 0;
+    budget bigint := 67108864::bigint * t.pass_limit / 100000;
+BEGIN
+    FOR r IN EXECUTE format('
+        SELECT base_offset, last_offset, bytes, appended_at FROM jpgmq.log_%s
+        WHERE partition_id=$1 AND last_offset >= $2 AND last_offset < $3
+        ORDER BY last_offset LIMIT $4', t.id)
+        USING part, a, stop_at, t.pass_limit
+    LOOP
+        IF r.base_offset <> z THEN
+            RAISE EXCEPTION 'Gap in partition % at offset %', part, z;
+        END IF;
+        IF z > a AND (r.last_offset-a >= t.pass_limit OR used+r.bytes > budget) THEN RETURN z; END IF;
+        IF extract(epoch FROM statement_timestamp()-r.appended_at)*1000 < t.min_compaction_lag_millis THEN
+            RETURN z;
+        END IF;
+        used := used+r.bytes;
+        z := r.last_offset+1;
+        IF z-a >= t.pass_limit OR used >= budget THEN RETURN z; END IF;
+    END LOOP;
+    IF z <> stop_at THEN RAISE EXCEPTION 'Missing log tail in partition % at offset %', part, z; END IF;
+    RETURN z;
+END
+$$;
+
+-- The only intermediate between these two scans is one byte per position.
+-- Even a badly underestimated sort/hash cannot carry values to disk.
+CREATE FUNCTION jpgmq.fold(t jpgmq.topics, part integer, a bigint, z bigint)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    winners bytea;
+    expected bigint;
+    written bigint;
+    added bigint;
+BEGIN
+    EXECUTE format('
+        WITH last_per_key AS (
+            SELECT max(l.base_offset+u.n-1) AS pos
+            FROM jpgmq.log_%s l, unnest(l.keys) WITH ORDINALITY u(k,n)
+            WHERE l.partition_id=$1 AND l.last_offset >= $2 AND l.last_offset < $3
+            GROUP BY u.k
+        ), gaps AS (
+            SELECT pos, (pos-lag(pos,1,$2-1) OVER (ORDER BY pos)-1)::int AS skipped FROM last_per_key
+        )
+        SELECT convert_to(string_agg(repeat(''0'',skipped)||''1'', '''' ORDER BY pos), ''UTF8''), count(*) FROM gaps',
+        t.id) INTO winners, expected USING part, a, z;
+    IF octet_length(winners) IS DISTINCT FROM z-a THEN RAISE EXCEPTION 'Incomplete winner set'; END IF;
+
+    EXECUTE format('
+        WITH put AS (
+            INSERT INTO jpgmq.latest_%1$s AS dest
+            SELECT l.base_offset+u.n-1, l.appended_at, statement_timestamp(), $1,
+                   substr(sha256(u.k),1,16), u.k, u.v, u.h
+            FROM jpgmq.log_%1$s l
+            CROSS JOIN LATERAL ROWS FROM (unnest(l.keys), unnest(l.vals), unnest(l.headers))
+                WITH ORDINALITY u(k,v,h,n)
+            WHERE l.partition_id=$1 AND l.last_offset >= $2 AND l.last_offset < $3
+              AND get_byte($4,(l.base_offset-$2+u.n-1)::int)=49
+            ON CONFLICT (partition_id,key_hash) DO UPDATE SET
+                record_offset=excluded.record_offset, appended_at=excluded.appended_at,
+                compacted_at=excluded.compacted_at, value=excluded.value, headers=excluded.headers
+            WHERE dest.key = excluded.key
+            RETURNING old.record_offset IS NULL AS added
+        )
+        SELECT count(*), count(*) FILTER (WHERE added) FROM put', t.id)
+        INTO written, added USING part, a, z, winners;
+    IF written <> expected THEN
+        RAISE EXCEPTION 'Key identity collision or incomplete fold in partition % at offset %', part, a;
+    END IF;
+    UPDATE jpgmq.floors SET compacted_to=z, live_keys=live_keys+added, waiting_since=NULL
+    WHERE topic_id=t.id AND partition_id=part AND compacted_to=a;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Compaction boundary changed'; END IF;
+EXCEPTION WHEN cardinality_violation THEN
+    RAISE EXCEPTION 'Key identity collision in partition % at offset %', part, a;
+END
+$$;
+
+CREATE FUNCTION jpgmq.should_turn(t jpgmq.topics) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    dirty numeric;
+    live numeric;
+    elapsed numeric;
+    full_size boolean;
+BEGIN
+    SELECT sum(h.next_offset-f.compacted_to), sum(f.live_keys), bool_or(h.next_offset>h.segment_start)
+    INTO dirty, live, full_size
+    FROM jpgmq.heads h JOIN jpgmq.floors f USING (topic_id,partition_id) WHERE h.topic_id=t.id;
+    IF NOT full_size THEN RETURN false; END IF;
+    elapsed := extract(epoch FROM clock_timestamp()-t.opened_at)*1000;
+    IF elapsed >= t.max_compaction_lag_millis OR
+        (t.cleanup_policy='COMPACT_DELETE' AND elapsed*(t.slots-2) >= t.retention_millis) THEN RETURN true; END IF;
+    IF dirty < (dirty+live)*t.min_cleanable_dirty_ratio THEN RETURN false; END IF;
+    IF dirty >= 10000 THEN RETURN true; END IF;
+    -- At most 9999 dirty rows. Seek past an already folded but busy leaf.
+    EXECUTE format('
+        SELECT coalesce(sum(r.bytes),0) >= 67108864 FROM jpgmq.floors f
+        CROSS JOIN LATERAL (
+            SELECT bytes FROM jpgmq.log_%s l
+            WHERE l.partition_id=f.partition_id AND l.last_offset>=f.compacted_to OFFSET 0
+        ) r WHERE f.topic_id=$1',t.id) INTO full_size USING t.id;
+    RETURN full_size;
+END
+$$;
+
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 CREATE FUNCTION jpgmq.maintain(after_id bigint) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
@@ -169,12 +286,27 @@ DECLARE
     reason text;
     retry boolean := false;
     previous_timeout text;
+    action text;
+    phase integer;
+    draining boolean;
+    ready_to_empty boolean;
+    a bigint;
+    z bigint;
+    stop_at bigint;
+    attempted integer;
+    active regclass;
+    inserts bigint;
+    stamp timestamptz;
+    wake timestamptz := statement_timestamp()+interval '1 minute';
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
     END IF;
     SELECT * INTO t FROM jpgmq.topics x
-    WHERE x.cleanup_policy = 'DELETE' AND x.next_run <= statement_timestamp() AND (
+    WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
+        x.next_run <= statement_timestamp() OR
+        (x.idle_leaf IS NOT NULL AND pg_stat_get_tuples_inserted(x.idle_leaf) <> x.idle_inserts)
+    ELSE x.next_run <= statement_timestamp() AND (
         x.last_error IS NOT NULL OR
         EXISTS (SELECT FROM jpgmq.segments s WHERE s.topic_id=x.id AND
             (s.closed_at IS NULL OR (s.number=x.first_segment AND
@@ -182,13 +314,87 @@ BEGIN
         (x.write_segment-x.first_segment < x.slots-1 AND
             extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
             EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
-    )
+    ) END
     ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
     IF NOT FOUND THEN RETURN NULL; END IF;
 
     BEGIN
         SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
-        IF extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
+        SELECT EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL)
+        INTO draining;
+        IF t.cleanup_policy = 'DELETE' THEN
+            IF extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
+                action := 'empty';
+            ELSIF draining THEN
+                action := 'move';
+            ELSIF t.write_segment-t.first_segment < t.slots-1 AND
+                    extract(epoch FROM clock_timestamp()-t.opened_at)*1000*(t.slots-2) >= t.retention_millis AND
+                    EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) AND
+                    NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+                action := 'open';
+            END IF;
+        ELSE
+            -- Statistics only wake a sleeping topic. Sample before checking
+            -- the heads, and periodically check even if statistics are off.
+            active := format('jpgmq.log_%s_%s',t.id,t.write_segment % t.slots)::regclass;
+            inserts := pg_stat_get_tuples_inserted(active);
+            FOR i IN 0..4 LOOP
+                phase := (t.next_phase+i)%5;
+                IF phase=0 THEN
+                    IF draining THEN
+                        action := 'move';
+                    ELSIF t.write_segment-t.first_segment < t.slots-1 AND jpgmq.should_turn(t)
+                        AND NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+                        action := 'open';
+                    END IF;
+                ELSIF phase=1 AND oldest IS NOT NULL THEN
+                    -- While the newest leaf drains, the first row it contains
+                    -- for a moved head is the end of the closed prefix.
+                    EXECUTE format('
+                        SELECT f.partition_id, f.compacted_to, e.stop_at
+                        FROM jpgmq.floors f JOIN jpgmq.heads h USING (topic_id,partition_id)
+                        CROSS JOIN LATERAL (
+                            SELECT CASE WHEN $2 AND h.segment=$3 THEN coalesce((
+                                SELECT base_offset FROM jpgmq.log_%s l
+                                WHERE l.partition_id=h.partition_id AND l.slot=$4 ORDER BY l.last_offset LIMIT 1
+                            ),h.segment_start) ELSE h.segment_start END AS stop_at OFFSET 0
+                        ) e
+                        WHERE f.topic_id=$1 AND f.compacted_to<h.segment_start AND f.compacted_to<e.stop_at
+                          AND (f.waiting_since IS NULL OR extract(epoch FROM statement_timestamp()-f.waiting_since)*1000 >= $5)
+                        ORDER BY f.partition_id<$6, f.partition_id LIMIT 1', t.id)
+                    INTO p, a, stop_at USING t.id, draining, t.write_segment, (t.write_segment-1)%t.slots,
+                        t.min_compaction_lag_millis, t.fold_partition;
+                    IF p IS NOT NULL THEN
+                        attempted := least(t.pass_limit,stop_at-a);
+                        z := jpgmq.fold_end(t,p,a,stop_at);
+                        IF z>a THEN
+                            attempted := z-a;
+                            PERFORM jpgmq.fold(t,p,a,z);
+                            action := 'fold';
+                        ELSE
+                            EXECUTE format('SELECT appended_at FROM jpgmq.log_%s
+                                WHERE partition_id=$1 AND last_offset >= $2 ORDER BY last_offset LIMIT 1', t.id)
+                            INTO STRICT stamp USING p, a;
+                            UPDATE jpgmq.floors SET waiting_since=stamp WHERE topic_id=t.id AND partition_id=p;
+                            action := 'wait';
+                        END IF;
+                    END IF;
+                ELSIF phase=4 AND oldest IS NOT NULL THEN
+                    EXECUTE format('
+                        SELECT NOT EXISTS (
+                            SELECT FROM jpgmq.floors f
+                            CROSS JOIN LATERAL (
+                                SELECT last_offset FROM jpgmq.log_%s l
+                                WHERE l.slot=$2 AND l.partition_id=f.partition_id
+                                ORDER BY last_offset DESC LIMIT 1
+                            ) r WHERE f.topic_id=$1 AND r.last_offset >= f.compacted_to
+                        )',t.id) INTO ready_to_empty USING t.id,t.first_segment%t.slots;
+                    IF ready_to_empty THEN action := 'empty'; END IF;
+                END IF;
+                EXIT WHEN action IS NOT NULL;
+            END LOOP;
+        END IF;
+        IF action='empty' THEN
             leaf := format('jpgmq.log_%s_%s', t.id, t.first_segment % t.slots);
             previous_timeout := current_setting('lock_timeout');
             BEGIN
@@ -203,7 +409,7 @@ BEGIN
                 retry := true;
             END;
             PERFORM set_config('lock_timeout', previous_timeout, true);
-        ELSIF EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL) THEN
+        ELSIF action='move' THEN
             -- One page of fixed-width head fields per pass on a standard build.
             -- Seek through the PK. The cursor is a hint, never proof of closure.
             WITH ready AS MATERIALIZED (
@@ -232,19 +438,49 @@ BEGIN
                     UPDATE jpgmq.segments SET closed_at=clock_timestamp()
                     WHERE topic_id=t.id AND number=t.write_segment-1;
                     IF t.write_segment-t.first_segment = t.slots-1 THEN
-                        reason := 'retention of segment ' || t.first_segment;
+                        reason := CASE WHEN t.cleanup_policy='DELETE' THEN 'retention' ELSE 'compaction' END ||
+                            ' of segment ' || t.first_segment;
                     END IF;
                 END IF;
             END IF;
-        ELSIF t.write_segment-t.first_segment < t.slots-1 AND
-                extract(epoch FROM clock_timestamp()-t.opened_at)*1000*(t.slots-2) >= t.retention_millis AND
-                EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) AND
-                NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+        ELSIF action='open' THEN
             INSERT INTO jpgmq.segments(topic_id, number) VALUES (t.id,t.write_segment);
             UPDATE jpgmq.topics SET write_segment=write_segment+1, opened_at=clock_timestamp() WHERE id=t.id;
         END IF;
 
-        IF reason IS NOT NULL OR t.blocked_on IS NOT NULL OR t.last_error IS NOT NULL THEN
+        IF t.cleanup_policy <> 'DELETE' THEN
+            IF action IS NULL THEN
+                SELECT least(wake, min(waiting_since + interval '1 millisecond' *
+                    least(t.min_compaction_lag_millis, 3153600000000))) INTO wake
+                FROM jpgmq.floors WHERE topic_id=t.id;
+                IF EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) THEN
+                    wake := least(wake, t.opened_at + interval '1 millisecond' *
+                        least(t.max_compaction_lag_millis, CASE WHEN t.cleanup_policy='COMPACT_DELETE'
+                            THEN t.retention_millis::numeric/(t.slots-2) END, 3153600000000));
+                END IF;
+                IF oldest IS NOT NULL THEN reason := 'compaction of segment ' || t.first_segment; END IF;
+            END IF;
+            IF t.blocked_on IS NOT NULL AND (
+                (t.blocked_on LIKE 'partition %' AND draining AND action<>'move') OR
+                (t.blocked_on LIKE 'jpgmq.log_%' AND action<>'empty')
+            ) THEN reason := t.blocked_on; END IF;
+            UPDATE jpgmq.topics SET
+                next_phase=CASE WHEN action IS NULL THEN 0 ELSE (phase+1)%5 END,
+                fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
+                pass_limit=CASE WHEN action='fold' AND attempted>=pass_limit
+                    THEN least(100000,pass_limit+greatest(1,pass_limit/4)) ELSE pass_limit END,
+                idle_leaf=CASE WHEN action IS NULL THEN active END,
+                idle_inserts=CASE WHEN action IS NULL THEN inserts END,
+                next_run=CASE WHEN retry THEN clock_timestamp()+interval '100 milliseconds'
+                    WHEN action IS NULL THEN greatest(wake, statement_timestamp()+interval '1 millisecond')
+                    ELSE '-infinity' END,
+                blocked_on=reason, blocked_since=CASE WHEN reason IS NULL THEN NULL
+                    WHEN reason=t.blocked_on THEN t.blocked_since ELSE clock_timestamp() END,
+                attempts=CASE WHEN reason IS NULL THEN 0 WHEN reason=t.blocked_on
+                    THEN least(t.attempts+retry::int,1000) ELSE retry::int END,
+                last_error=NULL, failures=0
+            WHERE id=t.id;
+        ELSIF reason IS NOT NULL OR t.blocked_on IS NOT NULL OR t.last_error IS NOT NULL THEN
             UPDATE jpgmq.topics SET last_error=NULL, failures=0, blocked_on=reason,
                 blocked_since=CASE WHEN reason IS NULL THEN NULL WHEN reason=t.blocked_on THEN t.blocked_since
                     ELSE clock_timestamp() END,
@@ -253,8 +489,13 @@ BEGIN
                 next_run=CASE WHEN retry THEN clock_timestamp()+interval '100 milliseconds' ELSE '-infinity' END
             WHERE id=t.id;
         END IF;
-    EXCEPTION WHEN OTHERS THEN
-        UPDATE jpgmq.topics SET last_error=SQLSTATE || ' ' || SQLERRM, failures=least(t.failures+1,10),
+    EXCEPTION WHEN query_canceled OR OTHERS THEN
+        IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
+        UPDATE jpgmq.topics SET
+            idle_leaf=NULL,
+            pass_limit=CASE WHEN SQLSTATE='57014' AND attempted IS NOT NULL
+                THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
+            last_error=SQLSTATE || ' ' || SQLERRM, failures=least(t.failures+1,10),
             next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
         WHERE id=t.id;
     END;

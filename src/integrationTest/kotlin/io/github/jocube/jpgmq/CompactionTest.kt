@@ -1,0 +1,134 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.time.Duration
+
+internal open class CompactFixture : StorageFixture() {
+    val log get() = "jpgmq.log_${topic.id}"
+    val latest get() = "jpgmq.latest_${topic.id}"
+    val catalog get() = "jpgmq.topics WHERE id=${topic.id}"
+    val floors get() = "jpgmq.floors WHERE topic_id=${topic.id}"
+
+    fun state(configure: TopicConfig.Options.() -> Unit = {}) {
+        topic = create(TopicConfig("state", 1) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            segments = 3
+            configure()
+        })
+    }
+
+    fun item(key: String, value: String? = key) = PublishRecord(topic, value?.toByteArray(), key.toByteArray())
+    fun put(vararg items: PublishRecord) = Publisher(source).use { it.publish(items.toList()) }
+    fun floor() = scalar("SELECT compacted_to||'/'||forgotten_to||'/'||expired_to||'/'||live_keys FROM $floors")
+    fun steps(n: Int = 1) = repeat(n) {
+        assertEquals(topic.id, maintain(source))
+        assertEquals("", scalar("SELECT coalesce(last_error,'') FROM $catalog"))
+    }
+    fun wake() = db.execute("UPDATE jpgmq.topics SET next_run='-infinity' WHERE id=${topic.id}")
+}
+
+internal class CompactionTest : CompactFixture() {
+    @Test fun `closed prefix only and exact winners across rows and turns`() {
+        state()
+        put(item("a"), item("a", null), item("a", ""), item("b", null))
+        put(item("b", "live"), item("missing", null))
+        rotate()
+        put(item("a", "open"))
+        steps()
+        assertEquals("6/0/0/3", floor())
+        assertEquals(listOf("2:", "4:live", "5:null"), db.query(
+            "SELECT record_offset||':'||coalesce(jpgmq.utf8(value),'null') FROM $latest ORDER BY record_offset",
+        ))
+        steps()
+        assertEquals("6", scalar("SELECT base_offset FROM $log"))
+        rotate()
+        steps(2)
+        assertEquals("7/0/0/3", floor())
+        assertEquals("open", scalar("SELECT jpgmq.utf8(value) FROM $latest WHERE key='a'"))
+    }
+
+    @Test fun `a young row stops a pass and prevents emptying even if the clock reverses`() {
+        state { minCompactionLag = Duration.ofDays(1) }
+        repeat(3) { put(item("$it")) }
+        db.execute("UPDATE $log SET appended_at=clock_timestamp()-interval '2 days' WHERE base_offset<>1")
+        rotate()
+        steps()
+        assertEquals("1/0/0/1", floor())
+        steps(2)
+        assertEquals("1/0/0/1", floor())
+        assertEquals("3", scalar("SELECT count(*) FROM $log"))
+        assertNull(maintain(source))
+        db.execute("UPDATE $log SET appended_at=clock_timestamp()-interval '3 days' WHERE base_offset=1")
+        db.execute("UPDATE jpgmq.floors SET waiting_since=NULL")
+        wake()
+        steps(2)
+        assertEquals("3/0/0/3", floor())
+        assertEquals("0", scalar("SELECT count(*) FROM $log"))
+    }
+
+    @Test fun `a forced identity conflict leaves the original key value and floor intact`() {
+        state()
+        put(item("original"))
+        rotate()
+        steps(2)
+        db.execute("UPDATE $latest SET key_hash=substr(sha256('different'::bytea),1,16)")
+        put(item("different"), item("other"))
+        rotate()
+        assertEquals(topic.id, maintain(source))
+        assertEquals("1/0/0/1", floor())
+        assertTrue(scalar("SELECT coalesce(last_error,'') FROM $catalog").contains("collision"))
+        assertEquals("original", scalar("SELECT jpgmq.utf8(value) FROM $latest"))
+        assertNull(maintain(source))
+    }
+
+    @Test fun `never cross a missing log row`() {
+        state()
+        repeat(3) { put(item("$it")) }
+        rotate()
+        db.execute("DELETE FROM $log WHERE base_offset=1")
+        maintain(source)
+        assertTrue(scalar("SELECT last_error FROM $catalog").contains("offset 1"))
+        assertEquals("0/0/0/0", floor())
+    }
+
+    @Test fun `size trigger uses both the minimum and the dirty ratio`() {
+        state { minCleanableDirtyRatio = 0.8 }
+        fun batch(n: Int) = Publisher(source).use { p -> p.publish(List(n) { item("$it") }) }
+        batch(5000)
+        steps()
+        assertEquals("0", scalar("SELECT write_segment FROM $catalog"))
+        batch(5000)
+        wake()
+        steps(5)
+        assertEquals("10000/0/0/5000", floor())
+        repeat(2) { batch(5000) }
+        steps()
+        assertEquals("1", scalar("SELECT write_segment FROM $catalog"))
+        repeat(2) { batch(5000) }
+        wake()
+        steps()
+        assertEquals("2", scalar("SELECT write_segment FROM $catalog"))
+    }
+
+    @Test fun `a timed out pass rolls back halves its budget and grows after progress`() {
+        state()
+        repeat(8) { put(item("$it")) }
+        rotate()
+        source.connection.use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK $latest IN SHARE MODE") }
+            assertEquals(topic.id, maintain(source, requestTimeout = Duration.ofMillis(300)))
+            blocker.rollback()
+        }
+        assertEquals("0/0/0/0", floor())
+        assertEquals("4", scalar("SELECT pass_limit FROM $catalog"))
+        assertTrue(scalar("SELECT last_error FROM $catalog").startsWith("57014"))
+        wake()
+        steps()
+        assertEquals("4/0/0/4", floor())
+        assertEquals("5", scalar("SELECT pass_limit FROM $catalog"))
+        steps(2)
+        assertEquals("8/0/0/8", floor())
+    }
+}
