@@ -1,17 +1,19 @@
 package io.github.jocube.jpgmq
 
+import org.slf4j.LoggerFactory
 import java.sql.Connection
 
-// A failed close may leave the connection borrowed. Discard the session and retry
-// release without replacing the original error or its transaction outcome.
+// Even a failed close can hand the session to another borrower. Only repeat logical release.
 @JvmSynthetic
-internal fun Connection.closeBorrowed() {
+internal fun Connection.closeBorrowed(cancelled: Boolean = false) {
     try { close() } catch (error: Throwable) {
-        if (!runCatching { isClosed }.getOrDefault(false)) {
-            try { abort { it.run() } } catch (abort: Throwable) { if (abort !== error) error.addSuppressed(abort) }
-            try { close() } catch (close: Throwable) { if (close !== error) error.addSuppressed(close) }
+        try { close() } catch (retry: Throwable) {
+            if (retry !== error) error.addSuppressed(retry)
+            if (cancelled) runCatching {
+                LoggerFactory.getLogger(ConnectionLoans::class.java).warn("Could not release a cancelled connection after two attempts.", error)
+            }
         }
-        throw error
+        if (!cancelled) throw error
     }
 }
 

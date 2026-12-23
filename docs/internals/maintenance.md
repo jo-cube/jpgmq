@@ -112,7 +112,8 @@ The worker caps its own statement timeout at five seconds, network timeout at fi
 seconds, and transaction-local timeout at sixty seconds, preserving stricter caller
 limits. These are ordinary session/JDBC settings, not server configuration changes.
 On ordinary return the worker restores statement timeout, isolation, network timeout
-and clean auto-commit state. Failed restoration discards the connection.
+and clean auto-commit state. If restoration fails, it attempts to abort the
+connection before release.
 The caller must still configure DataSource connection/pool-acquisition timeouts:
 opaque blocking `getConnection()` cannot be bounded by JDBC settings applied afterward.
 
@@ -122,8 +123,10 @@ also handles lost claim-commit replies. If the database is unavailable, leases e
 paused transactions can delay takeover until the bounded transaction ends. Parent
 scope cancellation performs the same cleanup, with blocked SQL subject to the timeouts.
 Exceptions from work interrupted by either stop stay out of the caller's coroutine
-exception handler and leave `lastFailure` unchanged. A failed claim release during
-shutdown is still logged and recorded in `lastFailure`.
+exception handler and leave `lastFailure` unchanged. A database error just before
+shutdown can also be absent from `lastFailure` if the worker observes the stop
+during cleanup. A failed claim release during shutdown is still logged and
+recorded in `lastFailure`.
 Published floors/frontiers and pending detaches survive and recover on restart.
 
 Only the worker returns its loans. It ends cancellation admission before restoring
@@ -135,11 +138,11 @@ claim transaction has just committed. The wait preserves interrupts and can
 lengthen shutdown if the driver is slow. Claim release runs on a separate loan
 that shutdown does not cancel.
 
-Use a pool that evicts aborted sessions. If a wrapper rejects abort, the owner
-retries before release. If that also fails, the owner tries to close the underlying
-connection through JDBC `unwrap(Connection.class)`. A pool that hides the physical
-connection and rejects abort must itself discard failed sessions. JDBC provides
-no general pool eviction operation.
+A failed abort does not stop cancellation of the remaining loans. The owner
+retries abort before release. If that also fails, it tries to close a distinct
+underlying connection through JDBC `unwrap(Connection.class)`. It always attempts
+to release the pool handle. See the [connection pool requirements](../publishing.md#connection-pool-requirements)
+for close retries and the risk of passing changed settings to the next borrower.
 
 ## Failures and operations
 

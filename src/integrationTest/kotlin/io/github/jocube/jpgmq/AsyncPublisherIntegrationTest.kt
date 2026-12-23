@@ -244,7 +244,7 @@ class AsyncPublisherIntegrationTest {
         assertEquals("0",count())
     }
 
-    @Test fun `a close failure before releasing the JDBC resource is aborted without hiding its committed result`() = runBlocking<Unit> {
+    @Test fun `a failed JDBC close is retried without hiding the committed result`() = runBlocking<Unit> {
         val once=AtomicBoolean(true)
         val broken=faultSource { connection,method,args ->
             if(method.name=="close" && once.compareAndSet(true,false))throw SQLException("close failed before cleanup","08006")

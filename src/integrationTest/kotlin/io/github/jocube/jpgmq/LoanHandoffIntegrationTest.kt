@@ -16,6 +16,7 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -130,6 +131,7 @@ class LoanHandoffIntegrationTest {
         val calls = AtomicInteger()
         val attempts = AtomicInteger()
         val closes = AtomicInteger()
+        val closeFailures = CopyOnWriteArrayList<Pair<Int, String?>>()
         val wrongCloser = AtomicBoolean()
         val overtookAbort = AtomicBoolean()
         val restored = AtomicBoolean()
@@ -168,9 +170,12 @@ class LoanHandoffIntegrationTest {
                 if (!watched) return raw.close()
                 if (Thread.currentThread() !== owner) wrongCloser.set(true)
                 if (aborted.count != 0L) overtookAbort.set(true)
-                closes.incrementAndGet()
+                val attempt = closes.incrementAndGet()
                 closing.countDown()
-                try { raw.close() } finally {
+                try { raw.close() } catch (error: SQLException) {
+                    closeFailures.add(attempt to error.sqlState)
+                    throw error
+                } finally {
                     recycled.countDown()
                     if (order == Order.RETURN || order == Order.REUSE) resume.awaitGate()
                 }
@@ -321,7 +326,15 @@ class LoanHandoffIntegrationTest {
                     borrower(reuse = false)
                 }
             }
-            assertEquals(1, gates.closes.get())
+            if (gates.closeFailures.isEmpty()) {
+                assertEquals(1, gates.closes.get())
+            } else {
+                // Hikari can report the aborted session while evicting it on the first close.
+                assertTrue(loans is HikariDataSource)
+                assertEquals(0L, gates.aborted.count)
+                assertEquals(listOf(1 to "08003"), gates.closeFailures)
+                assertEquals(2, gates.closes.get())
+            }
         }
 
         private fun borrower(reuse: Boolean) {

@@ -7,6 +7,7 @@ import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
+import java.sql.Statement
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -107,7 +108,52 @@ class ConnectionLoansTest {
         val failure = SQLException("pool failed")
         close = { close = {}; throw failure }
         assertSame(failure, assertThrows(SQLException::class.java) { loans.connection.closeBorrowed() })
-        assertEquals(listOf("close", "abort", "close"), events)
+        assertEquals(listOf("close", "close"), events)
+    }
+
+    @Test fun `an abort Error is reported and does not strand this or the next loan`() {
+        val failure = AbstractMethodError("abort")
+        val first = loans.connection
+        val second = loans.connection
+        val failures = mutableListOf<Throwable>()
+        abort = { throw failure }
+        loans.abort { failures.add(it) }
+        assertEquals(listOf(failure, failure), failures)
+        first.close()
+        second.close()
+        assertEquals(listOf("abort", "abort", "abort", "close", "abort", "close"), events)
+    }
+
+    @Test fun `discard survives errors from unwrap and both closes`() {
+        val refusing = object : DataSource by source {
+            override fun getConnection(): Connection = object : Connection by source.connection {
+                override fun <T> unwrap(type: Class<T>): T = throw AbstractMethodError("unwrap")
+                override fun isClosed(): Boolean = throw AbstractMethodError("status")
+            }
+        }
+        val registry = ConnectionLoans(refusing) {}
+        abort = { throw SQLException("unsupported") }
+        close = { throw AbstractMethodError("close") }
+        registry.connection.use { registry.abort() }
+        assertEquals(listOf("abort", "abort", "close", "close"), events)
+    }
+
+    @Test fun `failed statement snapshot leaves cancellation available to the next stop`() {
+        val loan = loans.connection
+        // Fail the copy without exhausting the heap or parking an owner on a broken drain.
+        val pending = object : ArrayList<Statement>() {
+            var fail = true
+            override val size: Int get() {
+                if (fail) throw AssertionError("snapshot")
+                return super.size
+            }
+        }
+        loan.javaClass.getDeclaredField("statements").apply { isAccessible = true }.set(loan, pending)
+        assertEquals("snapshot", assertThrows(AssertionError::class.java) { loans.abort() }.message)
+        pending.fail = false
+        loans.abort()
+        assertEquals(listOf("abort"), events)
+        loan.close()
     }
 
     @Test fun `stop after registration can cancel before checkout reaches the caller`() {

@@ -61,6 +61,23 @@ last carries committed results. No automatic retry occurs; resolve uncertainty b
 retrying application work. A known rollback leaves neither records nor advanced
 partition counters. Input/configuration errors fail before attempting publication.
 
+## Connection pool requirements
+
+For publishing, consuming and maintenance, each checkout needs a fresh connection
+handle. Repeating `close()` on that handle must be safe even after the pool has
+reused the session. When `abort()` returns, it must have finished or permanently
+disabled the session. The pool must remove aborted sessions from circulation.
+
+A failed `close()` can occur after handoff. jpgmq retries `close()` once on the same
+handle and never calls `abort()` after starting release. On ordinary return it
+reports the first close error even if the retry succeeds. When discarding a
+cancelled connection it logs one warning if both attempts fail. The pool slot
+may then remain occupied.
+
+If a pool rejects `abort()` and hides the underlying connection from JDBC
+`unwrap`, jpgmq cannot force eviction. Unless the pool discards the session,
+the next borrower may inherit changed session settings.
+
 ## Asynchronous batching
 
 `AsyncPublisher` batches individual submissions through the synchronous
@@ -133,13 +150,14 @@ does not expose a cancellable `Job`.
 ### Failure contracts
 
 A failed attempted batch stops the publisher. Every receipt in that batch receives
-`PublicationException` with the actual outcome:
+a `PublicationException` describing the outcome.
 
-- `NOT_COMMITTED`: the transaction never committed or was definitively rejected.
-- `UNKNOWN`: the commit response was lost; SQLSTATE `08007`. Inspect/recover state
-  before deciding to retry. Records may already exist.
-- `COMMITTED`: commit was acknowledged but cleanup failed. Each receipt's `records`
-  contains only its own committed result.
+- `NOT_COMMITTED` means the transaction never committed or was definitively rejected.
+- `UNKNOWN` means the publisher cannot confirm the result (SQLSTATE `08007`).
+  This includes a lost reply and can include a stop just before JDBC sends COMMIT.
+  Records may already exist. Inspect durable state before deciding to retry.
+- `COMMITTED` means the database acknowledged the commit and ordinary cleanup failed.
+  Each receipt's `records` contains only its own committed result.
 
 Accepted records still queued behind the failed batch receive `NOT_COMMITTED`:
 they were never attempted. They do not inherit an ambiguous SQLSTATE from the
@@ -170,9 +188,9 @@ any cancellation already in progress before closing the loan, protecting the nex
 pool borrower. A slow statement cancel or connection abort can therefore delay
 receipt completion and shutdown.
 
-Disposing of a cancelled connection preserves the transaction outcome. An
-acknowledged commit still returns the ordinary receipt, even if the pool reports
-the aborted connection as closed. A lost commit reply remains `UNKNOWN`. Ordinary
+Errors while discarding a cancelled connection do not change the transaction
+outcome. An acknowledged commit still returns the ordinary receipt even if the
+driver rejects both abort attempts. A lost commit reply remains `UNKNOWN`. Ordinary
 cleanup failures after a successful commit still report `COMMITTED`.
 `abort()` waits for cleanup. Inspect each receipt before deciding whether to retry.
 
