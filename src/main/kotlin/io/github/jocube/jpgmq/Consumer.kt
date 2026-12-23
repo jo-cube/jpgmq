@@ -383,7 +383,14 @@ public class Consumer(
     }
 
     private fun notifyClose(state: Consumption, end: Long): Throwable? {
-        val check = submit { state.applyPauses(); state.prepareClose() }
+        val check = submit {
+            // A different closer can stop heartbeats while this caller
+            // still waits. Only a queued leave retires this check.
+            if (lock.withLock { leaving == null }) {
+                state.applyPauses()
+                state.prepareClose()
+            }
+        }
         while (!check.isDone) awaitClose(end)
         var failure = runCatching { check.result() }.exceptionOrNull()
         while (true) {

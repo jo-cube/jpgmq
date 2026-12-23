@@ -396,7 +396,7 @@ internal class ListenerTest : StorageFixture() {
             c.close()
         }
         assertEquals(0, calls)
-        assertEquals(2, pool.calls.get()) // The original check and leave.
+        assertEquals(1, pool.calls.get()) // Only leave. The abandoned check never borrows.
     }
 
     @Test fun `a failed shutdown callback propagates after leaving and does not repeat`() {
@@ -520,5 +520,76 @@ internal class ListenerTest : StorageFixture() {
         eventually { scalar("SELECT count(*) FROM jpgmq.members") == "0" }
         c.close()
         consumer().use { assertTrue(it.poll(ZERO).isEmpty()) }
+    }
+
+    @Test fun `a heartbeat waiting for checkout cannot renew after timeout`() {
+        val borrowing = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val dispatches = AtomicInteger()
+        val pool = object : Intercept(source) {
+            override fun getConnection(): Connection {
+                if (Thread.currentThread().name == "jpgmq-heartbeat") {
+                    borrowing.countDown()
+                    resume.pass()
+                }
+                return super.getConnection()
+            }
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if ("SET lease_until" in statement.toString()) dispatches.incrementAndGet()
+                return statement.executeQuery()
+            }
+        }
+        val c = Consumer(pool, ConsumerConfig("timer") { sessionTimeout = Duration.ofSeconds(2) })
+        c.subscribe(topic, object : ConsumerRebalanceListener {
+            override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                borrowing.pass()
+                val closer = FutureTask { assertThrows(TimeoutException::class.java) { c.close(ZERO) } }
+                Thread.startVirtualThread(closer)
+                closer.get(2, SECONDS)
+                resume.countDown()
+            }
+        })
+        try {
+            assertThrows(IllegalStateException::class.java) { c.poll(ZERO) }
+        } finally {
+            resume.countDown()
+            c.close()
+        }
+        assertEquals(0, dispatches.get())
+    }
+
+    @Test fun `a second closer timing out cannot cancel the waiting callers ownership check`() {
+        val fetched = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val pool = object : Intercept(source) {
+            var armed = false
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                val result = statement.executeQuery()
+                if (armed && "WITH me AS" in statement.toString()) {
+                    fetched.countDown()
+                    resume.pass()
+                }
+                return result
+            }
+        }
+        val c = owner(pool)
+        val events = mutableListOf<String>()
+        c.subscribe(topic, object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) { events.add("lost") }
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) { events.add("revoked") }
+        })
+        c.poll(ZERO)
+        pool.armed = true
+        val close = FutureTask { c.close() }
+        try {
+            c.poll(Duration.ofMillis(100))
+            fetched.pass()
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+            val waiting = Thread.startVirtualThread(close)
+            eventually { waiting.state == Thread.State.TIMED_WAITING }
+            assertThrows(TimeoutException::class.java) { c.close(ZERO) }
+        } finally { resume.countDown() }
+        close.get(5, SECONDS)
+        assertEquals(listOf("lost"), events)
     }
 }
