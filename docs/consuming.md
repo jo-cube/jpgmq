@@ -56,7 +56,9 @@ An expired, unreplaced owner can still commit. The next poll rejoins.
 
 - ExpiredMessagesException names the missing range [from, until). Stop,
   rebuild or explicitly decide to skip. seek(partition, until) resumes after
-  that gap. seekToBeginning(partition) replays retained history and
+  that gap. After a rollback or ownership change, poll for the current
+  range before deciding. It may now include earlier uncommitted records.
+  seekToBeginning(partition) replays retained history and
   seekToEnd(partition) skips to the head. Seeking saves immediately and
   invalidates outstanding batches. Without a decision the error repeats.
 - DataLossException means the head went backwards relative to the requested

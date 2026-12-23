@@ -70,6 +70,38 @@ internal class ConsumerTest : StorageFixture() {
         }
     }
 
+    @Test fun `rolling back after expiry reports the missing prefix from the saved position`() {
+        repeat(2) { publish() }
+        consumer(limit = 1).use { c ->
+            val first = c.poll(ZERO)
+            db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+            assertEquals(1L, assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.from)
+            assertThrows(IllegalStateException::class.java) { c.commit(first) { error("abandon") } }
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(0L, gap.from)
+            assertEquals(2L, gap.until)
+            assertEquals(0L, saved())
+        }
+    }
+
+    @Test fun `an abandoned gap cannot override a subsequent seek`() {
+        publish()
+        consumer().use { it.poll(ZERO) }
+        db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+        val pool = FetchGate(source)
+        consumer(pool).use { c ->
+            val wait = FutureTask { runCatching { c.poll(ZERO) } }
+            Thread.startVirtualThread(wait)
+            try {
+                pool.entered.pass()
+                c.wakeup()
+                assertInstanceOf(WakeupException::class.java, wait.get(5, SECONDS).exceptionOrNull())
+            } finally { pool.proceed.countDown() }
+            c.seekToEnd(0)
+            assertTrue(c.poll(ZERO).isEmpty())
+        }
+    }
+
     @Test fun `a hole in the middle ends delivery and requires a durable decision`() {
         repeat(3) { publish() }
         db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=1")

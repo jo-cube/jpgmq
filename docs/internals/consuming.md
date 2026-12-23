@@ -36,7 +36,10 @@ Only the latter proves exhaustion up to the snapshot head. Clip just
 the first covering row. Stop before every discontinuity, even in the
 middle of a result. Recheck ownership before using buffered records.
 A page is private to the worker until a successful handoff moves the
-delivered cursor. Only an acknowledgement moves the durable cursor.
+delivered cursor. Only an acknowledgement or seek moves the durable cursor.
+Gap and head errors belong to that same handoff. Resetting the cursors
+also discards any staged error. After a rollback, expiry must be checked
+from the saved position, including the previously delivered prefix.
 
 The idle retry delay doubles from 10 ms. Each pause is capped by
 fetchMaxWait (500 ms by default), one third of maxPollInterval and

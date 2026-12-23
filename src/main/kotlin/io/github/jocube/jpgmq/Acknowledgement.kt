@@ -14,7 +14,7 @@ public class CommitException internal constructor(
 
 internal data class Move(val partition: Int, val generation: Long, val saved: Long, val target: Long)
 
-internal class Change(val member: Member, val moves: List<Move>, val seek: Boolean = false) {
+internal class Change(val member: Member, val moves: List<Move>) {
     private val id = member.topic.id
 
     private fun statement(c: Connection, sql: String): PreparedStatement {

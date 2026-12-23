@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import java.sql.SQLException
 import java.util.Collections
 import javax.sql.DataSource
 
@@ -24,11 +25,12 @@ internal class Consumption(
     private val buffered = ArrayDeque<ConsumerRecord>()
     private var staged = false
     private var first = 0
-    private var expired: ExpiredMessagesException? = null
+    private var readFailure: SQLException? = null
     private var pending: Change? = null
 
     private fun reset() {
         epoch = null
+        readFailure = null
         buffered.clear()
         staged = false
         for (cursor in positions.values) {
@@ -47,7 +49,6 @@ internal class Consumption(
         val current = member ?: return
         member = null
         positions.clear()
-        expired = null
         reset()
         group.rebalance(current)
     }
@@ -60,7 +61,7 @@ internal class Consumption(
         var balanced = false
         repeat(5) {
             val current = member ?: group.join().also { member = it }
-            val limit = if (staged || expired != null) 0 else config.maxPollRecords - buffered.size
+            val limit = if (staged || readFailure != null) 0 else config.maxPollRecords - buffered.size
             val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, maxOf(0, limit)) }
             if (page == null) {
                 leave()
@@ -75,10 +76,6 @@ internal class Consumption(
                     val seen = page.positions[p]
                     seen == null || old.generation != seen.generation || old.saved != seen.saved
                 }) {
-                val gap = expired
-                if (gap != null && positions[gap.partition]?.generation != page.positions[gap.partition]?.generation) {
-                    expired = null
-                }
                 positions.clear()
                 reset()
                 return@repeat
@@ -87,17 +84,26 @@ internal class Consumption(
                 val cursor = positions.getOrPut(p) { seen }
                 cursor.fetched = seen.fetched
             }
-            page.loss?.let { reset(); throw it }
+            page.loss?.let {
+                reset()
+                readFailure = it
+                return
+            }
             buffered.addAll(page.records)
             staged = buffered.isNotEmpty()
-            if (!staged && page.expired != null) expired = page.expired
-            expired?.let { throw it }
+            if (!staged && page.expired != null) readFailure = page.expired
             return
         }
         error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
     }
 
     fun deliver(): ConsumerBatch {
+        // A timed-out fetch can finish before a seek. Only hand off an error
+        // that still belongs to this position, just like a staged record.
+        readFailure?.let {
+            if (it is DataLossException) readFailure = null
+            throw it
+        }
         val count = minOf(config.maxPollRecords, buffered.size)
         val records = List(count) {
             buffered.removeFirst().also { record ->
@@ -152,8 +158,7 @@ internal class Consumption(
         val current = checkNotNull(member)
         val target = position ?: source.borrow { boundary(it, current.topic, p, beginning) }
         require(target >= 0) { "Negative position." }
-        save(Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true))
-        if (expired?.partition == p) expired = null
+        save(Change(current, listOf(Move(p, cursor.generation, cursor.saved, target))))
         reset()
     }
 
@@ -192,7 +197,6 @@ internal class Consumption(
         }
         val retained = change.moves.filter { it.partition in saved }
         val stored = retained.isNotEmpty() && retained.all { saved[it.partition] == it.target }
-        if (stored && change.seek && expired?.partition == change.moves.single().partition) expired = null
         if (failure == null || !stored || saved.size != change.moves.size) reset()
         if (failure != null && !stored) {
             val unchanged = retained.isNotEmpty() && retained.all { saved[it.partition] == it.saved }
