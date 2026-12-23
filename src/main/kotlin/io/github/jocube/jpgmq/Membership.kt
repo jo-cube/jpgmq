@@ -14,13 +14,14 @@ public data class ConsumerConfig @JvmOverloads constructor(
     public val maxPollRecords: Int = 500,
     public val sessionTimeout: Duration = Duration.ofSeconds(45),
     public val maxPollInterval: Duration = Duration.ofMinutes(5),
+    public val fetchMaxWait: Duration = Duration.ofMillis(500),
 ) {
     init {
         require(groupId.matches(Regex("[A-Za-z0-9._-]{1,249}")) && groupId != "." && groupId != "..") {
             "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
         }
         require(maxPollRecords > 0)
-        for (timeout in listOf(sessionTimeout, maxPollInterval)) {
+        for (timeout in listOf(sessionTimeout, maxPollInterval, fetchMaxWait)) {
             require(timeout > Duration.ZERO && timeout <= Duration.ofDays(1) && timeout.nano % 1_000_000 == 0) {
                 "Use positive whole milliseconds up to one day."
             }

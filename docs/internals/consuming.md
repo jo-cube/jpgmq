@@ -38,8 +38,9 @@ middle of a result. Recheck ownership before using buffered records.
 A page is private to the worker until a successful handoff moves the
 delivered cursor. Only an acknowledgement moves the durable cursor.
 
-The idle retry delay doubles from 10 ms to one second. A continuous
-long poll at the cap costs about 60 reads and four heartbeat statements
+The idle retry delay doubles from 10 ms. Each pause is capped by
+fetchMaxWait (500 ms by default), one third of maxPollInterval and
+the time left. A continuous long poll at the cap costs about 120 reads and four heartbeat statements
 per minute at defaults. Short explicit polls can cost more.
 
 ## Acknowledging

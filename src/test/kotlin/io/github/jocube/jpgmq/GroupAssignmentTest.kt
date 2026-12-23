@@ -24,6 +24,15 @@ class GroupAssignmentTest {
     }
 
     @Test
+    fun `fetch wait caps the idle delay in positive whole milliseconds`() {
+        assertEquals(Duration.ofMillis(500), ConsumerConfig("g").fetchMaxWait)
+        ConsumerConfig("g", fetchMaxWait = Duration.ofMillis(1))
+        for (wait in listOf(Duration.ZERO, Duration.ofNanos(1), Duration.ofDays(2))) {
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g", fetchMaxWait = wait) }
+        }
+    }
+
+    @Test
     fun `joining and leaving moves only the necessary partitions`() {
         val a = members[0]
         val b = members[1]

@@ -59,6 +59,17 @@ internal class ConsumerTest : StorageFixture() {
         }
     }
 
+    @Test fun `a low fetch wait caps repeated empty reads`() {
+        val pool = Intercept(source)
+        Consumer(pool, ConsumerConfig("quiet", fetchMaxWait = Duration.ofMillis(5))).use { c ->
+            c.subscribe(topic)
+            c.poll(ZERO)
+            pool.calls.set(0)
+            assertTrue(c.poll(Duration.ofSeconds(1)).isEmpty())
+            assertTrue(pool.calls.get() >= 10, "only ${pool.calls.get()} reads")
+        }
+    }
+
     @Test fun `a hole in the middle ends delivery and requires a durable decision`() {
         repeat(3) { publish() }
         db.execute("DELETE FROM jpgmq.log_${topic.id} WHERE base_offset=1")

@@ -27,6 +27,15 @@ to stop waiting. Catch InterruptedException or WakeupException and poll
 again. A wakeup issued in advance affects the next poll. Use one caller at
 a time. Concurrent calls other than wakeup and close are errors.
 
+On an empty read the pause starts at 10 ms and doubles up to
+`fetchMaxWait` (default 500 ms, like Kafka's `fetch.max.wait.ms`).
+Set a positive whole number of milliseconds up to one day. Even the
+first pause respects a smaller limit. A quiet topic at the cap adds
+about 250 ms on average for randomly timed arrivals, plus query and
+pool time. A shorter pause costs more queries. One empty look took
+about 0.14 ms of server time in a local test. A continuous idle poll
+at the default cap makes about 120 looks a minute.
+
 A commit certifies **all** deliveries through that batch. commit() includes
 everything delivered. Older or repeated commits within that run do nothing.
 After invalidation (including a rejection, unresolved write, failed block

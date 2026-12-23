@@ -27,7 +27,9 @@ public class Consumer(
     private var wake = false
     private var leaving: CompletableFuture<Unit>? = null
     private var reading: CompletableFuture<Unit>? = null
-    private var backoff = 10L
+    private val maxPause = minOf(config.fetchMaxWait.toNanos(), config.maxPollInterval.toNanos() / 3)
+    private val initialPause = minOf(10_000_000L, maxPause)
+    private var backoff = initialPause
 
     public fun subscribe(topic: Topic): Unit = exclusive {
         lock.withLock {
@@ -63,13 +65,13 @@ public class Consumer(
                 checkPoll()
                 batch = state.deliver()
                 if (batch.isNotEmpty() || end == null) {
-                    backoff = 10
+                    backoff = initialPause
                     return@exclusive batch
                 }
                 val left = end - System.nanoTime()
                 if (left <= 0) return@exclusive batch
-                val pause = minOf(left, backoff * 1_000_000, config.maxPollInterval.toNanos() / 3)
-                backoff = minOf(1000L, backoff * 2)
+                val pause = minOf(left, backoff)
+                backoff = minOf(maxPause, backoff * 2)
                 changed.awaitNanos(pause)
                 checkPoll()
             } while (end - System.nanoTime() > 0)
