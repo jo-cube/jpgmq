@@ -48,6 +48,10 @@ internal class Message(record: PublishRecord) {
     val bytes: Int
 
     init {
+        if (topic.compacted) {
+            require(record.key != null) { "Compacted topics require a non-null key." }
+            require(partition == null) { "Compacted topics use the key to choose the partition. Omit partition." }
+        }
         require(partition == null || partition in 0 until topic.config.partitions) { "Partition outside topic." }
         val payload = (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0)
         val limit = topic.config.maxMessageBytes

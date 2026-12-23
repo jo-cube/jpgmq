@@ -33,7 +33,7 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("assignments", "flyway_schema_history", "groups", "heads", "members", "segments", "topics"), database.query(
+        assertEquals(listOf("assignments", "floors", "flyway_schema_history", "groups", "heads", "members", "segments", "topics"), database.query(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(

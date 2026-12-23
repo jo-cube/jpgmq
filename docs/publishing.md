@@ -147,3 +147,11 @@ the index still has to scan prints and visibility can require heap visits.
 See [consuming](consuming.md) for group starts, replay and explicit acknowledgements.
 
 Inside a [consumer effects block](consuming.md#saving-results-with-the-acknowledgement), publish with the supplied connection. The consumer owns commit and rollback.
+
+## Compacted topics
+
+For either [compaction policy](compaction.md), pass a non-null key and
+omit the partition on every record, including delete markers. All three
+publishing paths reject a violation before admission or offset allocation.
+Use the same key bytes for every update. A null value deletes the key.
+An empty byte array is a value.

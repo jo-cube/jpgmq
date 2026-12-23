@@ -47,7 +47,7 @@ public object Jpgmq {
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
         require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
         val created = connection.prepareStatement(
-            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
+            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
         ).use { statement ->
             statement.setString(1, config.name)
             statement.setInt(2, config.partitions)
@@ -57,6 +57,11 @@ public object Jpgmq {
             statement.setBoolean(6, config.keyLookup)
             statement.setInt(7, config.segments)
             statement.setInt(8, config.maxMessageBytes)
+            statement.setString(9, config.cleanupPolicy.name)
+            statement.setLong(10, config.minCompactionLag.toMillis())
+            statement.setLong(11, config.maxCompactionLag.toMillis())
+            statement.setDouble(12, config.minCleanableDirtyRatio)
+            statement.setLong(13, config.deleteRetention.toMillis())
             statement.executeQuery().use { rows ->
                 if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2))) else null
             }
@@ -77,7 +82,8 @@ public object Jpgmq {
         return stored
     }
 
-    private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes"
+    private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes, " +
+        "cleanup_policy, min_compaction_lag_millis, max_compaction_lag_millis, min_cleanable_dirty_ratio, delete_retention_millis"
     private const val result = "id, current_setting('block_size')::int"
 
     /** Read the stored definition without migration or creation privileges. */
@@ -95,6 +101,11 @@ public object Jpgmq {
                     keyLookup = rows.getBoolean(8)
                     segments = rows.getInt(9)
                     maxMessageBytes = rows.getInt(10)
+                    cleanupPolicy = CleanupPolicy.valueOf(rows.getString(11))
+                    minCompactionLag = Duration.ofMillis(rows.getLong(12))
+                    maxCompactionLag = Duration.ofMillis(rows.getLong(13))
+                    minCleanableDirtyRatio = rows.getDouble(14)
+                    deleteRetention = Duration.ofMillis(rows.getLong(15))
                 }
                 Topic(rows.getLong(1), stored, rowLimit(rows.getInt(2)))
             }
@@ -107,6 +118,7 @@ public object Jpgmq {
             Compression.LZ4 -> "COMPRESSION lz4"
             Compression.OFF -> "STORAGE EXTERNAL"
         }
+        val keyCheck = if (topic.compacted) "CHECK (array_position(keys, NULL) IS NULL)" else ""
         val prints = if (topic.config.keyLookup) {
             "key_prints IS NOT NULL AND cardinality(key_prints) = cardinality(keys)"
         } else "key_prints IS NULL"
@@ -120,7 +132,7 @@ public object Jpgmq {
                     partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
                     bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND ${topic.rowBytes}),
                     slot smallint NOT NULL,
-                    keys bytea[] $storage NOT NULL,
+                    keys bytea[] $storage NOT NULL $keyCheck,
                     vals bytea[] $storage NOT NULL,
                     headers text[] $storage,
                     key_prints integer[],
@@ -135,6 +147,30 @@ public object Jpgmq {
             )
             repeat(topic.slots) { slot ->
                 statement.execute("CREATE TABLE ${log}_$slot PARTITION OF $log FOR VALUES IN ($slot)")
+            }
+            if (topic.compacted) {
+                statement.execute(
+                    """
+                    CREATE TABLE jpgmq.latest_$id (
+                        record_offset bigint NOT NULL CHECK (record_offset >= 0),
+                        appended_at timestamptz NOT NULL,
+                        compacted_at timestamptz NOT NULL,
+                        partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
+                        key_hash bytea NOT NULL,
+                        key bytea $storage NOT NULL,
+                        value bytea $storage,
+                        headers text $storage,
+                        PRIMARY KEY (partition_id, key_hash),
+                        UNIQUE (partition_id, record_offset)
+                    )
+                    """.trimIndent(),
+                )
+                statement.execute(
+                    "CREATE INDEX ON jpgmq.latest_$id (partition_id, record_offset) WHERE value IS NULL",
+                )
+                statement.executeUpdate(
+                    "INSERT INTO jpgmq.floors (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
+                )
             }
             // Topic names are restricted to ASCII. '$' cannot occur in a short name.
             val name = "messages_${topic.config.name}"

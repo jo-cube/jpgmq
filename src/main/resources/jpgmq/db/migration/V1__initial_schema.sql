@@ -6,6 +6,13 @@ CREATE TABLE jpgmq.topics (
         CHECK (name ~ '^[A-Za-z0-9._-]{1,249}$' AND name NOT IN ('.', '..')),
     partitions integer NOT NULL CHECK (partitions > 0),
     retention_millis bigint NOT NULL CHECK (retention_millis > 0),
+    cleanup_policy text NOT NULL CHECK (cleanup_policy IN ('DELETE', 'COMPACT', 'COMPACT_DELETE')),
+    min_compaction_lag_millis bigint NOT NULL CHECK (min_compaction_lag_millis >= 0),
+    max_compaction_lag_millis bigint NOT NULL CHECK (max_compaction_lag_millis > 0),
+    min_cleanable_dirty_ratio double precision NOT NULL CHECK (min_cleanable_dirty_ratio BETWEEN 0 AND 1),
+    delete_retention_millis bigint NOT NULL CHECK (delete_retention_millis >= 0),
+    CHECK (min_compaction_lag_millis <= max_compaction_lag_millis),
+    CHECK (cleanup_policy <> 'COMPACT_DELETE' OR min_compaction_lag_millis <= retention_millis),
     partitioner text NOT NULL CHECK (partitioner IN ('MURMUR2', 'MURMUR3')),
     compression text NOT NULL CHECK (compression IN ('LZ4', 'OFF')),
     key_lookup boolean NOT NULL,
@@ -31,6 +38,16 @@ CREATE TABLE jpgmq.heads (
     segment_start bigint NOT NULL DEFAULT 0 CHECK (segment_start BETWEEN 0 AND next_offset),
     PRIMARY KEY (topic_id, partition_id)
 ) WITH (fillfactor = 50);
+
+CREATE TABLE jpgmq.floors (
+    topic_id bigint NOT NULL,
+    partition_id integer NOT NULL CHECK (partition_id >= 0),
+    compacted_to bigint NOT NULL DEFAULT 0 CHECK (compacted_to >= 0),
+    forgotten_to bigint NOT NULL DEFAULT 0 CHECK (forgotten_to BETWEEN 0 AND compacted_to),
+    expired_to bigint NOT NULL DEFAULT 0 CHECK (expired_to BETWEEN 0 AND compacted_to),
+    live_keys bigint NOT NULL DEFAULT 0 CHECK (live_keys BETWEEN 0 AND compacted_to),
+    PRIMARY KEY (topic_id, partition_id)
+);
 
 -- Run even if no head matched. An exception here aborts the implicit transaction too.
 CREATE FUNCTION jpgmq.check_publish(actual bigint, expected integer) RETURNS boolean
@@ -157,7 +174,7 @@ BEGIN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
     END IF;
     SELECT * INTO t FROM jpgmq.topics x
-    WHERE x.next_run <= statement_timestamp() AND (
+    WHERE x.cleanup_policy = 'DELETE' AND x.next_run <= statement_timestamp() AND (
         x.last_error IS NOT NULL OR
         EXISTS (SELECT FROM jpgmq.segments s WHERE s.topic_id=x.id AND
             (s.closed_at IS NULL OR (s.number=x.first_segment AND

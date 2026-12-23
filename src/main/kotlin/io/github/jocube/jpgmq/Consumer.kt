@@ -42,6 +42,7 @@ public class Consumer(
         lock.withLock {
             check(leaving == null) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
+            require(!topic.compacted) { "Subscribing to compacted topics is not supported yet." }
             val state = Consumption(dataSource, config, topic)
             subscription = state
             val interval = config.heartbeatInterval
