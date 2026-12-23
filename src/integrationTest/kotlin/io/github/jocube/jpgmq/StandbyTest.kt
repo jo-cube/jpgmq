@@ -129,7 +129,7 @@ internal class StandbyTest : StorageFixture() {
                 c.commit(three)
                 assertEquals("3", position())
                 assertEquals("2", scalar("SELECT generation FROM jpgmq.assignments WHERE partition_id=0"))
-                c.seek(0, 1)
+                c.seek(TopicPartition(topic, 0), 1)
                 assertEquals("1", position())
             }
             assertEquals(1L, c.poll(Duration.ZERO).single().offset)

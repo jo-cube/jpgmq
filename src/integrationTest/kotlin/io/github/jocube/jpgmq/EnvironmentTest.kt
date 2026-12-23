@@ -60,7 +60,7 @@ internal class EnvironmentTest : StorageFixture() {
                     }
                     consumer(app, name).use { reader ->
                         reader.poll(ZERO)
-                        reader.seekToBeginning(0) { it.createStatement().use { s -> s.execute("SELECT 1") } }
+                        reader.seekToBeginning(TopicPartition(topic, 0)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
                         reader.commit(reader.poll(ZERO))
                         assertTrue(reader.isCaughtUp())
                         // A missing tail requires ACCESS SHARE on the whole log.
@@ -75,7 +75,7 @@ internal class EnvironmentTest : StorageFixture() {
                 }
                 consumer(app, name).use { c ->
                     c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
-                    c.seekToEnd(0)
+                    c.seekToEnd(TopicPartition(topic, 0))
                 }
                 due()
                 repeat(3) { assertEquals(topic.id, maintain(app)) }
@@ -163,7 +163,7 @@ internal class EnvironmentTest : StorageFixture() {
                 }
                 c.poll(ZERO)
                 c.commit()
-                c.seekToBeginning(0)
+                c.seekToBeginning(TopicPartition(topic, 0))
             }
             maintain(probe, requestTimeout = timeout)
             assertTrue(settings.size >= 10)
@@ -202,7 +202,7 @@ internal class EnvironmentTest : StorageFixture() {
         Publisher(changing).use { it.publish(PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)) }
         consumer(changing).use { c ->
             c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             assertEquals(0L, c.poll(ZERO).single().offset)
             c.commit()
         }

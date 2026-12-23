@@ -47,7 +47,7 @@ internal open class ConsumerTest : StorageFixture() {
         consumer(pool).use { c ->
             val first = c.poll(ZERO)
             c.commit()
-            c.seek(0, 1)
+            c.seek(TopicPartition(topic, 0), 1)
             pool.calls.set(0)
             c.commit()
             assertEquals(0, pool.calls.get())
@@ -55,7 +55,7 @@ internal open class ConsumerTest : StorageFixture() {
             assertThrows(CommitException::class.java) { c.commit(first) }
             c.commit()
             c.poll(ZERO)
-            c.seek(0, 0)
+            c.seek(TopicPartition(topic, 0), 0)
             assertThrows(CommitException::class.java) { c.commit() }
         }
     }
@@ -169,8 +169,8 @@ internal open class ConsumerTest : StorageFixture() {
         repeat(3) { publish() }
         publish(p = 1)
         consumer(limit = 1).use { c ->
-            assertEquals(0, c.poll(ZERO).single().partition)
-            assertEquals(1, c.poll(ZERO).single().partition)
+            assertEquals(0, c.poll(ZERO).single().topicPartition.partition)
+            assertEquals(1, c.poll(ZERO).single().topicPartition.partition)
             c.commit()
             assertEquals(1L, saved(0))
             assertEquals(1L, saved(1))
@@ -311,7 +311,7 @@ internal class TimeBasedGapTest : StorageFixture() {
                 c.wakeup()
                 assertInstanceOf(WakeupException::class.java, wait.get(5, SECONDS).exceptionOrNull())
             } finally { pool.proceed.countDown() }
-            c.seekToEnd(0)
+            c.seekToEnd(TopicPartition(topic, 0))
             assertTrue(c.poll(ZERO).isEmpty())
         }
     }
@@ -326,24 +326,23 @@ internal class TimeBasedGapTest : StorageFixture() {
             repeat(2) {
                 val e = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
                 assertEquals("workers", e.groupId)
-                assertEquals(topic, e.topic)
-                assertEquals(0, e.partition)
+                assertEquals(TopicPartition(topic, 0), e.topicPartition)
                 assertEquals(1L, e.from)
                 assertEquals(2L, e.until)
             }
-            c.seek(0, 2)
+            c.seek(TopicPartition(topic, 0), 2)
             assertThrows(CommitException::class.java) { c.commit(prefix) }
         }
         consumer().use { c ->
             assertEquals(2L, c.poll(ZERO).single().offset)
-            c.seekToEnd(0)
+            c.seekToEnd(TopicPartition(topic, 0))
             assertTrue(c.poll(ZERO).isEmpty())
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             assertEquals(0L, c.poll(ZERO).single().offset)
-            c.seek(0, 7)
+            c.seek(TopicPartition(topic, 0), 7)
             val failure = assertThrows(DataLossException::class.java) { c.poll(ZERO) }
             assertEquals(3L, failure.head)
-            c.seekToEnd(0)
+            c.seekToEnd(TopicPartition(topic, 0))
         }
     }
 }

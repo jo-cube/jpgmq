@@ -22,7 +22,7 @@ internal class RestartTest : CompactFixture() {
                 pool.commit = stored
                 var calls = 0
                 val result = runCatching {
-                    c.seekToBeginning(0) { connection ->
+                    c.seekToBeginning(TopicPartition(topic, 0)) { connection ->
                         calls++
                         connection.createStatement().use { it.execute("DELETE FROM effects") }
                     }
@@ -50,7 +50,7 @@ internal class RestartTest : CompactFixture() {
             c.commit(c.poll(ZERO))
             for (mode in listOf("throw", "commit", "rollback", "kill")) {
                 val failure = runCatching {
-                    c.seekToBeginning(0) { connection ->
+                    c.seekToBeginning(TopicPartition(topic, 0)) { connection ->
                         connection.createStatement().use { s ->
                             s.execute("DELETE FROM effects")
                             when (mode) {
@@ -67,7 +67,7 @@ internal class RestartTest : CompactFixture() {
                 assertEquals("1/0", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments"))
                 assertEquals("1", scalar("SELECT count(*) FROM effects"))
             }
-            c.seekToBeginning(0) { it.createStatement().use { s -> s.execute("DELETE FROM effects") } }
+            c.seekToBeginning(TopicPartition(topic, 0)) { it.createStatement().use { s -> s.execute("DELETE FROM effects") } }
             assertEquals("0/1", scalar("SELECT position||'/'||restarts FROM jpgmq.assignments"))
             assertEquals("0", scalar("SELECT count(*) FROM effects"))
             assertEquals(0L, c.poll(ZERO).single().offset)
@@ -86,7 +86,7 @@ internal class RestartTest : CompactFixture() {
                     val expired = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
                     assertEquals(index + 1L, expired.until)
                 }
-                c.seekToBeginning(0)
+                c.seekToBeginning(TopicPartition(topic, 0))
                 val empty = c.poll(ZERO)
                 assertTrue(empty.isEmpty())
                 c.commit(empty) { it.createStatement().use { s -> s.execute("SELECT 1") } }

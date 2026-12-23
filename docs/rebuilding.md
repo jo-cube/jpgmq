@@ -40,9 +40,9 @@ fun servePrices(pool: DataSource, running: () -> Boolean, ready: (Boolean) -> Un
                     reader.poll(Duration.ofSeconds(1))
                 } catch (gap: ExpiredMessagesException) {
                     ready(false)
-                    reader.seekToBeginning(gap.partition) { db ->
+                    reader.seekToBeginning(gap.topicPartition) { db ->
                         db.prepareStatement("DELETE FROM prices_by_key WHERE part=?").use {
-                            it.setInt(1, gap.partition)
+                            it.setInt(1, gap.topicPartition.partition)
                             it.executeUpdate()
                         }
                     }
@@ -58,7 +58,7 @@ fun servePrices(pool: DataSource, running: () -> Boolean, ready: (Boolean) -> Un
                                 for (row in batch) {
                                     val value = row.value
                                     val sql = if (value == null) delete else upsert
-                                    sql.setInt(1, row.partition)
+                                    sql.setInt(1, row.topicPartition.partition)
                                     sql.setBytes(2, requireNotNull(row.key))
                                     if (value != null) sql.setBytes(3, value)
                                     sql.executeUpdate()

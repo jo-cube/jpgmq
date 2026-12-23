@@ -30,7 +30,7 @@ internal open class RecoveryTest : StorageFixture() {
             c.commit(second)
             assertEquals("2/2", state())
             faults.loseWrite = true
-            c.seek(0, 4)
+            c.seek(TopicPartition(topic, 0), 4)
             assertEquals("3/4", state())
             assertEquals(4L, c.poll(ZERO).single().offset)
         }
@@ -46,7 +46,7 @@ internal open class RecoveryTest : StorageFixture() {
             assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
             assertEquals("2/1", state())
             assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
-            assertThrows(IllegalStateException::class.java) { c.seek(0, 0) }
+            assertThrows(IllegalStateException::class.java) { c.seek(TopicPartition(topic, 0), 0) }
             assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
             assertEquals(1L, c.poll(ZERO).single().offset)
             c.commit()
@@ -66,7 +66,7 @@ internal open class RecoveryTest : StorageFixture() {
             repeat(8) {
                 assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
                 assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
-                assertThrows(IllegalStateException::class.java) { c.seekToEnd(0) }
+                assertThrows(IllegalStateException::class.java) { c.seekToEnd(TopicPartition(topic, 0)) }
             }
         }
         assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
@@ -112,7 +112,7 @@ internal open class RecoveryTest : StorageFixture() {
             consumer(faults, "g-$seek", 1).use { c ->
                 val a = c.poll(ZERO)
                 faults.delay = "SET position=h.target"
-                val failure = delayed(faults) { if (seek) c.seek(0, 3) else c.commit(a) }
+                val failure = delayed(faults) { if (seek) c.seek(TopicPartition(topic, 0), 3) else c.commit(a) }
                 assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
                 assertThrows(CommitException::class.java) { c.commit(a) }
                 assertEquals(0L, c.poll(ZERO).single().offset)

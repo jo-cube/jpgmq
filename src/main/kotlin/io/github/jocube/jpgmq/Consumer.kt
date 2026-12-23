@@ -115,10 +115,10 @@ public class Consumer(
     }
 
     /** Local ownership as of the last completed assignment check. */
-    public fun assignment(): Set<Int> = inspect { assignment() }
+    public fun assignment(): Set<TopicPartition> = inspect { assignment() }
 
     /** Acknowledged through both the initial target and the last observed compaction boundary. */
-    public fun isCaughtUp(partition: Int): Boolean = inspect { caughtUp(partition) }
+    public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { caughtUp(partition) }
 
     /** True for a nonempty assignment when every partition is caught up. */
     public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
@@ -145,7 +145,7 @@ public class Consumer(
 
     /** Clear application state and restart this partition in one transaction. */
     @Throws(SQLException::class)
-    public fun seekToBeginning(partition: Int, block: ConsumerEffects): Unit =
+    public fun seekToBeginning(partition: TopicPartition, block: ConsumerEffects): Unit =
         withEffects(block) { action -> seek(partition, null, true, action) }
 
     private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive {
@@ -173,13 +173,13 @@ public class Consumer(
     }
 
     @Throws(SQLException::class)
-    public fun seek(partition: Int, offset: Long): Unit = write { seek(partition, offset, false) }
+    public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(partition, offset, false) }
 
     @Throws(SQLException::class)
-    public fun seekToBeginning(partition: Int): Unit = write { seek(partition, null, true) }
+    public fun seekToBeginning(partition: TopicPartition): Unit = write { seek(partition, null, true) }
 
     @Throws(SQLException::class)
-    public fun seekToEnd(partition: Int): Unit = write { seek(partition, null, false) }
+    public fun seekToEnd(partition: TopicPartition): Unit = write { seek(partition, null, false) }
 
     private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
 

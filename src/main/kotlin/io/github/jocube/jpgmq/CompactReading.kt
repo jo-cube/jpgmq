@@ -82,14 +82,15 @@ internal fun compactReadSql(id: Long): String = """
 """.trimIndent()
 
 internal fun compactPage(rows: ResultSet, topic: Topic, group: String, page: Page, limit: Int): Page = with(rows) {
-    var partition = -1
+    var partition: TopicPartition? = null
     var tail = -1L
     var head = 0L
     var start = 0L
     var records: ArrayDeque<ConsumerRecord>? = null
     do {
-        val p = getInt(2)
+        val number = getInt(2)
         if (wasNull()) continue
+        val p = TopicPartition(topic, number)
         if (p != partition) {
             partition = p
             records = null
@@ -99,12 +100,12 @@ internal fun compactPage(rows: ResultSet, topic: Topic, group: String, page: Pag
             val cursor = Cursor(getLong(3), getLong(4), fetched = start, floor = floor,
                 target = getLong(20).takeUnless { wasNull() }, restarts = getLong(21))
             page.positions[p] = cursor
-            if (start > head) page.loss = DataLossException(group, topic, p, start, head)
+            if (start > head) page.loss = DataLossException(group, p, start, head)
             if (limit == 0) continue
             val forgotten = getLong(17)
             val expired = getLong(18)
             if (expired > start || forgotten > maxOf(start, getLong(19))) {
-                page.expired = ExpiredMessagesException(group, topic, p, start, maxOf(expired, forgotten))
+                page.expired = ExpiredMessagesException(group, p, start, maxOf(expired, forgotten))
             }
             tail = getLong(22).let { if (wasNull()) -1 else it }
             if (start > tail && start < floor) {
@@ -119,20 +120,20 @@ internal fun compactPage(rows: ResultSet, topic: Topic, group: String, page: Pag
         val end = getLong(9)
         val next = cursor.fetched
         if (slot != -1 && (base > next || slot == -2 && next != head)) {
-            page.hole = "${topic.config.name} partition $p missing log offset $next (next row $base, head $head)"
+            page.hole = "$p missing log offset $next (next row $base, head $head)"
             return page
         }
         if (slot == -2) continue
-        check(end in next until head) { "Invalid row end $end for partition $p" }
+        check(end in next until head) { "Invalid row end $end for $p" }
         val batch = records ?: ArrayDeque<ConsumerRecord>().also { records = it; page.records.add(it) }
         if (slot == -1) {
             check(end < cursor.floor && end <= tail)
-            batch.add(ConsumerRecord(topic, p, end, getTimestamp(23).toInstant(), getBytes(24),
+            batch.add(ConsumerRecord(p, end, getTimestamp(23).toInstant(), getBytes(24),
                 getBytes(25), decodeHeaders(getString(26))))
             cursor.fetched = if (end == tail) cursor.floor else end + 1
         } else {
-            check(base == next || base < next && next == start) { "Overlapping log rows in partition $p at $base" }
-            decodeLog(topic, p, base, next, end, batch)
+            check(base == next || base < next && next == start) { "Overlapping log rows in $p at $base" }
+            decodeLog(p, base, next, end, batch)
             cursor.fetched = end + 1
         }
         page.rows++

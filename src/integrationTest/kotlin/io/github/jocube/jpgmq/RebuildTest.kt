@@ -13,9 +13,9 @@ internal class RebuildTest : CompactFixture() {
     @Test fun `only a compacted nonempty assignment can qualify and inspection is local`() {
         consumer().use { c ->
             c.poll(ZERO)
-            assertEquals((0..3).toSet(), c.assignment())
+            assertEquals((0..3).map { TopicPartition(topic, it) }.toSet(), c.assignment())
             assertThrows(IllegalStateException::class.java) { c.isCaughtUp() }
-            assertThrows(IllegalStateException::class.java) { c.isCaughtUp(0) }
+            assertThrows(IllegalStateException::class.java) { c.isCaughtUp(TopicPartition(topic, 0)) }
         }
         state()
         val pool = Intercept(source)
@@ -24,10 +24,10 @@ internal class RebuildTest : CompactFixture() {
             assertTrue(c.assignment().isEmpty())
             assertTrue(c.poll(ZERO).isEmpty())
             pool.calls.set(0)
-            assertEquals(setOf(0), c.assignment())
+            assertEquals(setOf(TopicPartition(topic, 0)), c.assignment())
             assertTrue(c.isCaughtUp())
-            assertTrue(c.isCaughtUp(0))
-            assertFalse(c.isCaughtUp(1))
+            assertTrue(c.isCaughtUp(TopicPartition(topic, 0)))
+            assertThrows(IllegalArgumentException::class.java) { TopicPartition(topic, 1) }
             assertEquals(0, pool.calls.get())
         }
     }
@@ -57,7 +57,7 @@ internal class RebuildTest : CompactFixture() {
                 pool.entered.pass()
                 val inspect = FutureTask { c.assignment() to c.isCaughtUp() }
                 Thread.startVirtualThread(inspect)
-                assertEquals(emptySet<Int>() to false, inspect.get(2, SECONDS))
+                assertEquals(emptySet<TopicPartition>() to false, inspect.get(2, SECONDS))
             } finally { pool.proceed.countDown() }
             c.poll(ZERO)
             assertTrue(c.isCaughtUp())
@@ -75,7 +75,7 @@ internal class RebuildTest : CompactFixture() {
             assertTrue(c.isCaughtUp())
             put(item("b"))
             val next = c.poll(ZERO)
-            assertFalse(c.isCaughtUp(0))
+            assertFalse(c.isCaughtUp(TopicPartition(topic, 0)))
             c.commit(next)
             assertTrue(c.isCaughtUp())
         }
@@ -114,7 +114,7 @@ internal class RebuildTest : CompactFixture() {
             assertEquals(1L, gap.from)
             assertEquals("0/1", lag("started_at||'/'||start_target"))
             assertFalse(c.isCaughtUp())
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             val empty = c.poll(ZERO)
             assertTrue(empty.isEmpty())
             assertTrue(c.isCaughtUp())
@@ -140,7 +140,7 @@ internal class RebuildTest : CompactFixture() {
                 }
                 assertEquals("0", scalar("SELECT count(*) FROM applied"))
                 assertFalse(fresh.isCaughtUp())
-                fresh.seekToBeginning(0)
+                fresh.seekToBeginning(TopicPartition(topic, 0))
                 val again = fresh.poll(ZERO)
                 assertEquals(listOf(0L, 1L), again.map { it.offset })
                 fresh.commit(again) { c -> c.createStatement().use { it.execute("INSERT INTO applied VALUES (0),(1)") } }
@@ -155,14 +155,14 @@ internal class RebuildTest : CompactFixture() {
         consumer(start = AutoOffsetReset.LATEST).use { c ->
             assertTrue(c.poll(ZERO).isEmpty())
             assertFalse(c.isCaughtUp())
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             c.commit(c.poll(ZERO))
             assertTrue(c.isCaughtUp())
-            c.seek(0, 0)
+            c.seek(TopicPartition(topic, 0), 0)
             c.commit(c.poll(ZERO))
             assertFalse(c.isCaughtUp())
-            c.seekToBeginning(0)
-            c.seek(0, 2)
+            c.seekToBeginning(TopicPartition(topic, 0))
+            c.seek(TopicPartition(topic, 0), 2)
             c.poll(ZERO)
             assertFalse(c.isCaughtUp())
         }
@@ -198,7 +198,7 @@ internal class RebuildTest : CompactFixture() {
             assertTrue(c.poll(ZERO).isEmpty())
             assertTrue(c.isCaughtUp())
             assertEquals("0", scalar("SELECT count(*) FROM $latest"))
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             assertEquals("3", lag("position"))
         }
     }
@@ -235,7 +235,7 @@ internal class RebuildTest : CompactFixture() {
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(1L, gap.from)
             assertEquals(2L, gap.until)
-            c.seekToBeginning(0)
+            c.seekToBeginning(TopicPartition(topic, 0))
             assertTrue(c.poll(ZERO).isEmpty())
             assertTrue(c.isCaughtUp())
         }

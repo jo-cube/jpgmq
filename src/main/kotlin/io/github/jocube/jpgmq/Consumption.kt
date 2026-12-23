@@ -6,8 +6,8 @@ import javax.sql.DataSource
 public class ConsumerBatch internal constructor(
     private val records: List<ConsumerRecord>,
     internal val epoch: Any,
-    internal val ends: Map<Int, Long>,
-    internal val starts: Map<Int, Long> = emptyMap(),
+    internal val ends: Map<TopicPartition, Long>,
+    internal val starts: Map<TopicPartition, Long> = emptyMap(),
 ) : AbstractList<ConsumerRecord>(), RandomAccess {
     override val size: Int get() = records.size
     override fun get(index: Int): ConsumerRecord = records[index]
@@ -26,7 +26,7 @@ internal class Consumption(
     @Volatile private var member: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
     private var epoch: Any? = Any()
-    private val positions = mutableMapOf<Int, Cursor>()
+    private val positions = mutableMapOf<TopicPartition, Cursor>()
     private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     private var rowCharge = if (config.fetchMaxBytes < 64 * topic.rowLimit) 64 else 64 * topic.rowLimit
     private var checkedAt = 0L
@@ -51,8 +51,8 @@ internal class Consumption(
         }
     }
 
-    private var assigned = emptySet<Int>()
-    private var ready = emptySet<Int>()
+    private var assigned = emptySet<TopicPartition>()
+    private var ready = emptySet<TopicPartition>()
 
     // Publish only at the application handoff. A timed-out read can still
     // be mutating positions while the caller inspects the previous result.
@@ -66,9 +66,9 @@ internal class Consumption(
         }
     }
 
-    fun assignment(): Set<Int> = assigned
+    fun assignment(): Set<TopicPartition> = assigned
 
-    fun caughtUp(partition: Int?): Boolean {
+    fun caughtUp(partition: TopicPartition?): Boolean {
         check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
         return if (partition == null) assigned.isNotEmpty() && ready.size == assigned.size else partition in ready
     }
@@ -172,7 +172,7 @@ internal class Consumption(
             if (it is DataLossException) readFailure = null
             throw it
         }
-        val starts = if (compacted) mutableMapOf<Int, Long>() else null
+        val starts = if (compacted) mutableMapOf<TopicPartition, Long>() else null
         if (starts != null) {
             for ((p, cursor) in positions) {
                 if (cursor.skipTo > cursor.delivered) {
@@ -185,14 +185,14 @@ internal class Consumption(
         val records = buildList {
             while (size < config.maxPollRecords && buffered.isNotEmpty()) {
                 val partition = buffered.removeFirst()
-                val p = partition.first().partition
+                val p = partition.first().topicPartition
                 val cursor = positions.getValue(p)
                 starts?.putIfAbsent(p, maxOf(cursor.saved, cursor.lastRecordEnd))
                 while (size < config.maxPollRecords && partition.isNotEmpty()) {
                     val record = partition.removeFirst()
                     add(record)
                     cursor.delivered = record.offset + 1
-                    first = record.partition + 1
+                    first = p.partition + 1
                 }
                 if (partition.isNotEmpty()) buffered.addLast(partition)
                 else cursor.delivered = cursor.fetched
@@ -217,7 +217,7 @@ internal class Consumption(
     fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {
         if (batch.epoch !== epoch || batch.isEmpty() && batch.starts.isEmpty()) reject("Expected a current batch with progress.")
         val starts = if (compacted) batch.starts else buildMap {
-            for (record in batch) putIfAbsent(record.partition, record.offset)
+            for (record in batch) putIfAbsent(record.topicPartition, record.offset)
         }
         val moves = starts.map { (p, start) ->
             val cursor = positions.getValue(p)
@@ -247,13 +247,13 @@ internal class Consumption(
         accepted(change)
     }
 
-    fun seek(p: Int, position: Long?, beginning: Boolean, action: ((java.sql.Connection) -> Unit)? = null) {
+    fun seek(p: TopicPartition, position: Long?, beginning: Boolean, action: ((java.sql.Connection) -> Unit)? = null) {
         check(pending == null) { "Unresolved write. Poll before seeking." }
-        val cursor = requireNotNull(positions[p]) { "Partition $p is not assigned. Poll first." }
+        val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
         val current = checkNotNull(member)
         // A compacted restart samples D, F and N in the fenced update itself.
         val target = if (beginning && compacted) cursor.saved else
-            position ?: source.borrow { boundary(it, current.topic, p, beginning) }
+            position ?: source.borrow { boundary(it, p, beginning) }
         require(target >= 0) { "Negative position." }
         val clean = cursor.lastRecordEnd <= cursor.saved
         val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,

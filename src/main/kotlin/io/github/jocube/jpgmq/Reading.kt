@@ -7,9 +7,14 @@ import java.sql.SQLException
 import java.sql.Types
 import java.time.Instant
 
+/** Identity of a partition within a subscription. */
+public data class TopicPartition(public val topic: Topic, public val partition: Int) {
+    init { require(partition in 0 until topic.config.partitions) { "Invalid partition $partition for $topic." } }
+    override fun toString(): String = "${topic.config.name} partition $partition"
+}
+
 public class ConsumerRecord internal constructor(
-    public val topic: Topic,
-    public val partition: Int,
+    public val topicPartition: TopicPartition,
     public val offset: Long,
     public val timestamp: Instant,
     public val key: ByteArray?,
@@ -19,19 +24,17 @@ public class ConsumerRecord internal constructor(
 
 public class ExpiredMessagesException internal constructor(
     public val groupId: String,
-    public val topic: Topic,
-    public val partition: Int,
+    public val topicPartition: TopicPartition,
     public val from: Long,
     public val until: Long,
-) : SQLException("Group $groupId lost messages in ${topic.config.name} partition $partition within offsets [$from, $until). Seek explicitly.")
+) : SQLException("Group $groupId lost messages in $topicPartition within offsets [$from, $until). Seek explicitly.")
 
 public class DataLossException internal constructor(
     public val groupId: String,
-    public val topic: Topic,
-    public val partition: Int,
+    public val topicPartition: TopicPartition,
     public val position: Long,
     public val head: Long,
-) : SQLException("Database lost data for group $groupId, ${topic.config.name} partition $partition. Position $position exceeds head $head.")
+) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.")
 
 internal data class Cursor(
     var generation: Long,
@@ -47,7 +50,7 @@ internal data class Cursor(
 )
 
 internal class Page {
-    val positions = linkedMapOf<Int, Cursor>()
+    val positions = linkedMapOf<TopicPartition, Cursor>()
     val records = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     var rows = 0
     var charge = 0L
@@ -112,7 +115,7 @@ internal fun readPage(
     c: Connection,
     member: Member,
     groupId: String,
-    positions: Map<Int, Cursor>,
+    positions: Map<TopicPartition, Cursor>,
     first: Int,
     limit: Int,
     budget: Int,
@@ -128,7 +131,8 @@ internal fun readPage(
     val size = if (positions.isEmpty()) 0 else member.topic.config.partitions
     val generations = LongArray(size) { -1 }
     val offsets = LongArray(size)
-    for ((p, cursor) in positions) {
+    for ((key, cursor) in positions) {
+        val p = key.partition
         generations[p] = cursor.generation
         offsets[p] = cursor.fetched
     }
@@ -146,14 +150,15 @@ internal fun readPage(
         if (member.topic.compacted) return compactPage(rows, member.topic, groupId, page, limit)
         var stopped = false
         do {
-            val p = rows.getInt(2)
+            val number = rows.getInt(2)
             if (rows.wasNull()) continue
+            val p = TopicPartition(member.topic, number)
             val cursor = page.positions.getOrPut(p) {
                 Cursor(rows.getLong(3), rows.getLong(4), fetched = rows.getLong(5))
             }
             val head = rows.getLong(6)
             if (cursor.fetched > head) {
-                page.loss = DataLossException(groupId, member.topic, p, cursor.fetched, head)
+                page.loss = DataLossException(groupId, p, cursor.fetched, head)
                 stopped = true
                 continue
             }
@@ -164,18 +169,18 @@ internal fun readPage(
             val firstRow = cursor.fetched == rows.getLong(5)
             if (missing || base > cursor.fetched) {
                 if (page.records.isEmpty()) {
-                    page.expired = ExpiredMessagesException(groupId, member.topic, p, cursor.fetched, if (missing) head else base)
+                    page.expired = ExpiredMessagesException(groupId, p, cursor.fetched, if (missing) head else base)
                 }
                 stopped = true
                 continue
             }
-            check(firstRow || base == cursor.fetched) { "Overlapping log rows in partition $p at $base" }
-            check(last in cursor.fetched until head) { "Invalid row end $last for partition $p" }
+            check(firstRow || base == cursor.fetched) { "Overlapping log rows in $p at $base" }
+            check(last in cursor.fetched until head) { "Invalid row end $last for $p" }
             page.rows++
             page.charge += rows.getInt(15)
             if (firstRow) page.records.add(ArrayDeque())
             val partition = page.records.last()
-            rows.decodeLog(member.topic, p, base, cursor.fetched, last, partition)
+            rows.decodeLog(p, base, cursor.fetched, last, partition)
             cursor.fetched = last + 1
         } while (rows.next())
         page
@@ -185,8 +190,7 @@ internal fun readPage(
 private fun ResultSet.elements(column: Int): Array<*> = getArray(column).array as Array<*>
 
 internal fun ResultSet.decodeLog(
-    topic: Topic,
-    p: Int,
+    p: TopicPartition,
     base: Long,
     from: Long,
     last: Long,
@@ -198,7 +202,7 @@ internal fun ResultSet.decodeLog(
     val headers = getArray(13)?.array as Array<*>?
     for (offset in from..last) {
         val i = (offset - base).toInt()
-        partition.add(ConsumerRecord(topic, p, offset, timestamp, keys[i] as ByteArray?,
+        partition.add(ConsumerRecord(p, offset, timestamp, keys[i] as ByteArray?,
             values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
     }
 }

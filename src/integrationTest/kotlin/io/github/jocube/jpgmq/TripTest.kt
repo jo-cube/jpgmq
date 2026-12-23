@@ -55,15 +55,15 @@ internal open class TripTest : StorageFixture() {
                 turns("duplicate", 0) { c.commit() }
                 turns("buffer", 0) { batch = c.poll(ZERO) }
                 turns("block", 3) { c.commit(batch) {} }
-                turns("seek", 1) { c.seek(0, 0) }
+                turns("seek", 1) { c.seek(TopicPartition(topic, 0), 0) }
                 turns("read", 1) { batch = c.poll(ZERO) }
                 faults.loseWrite = true
                 turns("lost reply", 2) { c.commit(batch) }
-                turns("seek end", 2) { c.seekToEnd(0) }
-                c.seek(0, 0)
+                turns("seek end", 2) { c.seekToEnd(TopicPartition(topic, 0)) }
+                c.seek(TopicPartition(topic, 0), 0)
                 if (topic.compacted) {
-                    turns("restart", 1) { c.seekToBeginning(0) }
-                    turns("clear", 3) { c.seekToBeginning(0) {} }
+                    turns("restart", 1) { c.seekToBeginning(TopicPartition(topic, 0)) }
+                    turns("clear", 3) { c.seekToBeginning(TopicPartition(topic, 0)) {} }
                 } else {
                     db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
                     turns("gap", 1) { assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) } }

@@ -134,7 +134,7 @@ private class DistanceRun(
             c.subscribe(backlog)
             val warm = c.poll(ZERO)
             check(warm.size == 500)
-            c.seek(0, 0)
+            c.seek(TopicPartition(backlog, 0), 0)
             measure("drain", n) {
                 var offset = 0L
                 while (offset < n) {
@@ -221,19 +221,19 @@ private class DistanceRun(
         Consumer(source, DistanceSettings.reader("ops")).use { c ->
             c.subscribe(t)
             c.poll(ZERO)
-            measure("seek") { c.seek(0, 0) }
+            measure("seek") { c.seek(TopicPartition(t, 0), 0) }
             measure("poll") { check(c.poll(ZERO).size == 500) }
             measure("commit") { c.commit() }
             measure("duplicate") { c.commit() }
             lateinit var batch: ConsumerBatch
             measure("suffix") { batch = c.poll(ZERO) }
             measure("block") { c.commit(batch) {} }
-            measure("beginning") { c.seekToBeginning(0) }
+            measure("beginning") { c.seekToBeginning(TopicPartition(t, 0)) }
             c.poll(ZERO)
             lose = true
             measure("lost") { c.commit() }
             check(!lose)
-            c.seek(0, 0)
+            c.seek(TopicPartition(t, 0), 0)
             sql("TRUNCATE jpgmq.log_${t.id}_0")
             measure("gap") { check(runCatching { c.poll(ZERO) }.exceptionOrNull() is ExpiredMessagesException) }
         }

@@ -114,7 +114,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
         publish()
         val g = Membership(source, ConsumerConfig("locks") { autoOffsetReset = AutoOffsetReset.EARLIEST }, topic)
         val member = g.join()
-        val change = Change(member, listOf(Move(0, 1, 0, 1)))
+        val change = Change(member, listOf(Move(TopicPartition(topic, 0), 1, 0, 1)))
         due()
         source.connection.use { c ->
             c.autoCommit = false

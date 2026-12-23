@@ -33,7 +33,7 @@ position before delivery. The default LATEST skips existing messages.
 EARLIEST starts at the first retained offset, or the head if empty.
 Only the first join chooses. Consumers in different groups read independently.
 
-Poll returns a list of ConsumerRecord with topic, partition, offset, timestamp,
+Poll returns a list of ConsumerRecord with a `topicPartition` (a `TopicPartition(topic, partition)`), offset, timestamp,
 nullable byte keys and values, and ordered headers. It may return fewer than
 maxPollRecords (1 to 8,192, default 500). Zero timeout requests one attempt. Waiting for
 data releases the connection. Interrupt or call wakeup from another thread
@@ -97,7 +97,7 @@ use commit(batch, block) for nonempty batches in order.
   and restart in one transaction. It has the same restrictions, rollback
   and lost-reply handling as a commit block.
 - For time-based topics ExpiredMessagesException names the missing range [from, until). Stop,
-  rebuild or explicitly decide to skip. seek(partition, until) resumes after
+  rebuild or explicitly decide to skip. seek(error.topicPartition, error.until) resumes after
   that gap. With earlier unsaved batches, save them in order first,
   then poll for the current gap. Keep those batches across transport
   errors on later polls too. After a rollback or ownership change, poll for the current
@@ -151,7 +151,7 @@ ended transaction. Close the consumer outside the block.
 
 ## Local progress
 
-assignment() returns a copy of the last observed set of partition numbers,
+assignment() returns a copy of the last observed set of TopicPartition values,
 empty before the first poll. It cannot detect a takeover before a membership
 check. Inspection uses the last completed handoff or write and never waits
 for a read left behind by a timeout. A subsequent commit still fences stale ownership.

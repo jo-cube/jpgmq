@@ -12,7 +12,7 @@ public class CommitException internal constructor(
     cause: Throwable,
 ) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
 
-internal data class Move(val partition: Int, val generation: Long, val saved: Long, val target: Long)
+internal data class Move(val partition: TopicPartition, val generation: Long, val saved: Long, val target: Long)
 
 internal data class Saved(val position: Long, val restarts: Long, val eligible: Boolean)
 
@@ -23,20 +23,20 @@ internal class Change(
     var restartFrom: Long? = null,
 ) {
     val restarting get() = restartFrom != null
-    private val resample get() = restarting && member.topic.compacted
+    private val resample get() = restarting && moves.first().partition.topic.compacted
     var restartedAt: Long? = null
         private set
-    private val id = member.topic.id
 
     private fun statement(c: Connection, sql: String): PreparedStatement {
         val s = c.prepareStatement(sql)
         try {
-            s.setObject(1, moves.map { it.partition }.toIntArray(), Types.ARRAY)
-            s.setObject(2, moves.map { it.generation }.toLongArray(), Types.ARRAY)
-            s.setObject(3, moves.map { it.saved }.toLongArray(), Types.ARRAY)
-            s.setObject(4, moves.map { it.target }.toLongArray(), Types.ARRAY)
-            s.setLong(5, member.group)
-            s.setObject(6, member.id)
+            s.setObject(1, moves.map { it.partition.topic.id }.toLongArray(), Types.ARRAY)
+            s.setObject(2, moves.map { it.partition.partition }.toIntArray(), Types.ARRAY)
+            s.setObject(3, moves.map { it.generation }.toLongArray(), Types.ARRAY)
+            s.setObject(4, moves.map { it.saved }.toLongArray(), Types.ARRAY)
+            s.setObject(5, moves.map { it.target }.toLongArray(), Types.ARRAY)
+            s.setLong(6, member.group)
+            s.setObject(7, member.id)
             return s
         } catch (error: Throwable) {
             runCatching { s.close() }.onFailure { error.addSuppressed(it) }
@@ -46,11 +46,11 @@ internal class Change(
 
     private val input get() = """
         WITH wanted AS MATERIALIZED (
-            SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[],?::bigint[]) w(p,g,k,target)
+            SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[],?::bigint[],?::bigint[]) w(t,p,g,k,target)
         ), held AS MATERIALIZED (
-            SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.partition_id=w.p
-            WHERE a.group_id=? AND a.topic_id=$id
-            ORDER BY a.partition_id FOR NO KEY UPDATE OF a
+            SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
+            WHERE a.group_id=?
+            ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
         )
     """
 
@@ -59,11 +59,11 @@ internal class Change(
     // Observe without pinning assignments during arbitrary application work.
     fun begin(c: Connection): String? = statement(c, """
         WITH wanted AS (
-            SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[],?::bigint[]) w(p,g,k,target)
+            SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[],?::bigint[],?::bigint[]) w(t,p,g,k,target)
         )
         SELECT pg_current_xact_id()::text${if (restarting) ",coalesce(max(a.restarts),0)" else ""}
-        FROM wanted w JOIN jpgmq.assignments a ON a.partition_id=w.p
-        WHERE a.group_id=? AND a.topic_id=$id AND a.member_id=? AND a.generation=w.g
+        FROM wanted w JOIN jpgmq.assignments a ON a.topic_id=w.t AND a.partition_id=w.p
+        WHERE a.group_id=? AND a.member_id=? AND a.generation=w.g
             AND a.position=w.k ${if (restarting) "" else "AND w.target>w.k"} AND current_setting('transaction_isolation')='read committed'
         HAVING count(*)=(SELECT count(*) FROM wanted)
     """).use { s ->
@@ -83,7 +83,7 @@ internal class Change(
             )
         """
         restarting -> "position=h.target,restarts=coalesce(h.restarts,0)+1"
-        seek && member.topic.compacted -> "position=h.target,eligible=false"
+        seek && moves.first().partition.topic.compacted -> "position=h.target,eligible=false"
         else -> "position=h.target"
     }
 
@@ -98,7 +98,7 @@ internal class Change(
         )
         SELECT count(*)${if (restarting) ",max(position)" else ""} FROM moved
     """).use { s ->
-        if (transaction != null) s.setString(7, transaction)
+        if (transaction != null) s.setString(8, transaction)
         // Only a rejection during execution proves the auto-commit write failed.
         // A later failure decoding the reply or recycling the loan still needs a fence.
         val result = try { s.executeQuery() } catch (error: SQLException) {
@@ -114,17 +114,26 @@ internal class Change(
 
     // The locked versions, including changes committed after our snapshot, decide.
     // Write a fixed successor. A delayed repeat must never increment it again.
-    fun recover(c: Connection): Map<Int, Saved> = statement(c, """
+    fun recover(c: Connection): Map<TopicPartition, Saved> = statement(c, """
         $input
         UPDATE jpgmq.assignments a SET generation=h.g+1
         FROM held h WHERE $key AND h.member_id=? AND h.generation IN (h.g,h.g+1)
-        RETURNING a.partition_id,a.position,a.restarts,a.eligible
+        RETURNING a.partition_id,a.position,a.restarts,a.eligible,a.topic_id
     """).use { s ->
-        s.executeQuery().use { r -> buildMap { while (r.next()) put(r.getInt(1), Saved(r.getLong(2), r.getLong(3), r.getBoolean(4))) } }
+        s.executeQuery().use { r ->
+            val topics = moves.associateBy { it.partition.topic.id }
+            buildMap {
+                while (r.next()) {
+                    val topic = topics.getValue(r.getLong(5)).partition.topic
+                    put(TopicPartition(topic, r.getInt(1)), Saved(r.getLong(2), r.getLong(3), r.getBoolean(4)))
+                }
+            }
+        }
     }
 }
 
-internal fun boundary(c: Connection, topic: Topic, p: Int, beginning: Boolean): Long {
+internal fun boundary(c: Connection, p: TopicPartition, beginning: Boolean): Long {
+    val topic = p.topic
     val offset = if (beginning) """
         coalesce((SELECT base_offset FROM jpgmq.log_${topic.id}
                   WHERE partition_id=h.partition_id ORDER BY last_offset LIMIT 1),next_offset)
@@ -132,7 +141,7 @@ internal fun boundary(c: Connection, topic: Topic, p: Int, beginning: Boolean): 
     return c.prepareStatement("""
         SELECT $offset FROM jpgmq.heads h WHERE topic_id=${topic.id} AND partition_id=? AND NOT pg_is_in_recovery()
     """).use {
-        it.setInt(1, p)
+        it.setInt(1, p.partition)
         it.executeQuery().use { r -> check(r.next()) { "Missing head or standby server." }; r.getLong(1) }
     }
 }

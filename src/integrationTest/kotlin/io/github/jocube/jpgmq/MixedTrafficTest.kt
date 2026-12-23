@@ -173,12 +173,12 @@ internal class MixedTrafficTest : StorageFixture() {
             if (pending.isNotEmpty()) return save(reader, pending, fail)
             check(gap.from < gap.until)
             try {
-                reader.seek(gap.partition, gap.until)
+                reader.seek(gap.topicPartition, gap.until)
             } catch (e: CommitException) {
                 if (e.outcome != CommitOutcome.UNKNOWN) throw e
                 // The range was reported even if the seek reply never arrived.
             }
-            for (n in gap.from until gap.until) missing.add(Offset(gap.partition, n))
+            for (n in gap.from until gap.until) missing.add(Offset(gap.topicPartition.partition, n))
             return true
         } catch (failure: SQLException) {
             // A transport error on a later poll does not revoke earlier deliveries.
@@ -203,8 +203,8 @@ internal class MixedTrafficTest : StorageFixture() {
         val last = mutableMapOf<Int, Long>()
         c.prepareStatement("INSERT INTO effects VALUES (?,?,?)").use { s ->
             for (r in batch) {
-                last.put(r.partition, r.offset)?.let { assertEquals(it + 1, r.offset) }
-                s.setInt(1, r.partition)
+                last.put(r.topicPartition.partition, r.offset)?.let { assertEquals(it + 1, r.offset) }
+                s.setInt(1, r.topicPartition.partition)
                 s.setLong(2, r.offset)
                 s.setString(3, r.value!!.decodeToString())
                 s.addBatch()

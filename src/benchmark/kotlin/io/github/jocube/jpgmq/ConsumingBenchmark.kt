@@ -135,7 +135,7 @@ private class PathRun(
         fun save(connection: Connection) {
             connection.prepareStatement("INSERT INTO effects VALUES (?,?)").use { s ->
                 for (r in rows(batch)) {
-                    s.setInt(1, r.partition)
+                    s.setInt(1, r.topicPartition.partition)
                     s.setLong(2, r.offset)
                     s.executeUpdate()
                 }
@@ -178,7 +178,7 @@ private class PathRun(
             polls.times.add(System.nanoTime() - start)
             if (rows(batch).isEmpty()) continue
             for (r in rows(batch)) {
-                check(r.offset == offsets[r.partition]++ && r.value!!.size == 256)
+                check(r.offset == offsets[r.topicPartition.partition]++ && r.value!!.size == 256)
                 count++
             }
             consumerPool.phase = commits
