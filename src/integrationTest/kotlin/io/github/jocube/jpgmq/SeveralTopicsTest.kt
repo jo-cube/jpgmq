@@ -102,6 +102,26 @@ internal class SeveralTopicsTest : StorageFixture() {
         }
     }
 
+    @Test fun `an empty interval handed over before effects cannot invalidate a real delivery elsewhere`() {
+        val other = create(TopicConfig("deleted", 4) { cleanupPolicy = CleanupPolicy.COMPACT })
+        db.execute("""
+            UPDATE jpgmq.heads SET next_offset=1 WHERE topic_id=${other.id} AND partition_id=3;
+            UPDATE jpgmq.floors SET compacted_to=1,forgotten_to=1 WHERE topic_id=${other.id} AND partition_id=3
+        """)
+        write(topic)
+        reader(listOf(topic, other)).use { holder ->
+            val batch = holder.poll(ZERO)
+            assertEquals(a, batch.single().topicPartition)
+            reader(listOf(other)).use { next ->
+                next.poll(ZERO)
+                assertTrue(holder.poll(ZERO).isEmpty())
+                assertFalse(TopicPartition(other, 3) in holder.assignment())
+                holder.commit(batch) {}
+                assertEquals("1", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id} AND partition_id=0"))
+            }
+        }
+    }
+
     @Test fun `one lost assignment rejects both and a stale position on the other topic is never advanced`() {
         write(topic)
         write(state)

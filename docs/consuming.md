@@ -117,7 +117,9 @@ The saved position can lag local progress until you commit a later record
 or explicitly commit the empty batch. A restart reads again from the saved
 position. If the age floor has passed it, poll reports ExpiredMessagesException
 even if the previous process saw no values there. With application effects,
-use commit(batch, block) for nonempty batches in order.
+use commit(batch, block) for nonempty batches in order. Such a block
+advances only the partitions that delivered records. An empty interval
+elsewhere can change hands without invalidating that work.
 
 ## Handling failures
 

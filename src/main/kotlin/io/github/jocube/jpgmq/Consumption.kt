@@ -267,7 +267,10 @@ internal class Consumption(
         if (starts != null) {
             for ((p, cursor) in positions) {
                 if (cursor.skipTo > cursor.delivered) {
-                    starts[p] = maxOf(cursor.saved, cursor.lastRecordEnd)
+                    // A skip alone must not tie another partition's effects
+                    // to this ownership. Still allow explicitly saving a
+                    // wholly empty batch, as with a plain commit.
+                    if (buffered.isEmpty()) starts[p] = maxOf(cursor.saved, cursor.lastRecordEnd)
                     cursor.delivered = cursor.skipTo
                 }
                 cursor.skipTo = 0
