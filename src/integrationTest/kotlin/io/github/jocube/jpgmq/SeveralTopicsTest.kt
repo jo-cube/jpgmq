@@ -128,7 +128,8 @@ internal class SeveralTopicsTest : StorageFixture() {
         reader().use { c ->
             val batch = c.poll(ZERO)
             db.execute("UPDATE jpgmq.assignments SET member_id=NULL,generation=generation+1 WHERE topic_id=${state.id}")
-            assertThrows(CommitException::class.java) { c.commit(batch) }
+            val failure = assertThrows(CommitException::class.java) { c.commit(batch) }
+            assertTrue("state partition 0" in failure.message!!, failure.message)
             assertEquals(listOf("0", "0"), saved())
             assertEquals(a, c.poll(ZERO).single().topicPartition)
         }
@@ -178,6 +179,21 @@ internal class SeveralTopicsTest : StorageFixture() {
             assertTrue("state partition 0 missing log offset 1" in hole.message!!, hole.message)
             db.execute("UPDATE jpgmq.heads SET next_offset=1 WHERE topic_id=${state.id}")
             assertEquals(a, c.poll(ZERO).single().topicPartition)
+        }
+    }
+
+    @Test fun `a busy time based group cannot hide a restarted idle compacted partition`() {
+        val logs = List(3) { create(TopicConfig("stream$it", 1)) }
+        val topics = listOf(topic) + logs + state
+        repeat(3) { write(topic) }
+        reader(topics, bytes = 1).use { c ->
+            c.commit(c.poll(ZERO))
+            assertTrue(c.isCaughtUp(b))
+            c.seekToBeginning(b) {}
+            val next = c.poll(ZERO)
+            assertEquals(a, next.single().topicPartition)
+            assertTrue(c.isCaughtUp(b))
+            assertTrue(c.isCaughtUp())
         }
     }
 

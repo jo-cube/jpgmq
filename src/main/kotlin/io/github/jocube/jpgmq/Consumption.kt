@@ -25,7 +25,7 @@ internal class Consumption(
 ) {
     private val compacted = topics.any { it.compacted }
     private val group = Membership(source, config, topics)
-    private val chunks = topics.chunked(TOPICS_PER_READ).let { groups -> groups.map { ReadGroup(it, groups.size == 1) } }
+    private val chunks = topics.chunked(TOPICS_PER_READ).let { groups -> groups.map { ReadGroup(it, groups.size == 1, compacted) } }
     private val byTopic = buildMap { for (chunk in chunks) for (topic in chunk.topics) put(topic, chunk) }
     private val heads = if (chunks.size > 1) ReadGroup(emptyList(), false) else null
     private var turn = 0
@@ -214,7 +214,7 @@ internal class Consumption(
                 }
                 cursor.head = seen.head
                 if (p in page.announced) continue
-                if (chunk === heads) {
+                if (p.topic.compacted) {
                     cursor.floor = seen.floor
                     cursor.target = seen.target
                     cursor.restarts = seen.restarts
@@ -223,8 +223,6 @@ internal class Consumption(
                 if (chunk.index(p) == null) continue
                 if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
                 if (p.topic.compacted) {
-                    cursor.floor = seen.floor
-                    cursor.target = seen.target
                     // An abandoned empty read can advance fetched before
                     // delivery. Its successor starts beyond the skipped tail.
                     cursor.skipTo = maxOf(cursor.skipTo, seen.skipTo)
@@ -327,7 +325,7 @@ internal class Consumption(
             val end = delivery.end
             // A previous empty batch may have been saved after this poll. No
             // other token can end strictly inside this batch's record range.
-            if (cursor.saved !in start until end) reject("Commit effects in order, exactly once per batch.")
+            if (cursor.saved !in start until end) reject("Commit effects for $p in order, exactly once per batch.")
             Move(p, cursor.generation, cursor.saved, end)
         }
         transaction(Change(checkNotNull(member), moves), action)
@@ -337,9 +335,9 @@ internal class Consumption(
         var committing = false
         try {
             source.transaction { c ->
-                val transaction = change.begin(c) ?: reject("Batch is stale. Poll again.")
+                val transaction = change.begin(c) ?: reject("Stale batch for ${change.partitions()}. Poll again.")
                 c.application(action)
-                if (!change.apply(c, transaction)) reject("Transaction or assignment changed. Poll again.")
+                if (!change.apply(c, transaction)) reject("Transaction or assignment changed for ${change.partitions()}. Poll again.")
                 committing = true
             }
         } catch (failure: Throwable) {
@@ -357,7 +355,7 @@ internal class Consumption(
         // A compacted restart samples D, F and N in the fenced update itself.
         val target = if (beginning && p.topic.compacted) cursor.saved else
             position ?: source.borrow { boundary(it, p, beginning) }
-        require(target >= 0) { "Negative position." }
+        require(target >= 0) { "Negative position for $p." }
         val clean = cursor.lastRecordEnd <= cursor.saved
         val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,
             restartFrom = cursor.restarts.takeIf { beginning && (p.topic.compacted || action != null) })
@@ -386,7 +384,7 @@ internal class Consumption(
             resolve(change, error)
             return
         }
-        if (!accepted) reject("Assignment changed. Poll again.")
+        if (!accepted) reject("Assignment changed for ${change.partitions()}. Poll again.")
         accepted(change)
     }
 

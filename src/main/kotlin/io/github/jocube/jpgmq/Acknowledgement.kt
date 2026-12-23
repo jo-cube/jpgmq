@@ -28,6 +28,8 @@ internal class Change(
     var restartedAt: Long? = null
         private set
 
+    fun partitions(): String = moves.joinToString(limit = 16) { it.partition.toString() }
+
     private fun statement(c: Connection, sql: String): PreparedStatement {
         val s = c.prepareStatement(sql)
         try {
@@ -157,6 +159,6 @@ internal fun boundary(c: Connection, p: TopicPartition, beginning: Boolean): Lon
         SELECT $offset FROM jpgmq.heads h WHERE topic_id=${topic.id} AND partition_id=? AND NOT pg_is_in_recovery()
     """).use {
         it.setInt(1, p.partition)
-        it.executeQuery().use { r -> check(r.next()) { "Missing head or standby server." }; r.getLong(1) }
+        it.executeQuery().use { r -> check(r.next()) { "Missing head for $p or standby server." }; r.getLong(1) }
     }
 }

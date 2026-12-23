@@ -57,6 +57,9 @@ Sort topics by ID and divide them into fixed groups of at most four.
 A single group always reads in one statement. For more groups poll all
 heads when idle, then choose a group with outstanding data in rotation.
 Every page includes all heads, so a backlog needs no preliminary check.
+In a mixed subscription also carry the compacted floor, eligible target
+and restart count for idle topics outside the group. A hot group must
+not hide a restarted or newly acquired partition at its head.
 Within a group, index generation and offset arrays by the topic's base
 plus its partition. Never reuse a buffered position for a new generation.
 One SQL byte window spans the group's time-based and compacted scans.

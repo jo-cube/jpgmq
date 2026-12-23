@@ -109,9 +109,8 @@ internal fun readPage(
                     floor = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() }, restarts = rows.getLong(10))
             } while (rows.next())
         } else {
-            val topicColumn = if (group.compact.isEmpty()) 16 else 27
             val single = if (member.topics.size == 1) group.topics.single() else null
-            decodePage(rows, single, member, topicColumn, group, groupId, limit, page)
+            decodePage(rows, single, member, group, groupId, limit, page)
         }
         page
     }

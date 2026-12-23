@@ -4,7 +4,11 @@ package io.github.jocube.jpgmq
 // 32 log leaves, regardless of the length of the subscription.
 internal const val TOPICS_PER_READ = 4
 
-internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean) {
+internal class ReadGroup(
+    val topics: List<Topic>,
+    private val onlyGroup: Boolean,
+    private val carryBounds: Boolean = topics.any { it.compacted },
+) {
     private val bases = buildMap {
         var index = 0
         for (topic in topics) {
@@ -15,6 +19,11 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
     val size = topics.sumOf { it.config.partitions }
     var first = 0
     val compact = topics.filter { it.compacted }
+    val topicColumn = when {
+        compact.isNotEmpty() -> 27
+        carryBounds -> 19
+        else -> 16
+    }
     val sql = readSql()
 
     fun index(p: TopicPartition): Int? = bases[p.topic]?.plus(p.partition)
@@ -32,11 +41,15 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
         val index = if (single) "a.partition_id" else bases.entries.joinToString(
             " ", "a.partition_id + CASE a.topic_id ", " END"
         ) { (topic, base) -> "WHEN ${topic.id} THEN $base" }
-        val floorJoin = if (compact.isEmpty()) "" else
+        val floorJoin = if (!carryBounds) "" else
             "LEFT JOIN jpgmq.floors f ON f.topic_id=a.topic_id AND f.partition_id=a.partition_id"
-        val bounds = if (compact.isEmpty()) "" else """
-            ,f.compacted_to AS f,f.forgotten_to AS h,f.expired_to AS d,a.started_at,
-            CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts,
+        // Even an idle compacted partition outside this group can have
+        // restarted or changed hands while another group stays busy.
+        val bounds = if (!carryBounds) "" else """
+            ,f.compacted_to AS f,CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts
+        """
+        val history = if (compact.isEmpty()) "" else """
+            ,f.forgotten_to AS h,f.expired_to AS d,a.started_at,
             CASE WHEN i.pos<f.compacted_to THEN CASE a.topic_id
             ${compact.joinToString(" ") { "WHEN ${it.id} THEN (SELECT record_offset FROM jpgmq.latest_${it.id} WHERE partition_id=a.partition_id ORDER BY record_offset DESC LIMIT 1)" }}
             END END AS tail
@@ -62,8 +75,12 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
         fun fields(vararg names: String) = names.joinToString(",") {
             if (compact.isEmpty()) "o.$it" else "CASE WHEN initial THEN o.$it END"
         }
-        val proof = if (compact.isEmpty()) "" else
-            ",${fields("f","h","d","started_at","target","restarts","tail")},l.appended_at,l.key,l.value,l.headers"
+        val proof = when {
+            compact.isNotEmpty() ->
+                ",${fields("f","target","restarts","h","d","started_at","tail")},l.appended_at,l.key,l.value,l.headers"
+            carryBounds -> ",o.f,o.target,o.restarts"
+            else -> ""
+        }
         val topic = if (single) "" else ",o.t"
         // Every page row has an owner. FULL preserves empty owners and
         // requires a hash or merge join even when group statistics are stale.
@@ -74,7 +91,7 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
             ), owned AS MATERIALIZED (
                 SELECT a.topic_id AS t,a.partition_id AS p,a.generation AS g,a.position AS k,
                        i.pos AS c,h.next_offset AS n,j.idx < ? AS wrapped,
-                       a.next_member_id IS NOT NULL AS leaving $bounds
+                       a.next_member_id IS NOT NULL AS leaving $bounds $history
                 FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
                 JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
                 $floorJoin

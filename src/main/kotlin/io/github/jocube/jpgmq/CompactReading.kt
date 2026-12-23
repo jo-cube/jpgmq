@@ -8,7 +8,6 @@ internal fun decodePage(
     rows: ResultSet,
     single: Topic?,
     member: Member,
-    topicColumn: Int,
     group: ReadGroup,
     groupId: String,
     limit: Int,
@@ -22,7 +21,7 @@ internal fun decodePage(
     do {
         val number = getInt(2)
         if (wasNull()) continue
-        val topic = single ?: member.topics.getValue(getLong(topicColumn))
+        val topic = single ?: member.topics.getValue(getLong(group.topicColumn))
         if (partition?.partition != number || partition.topic != topic) {
             val p = TopicPartition(topic, number)
             partition = p
@@ -30,6 +29,11 @@ internal fun decodePage(
             start = getLong(5)
             val cursor = Cursor(getLong(3), getLong(4), fetched = start, head = getLong(6))
             page.positions[p] = cursor
+            if (topic.compacted) {
+                cursor.floor = getLong(16)
+                cursor.target = getLong(17).takeUnless { wasNull() }
+                cursor.restarts = getLong(18)
+            }
             if (getInt(7) == -4) {
                 page.announced.add(p)
                 continue
@@ -37,13 +41,10 @@ internal fun decodePage(
             if (group.index(p) == null) continue
             if (start > cursor.head) page.loss = DataLossException(groupId, p, start, cursor.head)
             if (topic.compacted) {
-                cursor.floor = getLong(16)
-                cursor.target = getLong(20).takeUnless { wasNull() }
-                cursor.restarts = getLong(21)
                 if (limit == 0) continue
-                val forgotten = getLong(17)
-                val expired = getLong(18)
-                if (expired > start || forgotten > maxOf(start, getLong(19))) {
+                val forgotten = getLong(19)
+                val expired = getLong(20)
+                if (expired > start || forgotten > maxOf(start, getLong(21))) {
                     page.expired = ExpiredMessagesException(groupId, p, start, maxOf(expired, forgotten))
                     stopped = true
                 }
