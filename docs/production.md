@@ -8,7 +8,7 @@ server statement timeouts. jpgmq closes its loans. You close the pool.
 | Handle | Simultaneous connections |
 |---|---|
 | Consumer | One for foreground work and one for heartbeat. A single slot works if transactions finish promptly. |
-| Publisher | Up to `maxInFlightRequests` each for immediate calls and gathered sends. Caller transactions use their own connection. |
+| Publisher | One per outstanding immediate call (including interrupted waits) plus up to `maxInFlightRequests` for sends. Caller transactions use their own connection. |
 | Maintenance | One per worker, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
 
@@ -50,7 +50,8 @@ Allow extra space for pgJDBC, decoded arrays and headers, outstanding
 batches and partition maps. Each publisher charges its send buffer for
 payload, encoded headers and 64 bytes per message, including work in flight.
 Immediate calls can each snapshot another 16 MiB before admission.
-Bound concurrent callers, retained receipts and callbacks separately.
+Bound concurrent callers (including pending results after interruption),
+retained receipts and callbacks separately.
 
 ## Settings
 
@@ -78,8 +79,8 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | Publisher linger | linger.ms | 5 ms | Wait longer to gather sparse sends. |
 | batchSize | batch.size | 16 KiB | Raise the ready threshold for bursts. |
 | bufferMemory | buffer.memory | 32 MiB | Allow more queued sends or constrain memory. |
-| maxBlock | max.block.ms | 1 min | Limit waiting for admission. |
-| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Match pool capacity. Each concurrent statement uses one connection. |
+| maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
+| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Allow more send topics to write concurrently when the pool has capacity. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
 | requestTimeout | request.timeout.ms | 30 s | Bound stalled I/O per handle or initialization, in positive whole milliseconds. |
 

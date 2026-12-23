@@ -20,6 +20,7 @@ public class PublishedRecord(public val topic: Topic, public val partition: Int,
         topic == other.topic && partition == other.partition && offset == other.offset
 
     override fun hashCode(): Int = 31 * (31 * topic.hashCode() + partition) + offset.hashCode()
+    override fun toString(): String = "PublishedRecord(${topic.config.name}, partition=$partition, offset=$offset)"
 }
 
 public enum class PublicationOutcome { NOT_COMMITTED, UNKNOWN }

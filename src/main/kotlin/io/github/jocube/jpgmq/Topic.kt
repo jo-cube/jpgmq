@@ -67,6 +67,7 @@ public class Topic internal constructor(
         other is Topic && id == other.id && config == other.config && rowLimit == other.rowLimit
 
     override fun hashCode(): Int = id.hashCode()
+    override fun toString(): String = "Topic(${config.name}, id=$id)"
 }
 
 // Leave room for page and tuple headers, alignment, index keys and the array header.

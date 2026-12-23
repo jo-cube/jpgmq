@@ -55,12 +55,11 @@ count. Select `Partitioner.MURMUR3` for unsigned Murmur3. Null keys move as
 a batch. An explicit zero-based partition overrides both. Values may be null.
 Keys, values and encoded headers together must fit the topic's
 `maxMessageBytes` (default 1 MiB, up to 4 MiB). A call can contain up to
-8,192 records and 16 MiB. `maxInFlightRequests` (default 2) limits
-concurrent immediate publishes per publisher. This bounds workers and checkout requests
-even with an unpooled data source. Additional callers wait up to `maxBlock`
-for a slot. Timeout or closure before admission means `NOT_COMMITTED`. An
-interrupted admission leaves no pending result. The publisher snapshots
-binary inputs.
+8,192 records and 16 MiB. The publisher snapshots binary inputs. Each
+immediate call starts its own worker. Size the pool for the concurrency
+you want and set a finite checkout timeout. `maxBlock` applies only to
+waiting for space in the send buffer. Closure before admission means
+`NOT_COMMITTED`. An interrupted admission leaves no pending result.
 
 `PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
 A PostgreSQL rejection such as a lock timeout or full disk is
@@ -70,7 +69,11 @@ outcome after dispatch is `UNKNOWN`. The library
 never retries. Retrying an uncertain write can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
-publisher leaves the pool open.
+publisher leaves the pool open. Interruption leaves the worker running.
+To bound outstanding work across repeated interrupts, count a pending
+result against your application concurrency limit until it completes.
+A bounded pool limits simultaneous loans, but cannot bound queued callers.
+An unpooled source can open one connection per outstanding call.
 
 ## Gathering messages
 
@@ -86,7 +89,7 @@ Publisher(pool).use { producer ->
 }
 ```
 
-A separate set of up to `maxInFlightRequests` workers gathers sends.
+Up to `maxInFlightRequests` workers (default 2) gather sends.
 Each statement uses a connection. Raise the setting for several busy
 topics across a distant link when the pool has room. Only one worker
 can serve a given topic at a time, preserving partition order. A ready topic can pass another topic

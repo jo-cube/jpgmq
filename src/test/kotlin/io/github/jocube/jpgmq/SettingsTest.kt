@@ -29,6 +29,12 @@ class SettingsTest {
         }
     }
 
+    @Test fun `published offsets and topics log their identity`() {
+        val topic = Topic(17, TopicConfig("events", 4), 500)
+        assertEquals("Topic(events, id=17)", topic.toString())
+        assertEquals("PublishedRecord(events, partition=2, offset=41)", PublishedRecord(topic, 2, 41).toString())
+    }
+
     @Test fun `bounded fetch`() {
         assertEquals(4 * MIB, ConsumerConfig("g").fetchMaxBytes)
         for (bad in listOf(0, -1)) {

@@ -103,12 +103,15 @@ public class Publisher @JvmOverloads constructor(
         lock.withLock {
             ensureOpen()
             if (messages.isEmpty()) return emptyList()
-            awaitCapacity("Immediate publish limit reached") { active.size >= config.maxInFlightRequests }
+            if (Thread.interrupted()) throw PublishInterruptedException(null)
             active.add(work)
             try {
                 Thread.ofVirtual().name("jpgmq-publish").start {
                     try { execute(work, messages) } finally {
-                        lock.withLock { active.remove(work); changed.signalAll() }
+                        lock.withLock {
+                            active.remove(work)
+                            if (closing && active.isEmpty()) changed.signalAll()
+                        }
                     }
                 }
             } catch (error: Throwable) {
@@ -159,11 +162,12 @@ public class Publisher @JvmOverloads constructor(
         if (closing) throw failed(IllegalStateException("Publisher closed."))
     }
 
-    private inline fun awaitCapacity(reason: String, full: () -> Boolean) {
+    private fun awaitBuffer(message: Message) {
         var left = config.maxBlock.toNanos()
         ensureOpen()
-        while (full()) {
-            if (left <= 0) throw failed(TimeoutException("$reason for ${config.maxBlock}."))
+        while (config.bufferMemory - buffered < message.charge) {
+            open.values.forEach(::ready)
+            if (left <= 0) throw failed(TimeoutException("Buffer full for ${config.maxBlock}."))
             try {
                 left = changed.awaitNanos(left)
             } catch (_: InterruptedException) {
@@ -187,11 +191,7 @@ public class Publisher @JvmOverloads constructor(
         val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
         if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
         val receipt = lock.withLock {
-            awaitCapacity("Buffer full") {
-                val full = config.bufferMemory - buffered < message.charge
-                if (full) open.values.forEach(::ready)
-                full
-            }
+            awaitBuffer(message)
             if (senders.size < config.maxInFlightRequests && message.topic !in open && message.topic !in executing &&
                 senders.size <= executing.size + open.size + queue.size) {
                 senders.add(Thread.ofVirtual().name("jpgmq-send").start(::sendLoop))
