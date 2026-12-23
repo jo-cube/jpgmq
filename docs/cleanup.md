@@ -1,0 +1,36 @@
+# Time-based cleanup
+
+Keep a Maintenance(pool) handle open for the lifetime of the application.
+Construction starts the worker. Multiple processes may each run one.
+Close the handle before closing the pool. close() waits up to 30 seconds.
+If close(timeout) times out, fix the connection or statement delay and
+call close again. A stopped worker leaves data in place.
+
+The default idle interval is five seconds. Choose a shorter Duration as
+the second argument for short retention periods. At idle each worker
+makes about 12 single-statement checks per minute, returns the connection
+between checks and changes no rows. Only use the writable primary with
+auto-commit, READ COMMITTED and bounded pool and socket waits.
+
+Retention defaults to seven days. It is measured from segment closure.
+A segment normally stays open for half the retention period with four
+tables. Commit delays, pool waits, lock contention, scan intervals and
+worker downtime can extend retention further. Database clock jumps can
+delay cleanup or cause early expiry. A slow consumer does not prevent
+deletion. See [consumption errors](consuming.md#handling-failures).
+
+Inspect the topic catalog when cleanup falls behind.
+
+```sql
+SELECT name, first_segment, write_segment, blocked_on, blocked_since,
+       attempts, last_error, failures, next_run
+FROM jpgmq.topics;
+```
+
+Check for a publisher holding the named partition or a reader holding
+the named table. Finish long transactions and check disk headroom. A
+full ring waits for the oldest segment to age out. Publishing continues
+in the current table. A failed step rolls back and records a database
+error for retry with increasing delays. Check connectivity and worker
+logs if the database cannot record the error. Never truncate a table or
+advance a segment by hand. See [storage](internals/storage.md).

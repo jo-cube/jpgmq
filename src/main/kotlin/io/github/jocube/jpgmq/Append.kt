@@ -41,7 +41,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
 
     fun execute(connection: Connection, dispatch: () -> Unit, warn: () -> Unit): List<PublishedRecord> {
         val bases = mutableMapOf<Int, Long>()
-        val sql = appendSql(topic.id, chunks.size, multiplePartitions)
+        val sql = appendSql(topic.id, chunks.size, multiplePartitions, topic.slots)
         connection.prepareStatement(sql).use { statement ->
             var parameter = 1
             val crc = CRC32C()
@@ -79,7 +79,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
     }
 }
 
-internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean): String {
+internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots: Int): String {
     val input = List(count) { "(?::int,?::int,?::int,?::bytea[],?::bytea[],?::text[],?::int[])" }.joinToString()
     val locks = if (!multiplePartitions) "" else """,
         locked AS MATERIALIZED (
@@ -100,7 +100,7 @@ internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean): Strin
         ), stored AS (
             INSERT INTO jpgmq.log_$id
                 (slot, partition_id, base_offset, last_offset, bytes, keys, vals, headers, key_prints)
-            SELECT m.segment % $SLOTS, i.p, m.base + i.preceding, m.base + i.preceding + cardinality(i.keys) - 1,
+            SELECT m.segment % $slots, i.p, m.base + i.preceding, m.base + i.preceding + cardinality(i.keys) - 1,
                    i.bytes, i.keys, i.vals, i.headers, i.prints
             FROM moved m JOIN input i USING (p)
             RETURNING 1

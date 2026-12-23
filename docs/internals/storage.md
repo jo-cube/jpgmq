@@ -4,8 +4,8 @@ Flyway installs the topic catalog and partition heads in the `jpgmq` schema. Ini
 
 Each topic owns a logged parent named by its numeric id and four list
 partitions allocated at creation. A head holds the next offset and segment
-for one partition. The slot is the segment modulo the ring size. There is no
-rotation yet. The fixed fields of the log run from widest to narrowest
+for one partition. The slot is the segment modulo the ring size. The topic stores its
+ring size. The fixed fields of the log run from widest to narrowest
 before the arrays to avoid padding between them. Index entries include optional
 32-bit prints. The maximum number of records is 500, reduced on small pages to leave room for B-tree overhead.
 
@@ -57,3 +57,31 @@ message and batch limits. The format requires fresh pre-release storage.
 ```
 
 The [consumer protocol](consuming.md) describes assignments, leases and progress.
+
+## Cleanup
+
+A worker calls the volatile maintenance function in one auto-commit
+statement per step. The candidate scan skips locked topic rows and cycles
+through topic ids. The topic lock serializes the decision. All subordinate
+queries see fresh snapshots. A late invocation carries only the last topic
+id for fairness. It has no remembered table number or pre-authorized step.
+
+The write segment has no segments entry. Opening inserts an entry for
+the draining segment and increments the write number. It requires a free
+slot, all heads current and data since a head entered the segment.
+segment_start is captured on a move. Age is database wall time since
+opening, compared with retention divided by the number of slots minus
+two. No publisher updates the catalog. A mover takes just one head,
+skipping busy heads. A separate non-skipping existence check must find
+no head in the draining segment before recording closure. A late publisher
+therefore finishes before closure or sees its head in the new segment.
+
+Only the oldest closed segment can be reclaimed, once a full retention
+has passed. Emptying locks its leaf exclusively with NOWAIT for the first
+ten attempts, then uses a 50 ms lock timeout per acquisition. A queued
+exclusive request can delay later readers. Truncation, removal of the
+segment entry and advancing the oldest number commit together. The
+increasing numbers distinguish physical reuse. A failed step rolls back
+in a subtransaction under the topic lock. Busy resources retry after
+100 ms. Other step errors back off from one to 256 seconds. Poll cadence
+and available workers determine when the next attempt actually runs.

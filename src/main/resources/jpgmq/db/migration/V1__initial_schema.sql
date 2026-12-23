@@ -8,7 +8,17 @@ CREATE TABLE jpgmq.topics (
     retention_millis bigint NOT NULL CHECK (retention_millis > 0),
     partitioner text NOT NULL CHECK (partitioner IN ('MURMUR2', 'MURMUR3')),
     compression text NOT NULL CHECK (compression IN ('LZ4', 'OFF')),
-    key_lookup boolean NOT NULL
+    key_lookup boolean NOT NULL,
+    slots smallint NOT NULL DEFAULT 4 CHECK (slots IN (4, 8)),
+    first_segment bigint NOT NULL DEFAULT 0 CHECK (first_segment >= 0),
+    write_segment bigint NOT NULL DEFAULT 0 CHECK (write_segment BETWEEN first_segment AND first_segment + slots - 1),
+    opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    next_run timestamptz NOT NULL DEFAULT '-infinity',
+    last_error text,
+    failures integer NOT NULL DEFAULT 0,
+    blocked_on text,
+    blocked_since timestamptz,
+    attempts integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE jpgmq.heads (
@@ -16,6 +26,7 @@ CREATE TABLE jpgmq.heads (
     partition_id integer NOT NULL CHECK (partition_id >= 0),
     next_offset bigint NOT NULL DEFAULT 0 CHECK (next_offset >= 0),
     segment bigint NOT NULL DEFAULT 0 CHECK (segment >= 0),
+    segment_start bigint NOT NULL DEFAULT 0 CHECK (segment_start BETWEEN 0 AND next_offset),
     PRIMARY KEY (topic_id, partition_id)
 ) WITH (fillfactor = 50);
 
@@ -120,3 +131,103 @@ JOIN jpgmq.groups g ON g.id = a.group_id
 JOIN jpgmq.topics t ON t.id = a.topic_id
 JOIN jpgmq.heads h USING (topic_id, partition_id)
 LEFT JOIN jpgmq.members m USING (group_id, member_id);
+
+CREATE TABLE jpgmq.segments (
+    topic_id bigint NOT NULL,
+    number bigint NOT NULL,
+    closed_at timestamptz,
+    PRIMARY KEY (topic_id, number)
+);
+
+-- The candidate scan is a hint. Recompute every transition after locking the
+-- topic, in fresh snapshots of this volatile function.
+CREATE FUNCTION jpgmq.maintain(after_id bigint) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    t jpgmq.topics;
+    oldest timestamptz;
+    leaf text;
+    p integer;
+    reason text;
+    retry boolean := false;
+    previous_timeout text;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
+        RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
+    END IF;
+    SELECT * INTO t FROM jpgmq.topics x
+    WHERE x.next_run <= statement_timestamp() AND (
+        x.last_error IS NOT NULL OR
+        EXISTS (SELECT FROM jpgmq.segments s WHERE s.topic_id=x.id AND
+            (s.closed_at IS NULL OR (s.number=x.first_segment AND
+                extract(epoch FROM statement_timestamp()-s.closed_at)*1000 >= x.retention_millis))) OR
+        (x.write_segment-x.first_segment < x.slots-1 AND
+            extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
+            EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
+    )
+    ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+
+    BEGIN
+        SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
+        IF extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
+            leaf := format('jpgmq.log_%s_%s', t.id, t.first_segment % t.slots);
+            previous_timeout := current_setting('lock_timeout');
+            BEGIN
+                PERFORM set_config('lock_timeout', '50ms', true);
+                EXECUTE 'LOCK TABLE ' || leaf || ' IN ACCESS EXCLUSIVE MODE' ||
+                    CASE WHEN t.attempts < 10 THEN ' NOWAIT' ELSE '' END;
+                EXECUTE 'TRUNCATE TABLE ' || leaf;
+                DELETE FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
+                UPDATE jpgmq.topics SET first_segment=first_segment+1 WHERE id=t.id;
+            EXCEPTION WHEN lock_not_available THEN
+                reason := leaf;
+                retry := true;
+            END;
+            PERFORM set_config('lock_timeout', previous_timeout, true);
+        ELSIF EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL) THEN
+            SELECT partition_id INTO p FROM jpgmq.heads
+            WHERE topic_id=t.id AND segment<t.write_segment
+            ORDER BY partition_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
+            IF FOUND THEN
+                UPDATE jpgmq.heads SET segment=t.write_segment, segment_start=next_offset
+                WHERE topic_id=t.id AND partition_id=p;
+            ELSE
+                -- A skipped head may still be accepting writes into the old segment.
+                SELECT partition_id INTO p FROM jpgmq.heads
+                WHERE topic_id=t.id AND segment<=t.write_segment-1 ORDER BY partition_id LIMIT 1;
+                IF FOUND THEN
+                    reason := 'partition ' || p;
+                    retry := true;
+                ELSE
+                    UPDATE jpgmq.segments SET closed_at=clock_timestamp()
+                    WHERE topic_id=t.id AND number=t.write_segment-1;
+                    IF t.write_segment-t.first_segment = t.slots-1 THEN
+                        reason := 'retention of segment ' || t.first_segment;
+                    END IF;
+                END IF;
+            END IF;
+        ELSIF t.write_segment-t.first_segment < t.slots-1 AND
+                extract(epoch FROM clock_timestamp()-t.opened_at)*1000*(t.slots-2) >= t.retention_millis AND
+                EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) AND
+                NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+            INSERT INTO jpgmq.segments(topic_id, number) VALUES (t.id,t.write_segment);
+            UPDATE jpgmq.topics SET write_segment=write_segment+1, opened_at=clock_timestamp() WHERE id=t.id;
+        END IF;
+
+        IF reason IS NOT NULL OR t.blocked_on IS NOT NULL OR t.last_error IS NOT NULL THEN
+            UPDATE jpgmq.topics SET last_error=NULL, failures=0, blocked_on=reason,
+                blocked_since=CASE WHEN reason IS NULL THEN NULL WHEN reason=t.blocked_on THEN t.blocked_since
+                    ELSE clock_timestamp() END,
+                attempts=CASE WHEN retry AND reason=t.blocked_on THEN least(t.attempts+1,1000)
+                              WHEN retry THEN 1 ELSE 0 END,
+                next_run=CASE WHEN retry THEN clock_timestamp()+interval '100 milliseconds' ELSE '-infinity' END
+            WHERE id=t.id;
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        UPDATE jpgmq.topics SET last_error=SQLSTATE || ' ' || SQLERRM, failures=least(t.failures+1,10),
+            next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
+        WHERE id=t.id;
+    END;
+    RETURN t.id;
+END
+$$;

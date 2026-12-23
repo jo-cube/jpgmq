@@ -41,7 +41,7 @@ public object Jpgmq {
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
         require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
         val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup"
-        val result = "id, current_setting('block_size')::int"
+        val result = "id, current_setting('block_size')::int, slots"
         val created = connection.prepareStatement(
             "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
         ).use { statement ->
@@ -52,7 +52,7 @@ public object Jpgmq {
             statement.setString(5, config.compression.name)
             statement.setBoolean(6, config.keyLookup)
             statement.executeQuery().use { rows ->
-                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2))) else null
+                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getInt(3)) else null
             }
         }
         if (created != null) {
@@ -71,11 +71,11 @@ public object Jpgmq {
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Concurrent topic creation is invisible. Retry the transaction." }
                 val stored = TopicConfig(
-                    rows.getString(3), rows.getInt(4), Duration.ofMillis(rows.getLong(5)),
-                    Partitioner.valueOf(rows.getString(6)), Compression.valueOf(rows.getString(7)), rows.getBoolean(8),
+                    rows.getString(4), rows.getInt(5), Duration.ofMillis(rows.getLong(6)),
+                    Partitioner.valueOf(rows.getString(7)), Compression.valueOf(rows.getString(8)), rows.getBoolean(9),
                 )
                 require(stored == config) { "Topic already exists with $stored. Requested $config." }
-                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)))
+                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getInt(3))
             }
         }
     }
@@ -113,7 +113,7 @@ public object Jpgmq {
                 ) PARTITION BY LIST (slot)
                 """.trimIndent(),
             )
-            repeat(SLOTS) { slot ->
+            repeat(topic.slots) { slot ->
                 statement.execute("CREATE TABLE ${log}_$slot PARTITION OF $log FOR VALUES IN ($slot)")
             }
             // Topic names are restricted to ASCII. '$' cannot occur in a short name.

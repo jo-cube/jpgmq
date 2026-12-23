@@ -29,10 +29,9 @@ public data class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
     internal val rowLimit: Int,
+    internal val slots: Int = 4,
 )
 
 // Leave room for page and tuple headers, alignment, index keys and the array header.
 // Prints are non-null int4 values, including a zero placeholder for a null key.
 internal fun rowLimit(blockSize: Int): Int = minOf(500, (blockSize / 3 - 160) / 4)
-
-internal const val SLOTS = 4
