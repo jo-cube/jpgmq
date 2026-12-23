@@ -123,6 +123,33 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("2", scalar("SELECT write_segment FROM $catalog"))
     }
 
+    @Test fun `bytes can trigger an early turn and stop a pass before the next whole row`() {
+        state()
+        // Construct full rows on the server to avoid copying 65 MiB across the wire.
+        db.execute("""
+            INSERT INTO $log (base_offset,last_offset,partition_id,slot,bytes,keys,vals,key_prints)
+            SELECT i,i,0,0,$MIB,ARRAY['k'::bytea],ARRAY[repeat('v',${MIB-1})::bytea],
+                ARRAY[((crc32c('k'::bytea)+2147483648)%4294967296-2147483648)::int] FROM generate_series(0,64) i;
+            UPDATE jpgmq.heads SET next_offset=65 WHERE topic_id=${topic.id}
+        """)
+        wake()
+        steps(4)
+        assertEquals("64/0/0/1", floor())
+        assertEquals("63", scalar("SELECT record_offset FROM $latest"))
+        steps(2)
+        assertEquals("65/0/0/1", floor())
+        assertEquals("0", scalar("SELECT count(*) FROM $log"))
+    }
+
+    @Test fun `combined retention can trigger an earlier turn than max lag`() {
+        state { cleanupPolicy = CleanupPolicy.COMPACT_DELETE; segments = 5; retention = Duration.ofDays(3) }
+        put(item("quiet"))
+        db.execute("UPDATE jpgmq.topics SET opened_at=now()-interval '25 hours' WHERE id=${topic.id}")
+        wake()
+        steps()
+        assertEquals("1", scalar("SELECT write_segment FROM $catalog"))
+    }
+
     @Test fun `a timed out pass rolls back halves its budget and grows after progress`() {
         state()
         repeat(8) { put(item("$it")) }

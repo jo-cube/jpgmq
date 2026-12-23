@@ -106,6 +106,43 @@ internal class CompactionFaultTest : CompactFixture() {
         assertEquals("4", scalar("SELECT base_offset FROM ${log}_0"))
     }
 
+    @Test fun `moving one head leaves its draining rows out of the closed prefix`() {
+        topic = create(TopicConfig("draining", 2) { cleanupPolicy = CleanupPolicy.COMPACT })
+        val records = (0..1).map { part ->
+            item((0..100).first { murmur2("$it".toByteArray()) and 1 == part }.toString())
+        }
+        put(*records.toTypedArray())
+        rotate()
+        put(*records.toTypedArray())
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            Publisher(source).use { it.publish(gate, listOf(records[0])) }
+            due()
+            repeat(2) {
+                db.execute("UPDATE jpgmq.topics SET next_phase=0 WHERE id=${topic.id}")
+                steps()
+            }
+            assertEquals(listOf("1", "2"), db.query(
+                "SELECT segment FROM jpgmq.heads WHERE topic_id=${topic.id} ORDER BY partition_id",
+            ))
+            put(records[1])
+            steps(2)
+            wake()
+            steps()
+            assertEquals(listOf("1", "1"), db.query("SELECT compacted_to FROM $floors"))
+            assertEquals("2", scalar("SELECT count(*) FROM $latest WHERE record_offset=0"))
+            gate.commit()
+        }
+        repeat(10) {
+            if (scalar("SELECT first_segment FROM $catalog") != "2") {
+                wake()
+                steps()
+            }
+        }
+        assertEquals(listOf("3", "2"), db.query("SELECT compacted_to FROM $floors ORDER BY partition_id"))
+        assertEquals("2", scalar("SELECT base_offset FROM $log"))
+    }
+
     @Test fun `a queued reader survives a busy leaf while another topic makes progress`() {
         state()
         put(item("key"))
@@ -131,6 +168,12 @@ internal class CompactionFaultTest : CompactFixture() {
                         val later = pool.submit<Int> {
                             queued.createStatement().use { s ->
                                 s.executeQuery("SELECT count(*) FROM jpgmq.messages_state").use { it.next(); it.getInt(1) }
+                            }
+                        }
+                        observer.createStatement().use { s ->
+                            eventually {
+                                s.executeQuery("SELECT EXISTS (SELECT FROM pg_locks WHERE relation='${log}_0'::regclass " +
+                                    "AND mode='AccessShareLock' AND NOT granted)").use { it.next(); it.getBoolean(1) }
                             }
                         }
                         assertEquals(other.id, maintain(source, topic.id))

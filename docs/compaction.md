@@ -29,14 +29,28 @@ key. Each pass covers at most 100,000 messages and 64 MiB of original data
 in one partition. The first whole row always fits. Larger passes can combine
 more changes to a busy key before writing it once, at a cost in working
 memory for distinct keys. A cancelled fold reduces the next pass, down to
-one row. Successful full passes gradually raise the limit again.
+one row. Successful folds gradually raise the limit again.
 
 An early turn needs at least 10,000 messages or 64 MiB pending and the
 configured dirty ratio. Lower ratios compact more often and can rewrite
-the same key more often. Higher ratios defer work until the segment age
-limit. For COMPACT_DELETE the shorter of maximum lag and retention divided
-by the ring size minus two controls that age. These are triggers for work.
+the same key more often. Higher ratios need more pending messages before
+the next early turn. For COMPACT_DELETE the age trigger is the shorter of
+maxCompactionLag and retention / (segments − 2). These are triggers for work.
 Busy heads, full rings, lag and polling intervals can delay completion.
+
+Allow space for closed and open log segments, the latest table, indexes
+and old row versions. Every replacement updates an indexed offset. Physical
+space can grow much faster than the key count if autovacuum falls behind.
+Check long-running transactions and vacuum progress before tuning cleanup.
+Look for dead tuples and recent vacuums on the relevant latest table.
+
+```sql
+SELECT t.name, s.relname, s.n_live_tup, s.n_dead_tup, s.last_autovacuum,
+       pg_size_pretty(pg_total_relation_size(s.relid)) AS total_size
+FROM jpgmq.topics t
+JOIN pg_stat_user_tables s ON s.schemaname = 'jpgmq' AND s.relname = 'latest_' || t.id
+WHERE t.name = 'prices';
+```
 
 If cleanup falls behind, check the topic's blocked_on, blocked_since,
 last_error, next_run and pass_limit. Finish long transactions, check for
@@ -74,3 +88,6 @@ The compaction view shows exclusive offsets compacted_to (F), forgotten_to
 (H, marker expiry) and expired_to (D, age expiry). live_keys counts rows
 in latest including retained markers. pending counts log messages from F
 to the head. Inspect on the primary in short READ COMMITTED statements.
+When auditing across truncation, lock the topic's log in ACCESS SHARE
+mode in a transaction before taking the snapshot. End the transaction
+promptly so that cleanup can reuse the oldest table.

@@ -136,7 +136,11 @@ Open topics with `Jpgmq.openTopic(connection, "events")`. Run the DO block
 again in the creation transaction for later topics. It grants parent
 access for publish and consume, and leaf TRUNCATE for cleanup. Omit
 cleanup rights if another trusted process runs maintenance. Only grant
-that role to trusted applications. It can truncate live data directly.
+that role to trusted applications. It can truncate live data directly
+and modify retained state. Use a separate role with SELECT and only
+the inspection functions for read-only access. The inspection functions
+run with invoker rights and need SELECT on topics, floors, log parents
+and latest tables.
 
 The role needs UPDATE on one groups column to lock the group. Identity
 columns need no explicit sequence grants. The example includes optional inspection of messages and compaction. Grant access to application tables used in effects separately.

@@ -52,7 +52,7 @@ deadlock victim. Two-phase commit is unsupported.
 
 The default partition is Kafka's positive Murmur2 hash modulo the partition
 count. Select `Partitioner.MURMUR3` for unsigned Murmur3. Null keys move as
-a batch. An explicit zero-based partition overrides both. Values may be null.
+a batch. On a DELETE topic an explicit zero-based partition overrides both. Values may be null.
 Keys, values and encoded headers together must fit the topic's
 `maxMessageBytes` (default 1 MiB, up to 4 MiB). A call can contain up to
 8,192 records and 16 MiB. The publisher snapshots binary inputs. Each

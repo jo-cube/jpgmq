@@ -85,8 +85,8 @@ are retried. A crashed worker commits the cursor and moves together. A separate 
 no head in the draining segment before recording closure. A late publisher
 therefore finishes before closure or sees its head in the new segment.
 
-Only the oldest closed segment can be reclaimed, once a full retention
-has passed. Emptying locks its leaf exclusively with NOWAIT for the first
+For DELETE only the oldest closed segment can be reclaimed, once a full
+retention has passed. Emptying locks its leaf exclusively with NOWAIT for the first
 ten attempts, then uses a 50 ms lock timeout per acquisition. A queued
 exclusive request can delay later readers. Truncation, removal of the
 segment entry and advancing the oldest number commit together. The
@@ -96,6 +96,12 @@ in a subtransaction under the topic lock. Busy resources retry after
 and available workers determine when the next attempt actually runs.
 
 ## Compacted logs
+
+The worker uses the topic row to cycle through movement, folding, marker
+expiry, age expiry and truncation. Each data phase has its own partition
+cursor. An idle topic stores the active leaf and its insert counter sampled
+before the work check. A change only prompts another look. The timed
+fallback also covers statistics delayed by a session or reset by a crash.
 
 The topic row is the sole cleanup gate across movement, folding, expiry
 and truncation. Each phase runs with fresh snapshots after acquiring it.
@@ -108,7 +114,10 @@ change under the gate.
 
 Grouping by the full key yields one winning offset per key. The gaps
 between sorted winners encode a byte mask relative to F. A second scan
-streams arrays through the mask directly into the upsert. The hash index
+streams arrays through the mask directly into the upsert. Aligned
+set-returning functions in the projection let PostgreSQL stream each
+record. Putting those functions in FROM can spool a single expanded row
+to disk at the maximum message setting. The hash index
 identity is the first 16 bytes of SHA-256. Conflict updates require exact
 key equality. A suppressed update or a second hit on the same target
 aborts the entire pass. RETURNING old.record_offset counts newly inserted

@@ -379,7 +379,7 @@ BEGIN
             ),$2)
         ), gone AS (
             DELETE FROM jpgmq.latest_%2$s l USING due d
-            WHERE l.partition_id=$1 AND l.key_hash=d.key_hash AND l.record_offset=d.record_offset
+            WHERE l.partition_id=$1 AND l.key_hash=d.key_hash AND l.record_offset=d.record_offset %3$s
             RETURNING l.record_offset
         )
         SELECT (SELECT count(*) FROM due), count(*), max(record_offset)+1 FROM gone',

@@ -11,7 +11,8 @@ makes about 12 single-statement checks per minute, returns the connection
 between checks and changes no time-based rows. Only use the writable primary with
 either auto-commit setting, READ COMMITTED and bounded pool and socket waits.
 The [request timeout](production.md) applies to each maintenance statement.
-After a cancellation the worker waits one idle interval before retrying.
+An uncaught cancellation makes the worker wait one idle interval.
+A cancelled compaction step can instead record its retry on the topic.
 
 For DELETE, retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical
@@ -34,7 +35,7 @@ FROM jpgmq.topics;
 
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A
-full ring waits for the oldest segment to age out. Publishing continues
+full time-based ring waits for the oldest segment to age out. Publishing continues
 in the current table. A failed step rolls back and records a database
 error for retry with increasing delays. Check connectivity and worker
 logs if the database cannot record the error. Never truncate a table or
