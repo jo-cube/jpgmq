@@ -118,13 +118,14 @@ internal open class ConsumerTest : StorageFixture() {
             state.deliver()
             state.commit(null)
             consumer().use { other ->
-                assertEquals(1L, other.poll(ZERO).first().offset)
+                assertTrue(other.poll(ZERO).isEmpty())
                 assertTrue(state.canDrain())
                 state.heartbeat()
                 assertFalse(state.canDrain())
                 state.fetch()
                 state.commit(null)
                 assertTrue(state.deliver().isEmpty())
+                assertEquals(1L, other.poll(ZERO).first().offset)
             }
         } finally { state.leave() }
     }
@@ -183,6 +184,9 @@ internal open class ConsumerTest : StorageFixture() {
             val all = a.poll(ZERO)
             assertEquals(4, all.size)
             consumer().use { b ->
+                assertTrue(b.poll(ZERO).isEmpty())
+                db.execute("UPDATE jpgmq.assignments SET member_id=next_member_id,next_member_id=NULL," +
+                    "generation=generation+1 WHERE next_member_id IS NOT NULL")
                 assertEquals(2, b.poll(ZERO).size)
                 assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit(all) }.outcome)
                 repeat(2) {

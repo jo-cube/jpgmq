@@ -187,6 +187,7 @@ CREATE TABLE jpgmq.assignments (
     topic_id bigint NOT NULL,
     partition_id integer NOT NULL CHECK (partition_id >= 0),
     member_id uuid,
+    next_member_id uuid,
     generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
     position bigint NOT NULL CHECK (position >= 0),
     started_at bigint,
@@ -196,8 +197,10 @@ CREATE TABLE jpgmq.assignments (
     PRIMARY KEY (group_id, topic_id, partition_id)
 ) WITH (fillfactor = 60);
 
+CREATE INDEX pending_transfers ON jpgmq.assignments (group_id,member_id) WHERE next_member_id IS NOT NULL;
+
 CREATE VIEW jpgmq.consumer_lag AS
-SELECT g.name AS group_id, t.name AS topic, a.partition_id AS partition, a.member_id,
+SELECT g.name AS group_id, t.name AS topic, a.partition_id AS partition, a.member_id, a.next_member_id,
        a.position, h.next_offset AS head, h.next_offset - a.position AS distance, m.lease_until,
        a.started_at, a.start_target, a.restarts, f.compacted_to, f.forgotten_to, f.expired_to,
        CASE WHEN a.eligible THEN greatest(0, greatest(a.start_target,f.compacted_to)-a.position) END AS rebuild_distance,

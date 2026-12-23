@@ -25,6 +25,32 @@ member. Every owner change increments the generation, including release
 to nobody. A lease controls permission to read. Acknowledgement rights
 end when ownership changes.
 
+## Handover
+
+For a living holder write only next_member_id. Sharing can withdraw or
+replace that request. For a departed or expired holder change ownership
+immediately. The next read excludes announced partitions from its byte
+window. A commit returns all announcements for this member through a
+partial index, even when it only updated a different partition. Discard
+the relevant buffered suffixes and pending skips. Resume at C if the
+announcement disappears.
+
+Release partitions with no unacknowledged deliveries in one statement.
+After maxPollInterval from first observation, release even with outstanding
+records and invalidate all deliveries. Release takes the group lock then
+ordered assignment locks, compares the holder and generation and installs
+the current requested owner. K, F0, B and restart count stay unchanged.
+If the request was withdrawn in flight, retain the holder and advance
+the generation anyway. A lost reply leaves the same releases to retry
+before the next fetch. This fence prevents late requests from taking
+effect after a withdrawal or after ownership returns. A confirmed commit
+remains confirmed if the following release fails.
+
+A voluntary transfer can retire one cursor while tokens covering other
+partitions remain valid. Bind each batch end to that cursor incarnation.
+A repeated commit cannot advance a reacquired partition after a successor
+has sought backwards.
+
 ## Reading
 
 Sort topics by ID and divide them into fixed groups of at most four.
@@ -75,8 +101,8 @@ per minute at defaults. Short explicit polls can cost more.
 
 The consumer holds separate saved, delivered and fetched offsets. Batch
 tokens capture the cumulative delivered frontier and an epoch. A seek,
-rejection or revocation discards the epoch. One auto-commit statement locks
-the affected assignment rows in partition order, validates member,
+rejection or forced loss discards the epoch. One auto-commit statement locks
+the affected assignment rows in topic and partition order, validates member,
 generation and last observed saved position on **all** locked versions,
 then advances all or none. There is no subsequent member or group lock.
 

@@ -30,6 +30,10 @@ internal fun decodePage(
             start = getLong(5)
             val cursor = Cursor(getLong(3), getLong(4), fetched = start, head = getLong(6))
             page.positions[p] = cursor
+            if (getBoolean(if (single == null) topicColumn + 1 else topicColumn)) {
+                page.announced.add(p)
+                continue
+            }
             if (group.index(p) == null) continue
             if (start > cursor.head) page.loss = DataLossException(groupId, p, start, cursor.head)
             if (topic.compacted) {

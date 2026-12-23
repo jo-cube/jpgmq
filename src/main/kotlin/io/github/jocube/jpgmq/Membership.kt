@@ -142,43 +142,78 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
                 while (r.next()) subscribers.getOrPut(r.getLong(2)) { mutableListOf() }.add(r.getObject(1, UUID::class.java))
             }
         }
-        val owners = linkedMapOf<Long, MutableList<UUID?>>()
+        val owners = linkedMapOf<Long, MutableList<Owner>>()
         c.createStatement().use {
             it.executeQuery("""
-                SELECT topic_id,partition_id,member_id FROM jpgmq.assignments WHERE $scope ORDER BY topic_id,partition_id
+                SELECT topic_id,partition_id,member_id,next_member_id FROM jpgmq.assignments WHERE $scope ORDER BY topic_id,partition_id
             """).use { r ->
                 while (r.next()) {
                     val rows = owners.getOrPut(r.getLong(1)) { mutableListOf() }
                     check(rows.size == r.getInt(2)) { "Missing assignment in topic ${r.getLong(1)} at partition ${rows.size}." }
-                    rows.add(r.getObject(3, UUID::class.java))
+                    rows.add(Owner(r.getObject(3, UUID::class.java), r.getObject(4, UUID::class.java)))
                 }
             }
         }
         val totals = mutableMapOf<UUID, Int>()
         val changes = buildList {
             for ((topic, previous) in owners) {
-                val next = stickyOwners(previous, subscribers[topic].orEmpty(), totals)
-                for (p in previous.indices) if (previous[p] != next[p]) add(Transfer(topic, p, next[p]))
+                val live = subscribers[topic].orEmpty()
+                val next = stickyOwners(previous.map { it.current }, live, totals)
+                val eligible = live.toHashSet()
+                for ((p, old) in previous.withIndex()) {
+                    val owner = if (old.current in eligible && old.current != next[p]) Owner(old.current, next[p])
+                        else Owner(next[p], null)
+                    if (old != owner) add(Transfer(topic, p, owner))
+                }
             }
         }
         val moved = if (changes.isEmpty()) 0 else c.prepareStatement("""
-            WITH wanted(t,p,m) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[])),
+            WITH wanted(t,p,m,n) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[],?::uuid[])),
             ready AS MATERIALIZED (
-                SELECT a.topic_id,a.partition_id,w.m FROM jpgmq.assignments a
+                SELECT a.topic_id,a.partition_id,w.m,w.n FROM jpgmq.assignments a
                 JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p WHERE a.group_id=$group
                 ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a SKIP LOCKED
             )
-            UPDATE jpgmq.assignments a SET member_id=r.m,generation=generation+1
+            UPDATE jpgmq.assignments a SET member_id=r.m,next_member_id=r.n,
+                generation=generation+(a.member_id IS DISTINCT FROM r.m)::int
             FROM ready r WHERE a.group_id=$group AND (a.topic_id,a.partition_id)=(r.topic_id,r.partition_id)
         """).use {
             it.setObject(1, changes.map { change -> change.topic }.toLongArray(), Types.ARRAY)
             it.setObject(2, changes.map { change -> change.partition }.toIntArray(), Types.ARRAY)
-            it.setArray(3, c.createArrayOf("uuid", changes.map { change -> change.owner }.toTypedArray()))
+            it.setArray(3, c.createArrayOf("uuid", changes.map { change -> change.owner.current }.toTypedArray()))
+            it.setArray(4, c.createArrayOf("uuid", changes.map { change -> change.owner.next }.toTypedArray()))
             it.executeUpdate()
         }
         val retry = moved != changes.size
         c.createStatement().use {
             it.executeUpdate("UPDATE jpgmq.members SET rebalance=$retry WHERE $scope AND rebalance<>$retry")
+        }
+    }
+
+    // The group lock serializes a release with sharing. Use the locked
+    // successor, which may have changed. Even a withdrawn request fences
+    // a delayed duplicate before the holder can resume fetching.
+    fun release(member: Member, giving: Map<TopicPartition, Long>): Unit = source.borrow { c ->
+        c.prepareStatement("""
+            WITH wanted(t,p,g) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[])),
+            held AS MATERIALIZED (
+                SELECT a.group_id,a.topic_id,a.partition_id,a.member_id,a.next_member_id,a.generation,w.g
+                FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
+                WHERE a.group_id=(SELECT id FROM jpgmq.groups WHERE id=? FOR NO KEY UPDATE)
+                ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
+            )
+            UPDATE jpgmq.assignments a
+            SET member_id=coalesce(h.next_member_id,h.member_id),next_member_id=NULL,generation=h.generation+1
+            FROM held h WHERE (a.group_id,a.topic_id,a.partition_id)=(h.group_id,h.topic_id,h.partition_id)
+                AND h.member_id=? AND h.generation=h.g
+            RETURNING 1
+        """).use {
+            it.setObject(1, giving.keys.map { p -> p.topic.id }.toLongArray(), Types.ARRAY)
+            it.setObject(2, giving.keys.map { p -> p.partition }.toIntArray(), Types.ARRAY)
+            it.setObject(3, giving.values.toLongArray(), Types.ARRAY)
+            it.setLong(4, member.group)
+            it.setObject(5, member.id)
+            it.executeQuery().close()
         }
     }
 
@@ -205,7 +240,8 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     }
 }
 
-private data class Transfer(val topic: Long, val partition: Int, val owner: UUID?)
+private data class Owner(val current: UUID?, val next: UUID?)
+private data class Transfer(val topic: Long, val partition: Int, val owner: Owner)
 
 internal fun stickyOwners(
     owners: List<UUID?>,

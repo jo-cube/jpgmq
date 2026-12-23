@@ -162,7 +162,7 @@ GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, member_id, topics, lease_until), DELETE,
     UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, start_target, eligible, restarts),
-    UPDATE(member_id, generation, position, started_at, start_target, eligible, restarts) ON jpgmq.assignments TO jpgmq_app;
+    UPDATE(member_id, next_member_id, generation, position, started_at, start_target, eligible, restarts) ON jpgmq.assignments TO jpgmq_app;
 
 -- Clean up
 GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint, integer) TO jpgmq_app;

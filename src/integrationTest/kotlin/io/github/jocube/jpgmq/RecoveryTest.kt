@@ -97,7 +97,11 @@ internal open class RecoveryTest : StorageFixture() {
             consumer().use { b ->
                 val batch = a.poll(ZERO)
                 faults.loseWrite = true
-                faults.beforeRecovery = { assertTrue(b.poll(ZERO).isEmpty()) }
+                faults.beforeRecovery = {
+                    assertTrue(b.poll(ZERO).isEmpty())
+                    db.execute("UPDATE jpgmq.assignments SET generation=generation+1,member_id=next_member_id," +
+                        "next_member_id=NULL WHERE next_member_id IS NOT NULL")
+                }
                 a.commit(batch)
                 assertEquals("2/1", state())
                 assertThrows(CommitException::class.java) { a.commit(batch) }

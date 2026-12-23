@@ -138,6 +138,7 @@ internal open class EffectsTest : StorageFixture() {
         consumer().use { a ->
             val first = a.poll(ZERO)
             consumer().use { b ->
+                db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
                 b.poll(ZERO)
                 assertThrows(CommitException::class.java) { a.commit(first) { fail<Unit>("ran stale block") } }
             }
@@ -147,7 +148,8 @@ internal open class EffectsTest : StorageFixture() {
                 assertThrows(CommitException::class.java) {
                     a.commit(next) {
                         it.insert()
-                        assertEquals(1, b.poll(ZERO).size)
+                        db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                        assertEquals(3, b.poll(ZERO).size)
                     }
                 }
             }

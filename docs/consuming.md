@@ -81,15 +81,28 @@ The physical row estimate can shorten a fetch and never exceeds 16,384
 log rows. Each row can hold several records.
 Allow at least 64 bytes per record, plus one final log row that crosses
 the budget. One poll drains up to `maxPollRecords`, possibly less.
-A joining consumer can take partitions immediately. Buffered records
-can repeat for up to one heartbeat interval (one third of the shorter
-of sessionTimeout and maxPollInterval, normally 15 seconds) from the
-start of the last ownership read, plus a poll already in flight. The old owner can no longer save
-progress there. Losing any partition invalidates outstanding batches and
-rewinds retained partitions too. The heartbeat runs independently, normally
-every 15 seconds. After sessionTimeout (45 seconds) without renewal or
-maxPollInterval (five minutes) without polling, another member can take over.
-An expired, unreplaced owner can still commit. The next database read rejoins.
+
+## Changing members
+
+When another consumer joins, the group announces transfers to living
+holders. The next database read or acknowledgement reports the change.
+Delivery stops on those partitions. Commit the batches you already have.
+The library gives up each partition as soon as its deliveries are saved.
+Unrelated buffered records remain available. A new member may see empty
+polls until its first transfer. Keep polling. The view
+`jpgmq.consumer_lag.next_member_id` shows a pending recipient.
+
+If you keep polling without acknowledging, the library gives up the
+partition after `maxPollInterval` from noticing the request. A forced loss
+invalidates outstanding batches and rewinds unsaved work. Closing gives
+up all partitions immediately, including unsaved deliveries.
+
+The heartbeat runs independently every third of the shorter of sessionTimeout
+and maxPollInterval, normally every 15 seconds. After sessionTimeout (45 seconds)
+without renewal or maxPollInterval (five minutes) without polling, another
+member can take over immediately. An expired, unreplaced owner can still
+commit. A buffered read can miss a takeover for one heartbeat interval plus
+a poll already in flight. Ownership and generation still fence all writes.
 
 ## Reading compacted topics
 

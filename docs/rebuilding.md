@@ -115,7 +115,9 @@ and current compaction boundary. Neither counts retained records.
 For several topics include the topic ID in the state key, in each upsert
 and in the restart DELETE. Use `row.topicPartition.topic.id` and
 `row.topicPartition.partition`. The group can own a different set after
-any poll. Local readiness covers only the assigned compacted partitions,
+a poll or acknowledgement. During handover the old owner stops delivery
+on the announced partition. The successor inherits the saved position,
+initial bounds and restart count. Local readiness covers only the assigned compacted partitions,
 never the whole group or the time-based topics.
 
 ## State ownership

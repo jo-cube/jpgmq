@@ -32,9 +32,18 @@ internal open class MembershipTest : StorageFixture() {
                 gate.rollback()
             }
         }
+        fun release() {
+            val offers = db.query("SELECT partition_id FROM jpgmq.assignments WHERE next_member_id IS NOT NULL")
+            if (offers.isNotEmpty()) g.release(a, offers.associate { TopicPartition(topic, it.toInt()) to 1L })
+        }
         g.rebalance()
+        release()
         assertEquals(2, owned(b))
         val c = g.join()
+        release()
+        g.release(b, (0..3).associate { TopicPartition(topic, it) to 2L }.filterKeys { key ->
+            scalar("SELECT (next_member_id IS NOT NULL) FROM jpgmq.assignments WHERE partition_id=${key.partition}") == "t"
+        })
         assertEquals(listOf(1, 1, 2), listOf(a, b, c).map(::owned).sorted())
         g.rebalance(c)
         assertEquals(0, owned(c))
@@ -116,7 +125,10 @@ internal open class MembershipTest : StorageFixture() {
         val g = group()
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
             val members = List(6) { tasks.submit<Member> { g.join() } }.map { it.get(10, SECONDS) }
-            assertEquals(listOf(0, 0, 1, 1, 1, 1), members.map(::owned).sorted())
+            val planned = members.map { member ->
+                scalar("SELECT count(*) FROM jpgmq.assignments WHERE coalesce(next_member_id,member_id)='${member.id}'").toInt()
+            }
+            assertEquals(listOf(0, 0, 1, 1, 1, 1), planned.sorted())
         }
     }
 }

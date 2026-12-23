@@ -22,6 +22,7 @@ internal class Change(
     val seek: Boolean = false,
     var restartFrom: Long? = null,
 ) {
+    val announced = mutableSetOf<TopicPartition>()
     val restarting get() = restartFrom != null
     private val resample get() = restarting && moves.first().partition.topic.compacted
     var restartedAt: Long? = null
@@ -96,9 +97,15 @@ internal class Change(
             UPDATE jpgmq.assignments a SET $update
             FROM held h,valid v WHERE $key AND v.ok RETURNING ${if (restarting) "a.position" else "1"}
         )
-        SELECT count(*)${if (restarting) ",max(position)" else ""} FROM moved
+        SELECT count(*),${if (restarting) "max(position)" else "NULL::bigint"},NULL::int FROM moved
+        UNION ALL
+        SELECT NULL,topic_id,partition_id FROM jpgmq.assignments
+        WHERE group_id=? AND member_id=? AND next_member_id IS NOT NULL
     """).use { s ->
-        if (transaction != null) s.setString(8, transaction)
+        var param = 8
+        if (transaction != null) s.setString(param++, transaction)
+        s.setLong(param++, member.group)
+        s.setObject(param, member.id)
         // Only a rejection during execution proves the auto-commit write failed.
         // A later failure decoding the reply or recycling the loan still needs a fence.
         val result = try { s.executeQuery() } catch (error: SQLException) {
@@ -106,9 +113,17 @@ internal class Change(
             throw error
         }
         result.use { r ->
-            check(r.next())
-            if (restarting) restartedAt = r.getLong(2)
-            r.getInt(1) == moves.size
+            var accepted = false
+            while (r.next()) {
+                val count = r.getInt(1)
+                if (r.wasNull()) {
+                    announced.add(TopicPartition(member.topics.getValue(r.getLong(2)), r.getInt(3)))
+                } else {
+                    if (restarting) restartedAt = r.getLong(2)
+                    accepted = count == moves.size
+                }
+            }
+            accepted
         }
     }
 

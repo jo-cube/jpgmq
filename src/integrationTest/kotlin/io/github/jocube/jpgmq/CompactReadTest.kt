@@ -23,7 +23,7 @@ internal class CompactReadTest : CompactFixture() {
             val batch = c.poll(ZERO)
             assertEquals(1L, batch.single().offset)
             assertEquals(0L, batch.starts[TopicPartition(topic, 0)])
-            assertEquals(3L, batch.ends[TopicPartition(topic, 0)])
+            assertEquals(3L, batch.ends[TopicPartition(topic, 0)]?.end)
             c.commit(batch) { it.createStatement().use { s -> s.execute("SELECT 1") } }
             assertEquals("3", scalar("SELECT position FROM jpgmq.assignments"))
         }
@@ -104,7 +104,7 @@ internal class CompactReadTest : CompactFixture() {
             reader.fetch()
             val batch = reader.deliver()
             assertTrue(batch.isEmpty())
-            assertEquals(1L, batch.ends[TopicPartition(topic, 0)])
+            assertEquals(1L, batch.ends[TopicPartition(topic, 0)]?.end)
             assertEquals("0", scalar("SELECT position FROM jpgmq.assignments"))
             reader.commit(batch)
             reader.snapshot()

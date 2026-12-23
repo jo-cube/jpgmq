@@ -23,7 +23,7 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
         if (topics.isEmpty()) return """
             $membership
             SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$primary,
-                   f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.restarts
+                   f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.restarts,a.next_member_id IS NOT NULL
             FROM me LEFT JOIN jpgmq.assignments a USING (group_id,member_id)
             LEFT JOIN jpgmq.heads h USING (topic_id,partition_id)
             LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
@@ -70,7 +70,8 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
                 SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
             ), owned AS MATERIALIZED (
                 SELECT a.topic_id AS t,a.partition_id AS p,a.generation AS g,a.position AS k,
-                       i.pos AS c,h.next_offset AS n,j.idx < ? AS wrapped $bounds
+                       i.pos AS c,h.next_offset AS n,j.idx < ? AS wrapped,
+                       a.next_member_id IS NOT NULL AS leaving $bounds
                 FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
                 JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
                 $floorJoin
@@ -82,7 +83,7 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
                 ${if (single) "WHERE a.topic_id=${topics.single().id}" else ""}
             ), candidates AS (
                 SELECT o.t,o.p,o.wrapped,x.*
-                FROM (SELECT *,?::int AS cap FROM owned WHERE c<n AND wrapped IS NOT NULL ORDER BY wrapped,t,p) o
+                FROM (SELECT *,?::int AS cap FROM owned WHERE c<n AND NOT leaving AND wrapped IS NOT NULL ORDER BY wrapped,t,p) o
                 CROSS JOIN LATERAL ($candidates) x
                 ORDER BY o.wrapped,o.t,o.p,x.e LIMIT ?
             ), sized AS (
@@ -96,7 +97,7 @@ internal class ReadGroup(val topics: List<Topic>, private val onlyGroup: Boolean
                 ORDER BY o.wrapped,o.t,o.p,s.e
             )
             SELECT o.retry,o.p,${fields("g","k","c","n")},o.slot,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
-                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic
+                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic,o.leaving
             FROM ordered o $latest LEFT JOIN LATERAL ($logs) g ON true
             ORDER BY o.wrapped,o.t,o.p,o.e
         """.trim()

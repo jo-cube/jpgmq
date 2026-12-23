@@ -3,10 +3,12 @@ package io.github.jocube.jpgmq
 import java.sql.SQLException
 import javax.sql.DataSource
 
+internal class Delivery(val cursor: Cursor, val end: Long)
+
 public class ConsumerBatch internal constructor(
     private val records: List<ConsumerRecord>,
     internal val epoch: Any,
-    internal val ends: Map<TopicPartition, Long>,
+    internal val ends: Map<TopicPartition, Delivery>,
     internal val starts: Map<TopicPartition, Long> = emptyMap(),
 ) : AbstractList<ConsumerRecord>(), RandomAccess {
     override val size: Int get() = records.size
@@ -19,6 +21,7 @@ internal class Consumption(
     source: DataSource,
     private val config: ConsumerConfig,
     topics: List<Topic>,
+    private val clock: () -> Long = System::nanoTime,
 ) {
     private val compacted = topics.any { it.compacted }
     private val group = Membership(source, config, topics)
@@ -38,6 +41,52 @@ internal class Consumption(
     private var staged = false
     private var readFailure: SQLException? = null
     private var pending: Change? = null
+    private val deadlines = mutableMapOf<TopicPartition, Long>()
+    private var releasing: Map<TopicPartition, Long> = emptyMap()
+
+    // Stop delivery at observation, even with a partly drained local page.
+    // A withdrawn announcement resumes from the delivered boundary.
+    private fun observe(announced: Set<TopicPartition>) {
+        if (announced.isEmpty() && deadlines.isEmpty()) return
+        deadlines.keys.retainAll(announced)
+        for (p in announced) {
+            val cursor = positions[p] ?: continue
+            deadlines.putIfAbsent(p, clock() + config.maxPollInterval.toNanos())
+            cursor.skipTo = 0
+            cursor.fetched = cursor.delivered
+            cursor.target = null
+            if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
+        }
+        buffered.removeAll { it.first().topicPartition in announced }
+    }
+
+    // Keep a separate release step so the application handoff can later
+    // precede it. Never turn a successful commit into a failed commit.
+    private fun giveUp() {
+        if (deadlines.isEmpty() || releasing.isNotEmpty()) return
+        val now = clock()
+        val ready = deadlines.filter { (p, end) ->
+            val cursor = positions.getValue(p)
+            cursor.lastRecordEnd <= cursor.saved || now - end >= 0
+        }
+        if (ready.isEmpty()) return
+        releasing = ready.mapValues { positions.getValue(it.key).generation }
+        if (ready.keys.any { positions.getValue(it).let { c -> c.lastRecordEnd > c.saved } }) reset()
+        for (p in ready.keys) {
+            positions.remove(p)
+            deadlines.remove(p)
+        }
+        try { finishRelease() } catch (_: java.sql.SQLException) {
+            // The next poll retries exactly these generations before reading.
+            recheck = true
+        }
+    }
+
+    private fun finishRelease() {
+        if (releasing.isEmpty()) return
+        group.release(checkNotNull(member), releasing)
+        releasing = emptyMap()
+    }
 
     private fun reset() {
         // Invalidate every token. Only dropped deliveries make a bare commit unsafe.
@@ -91,6 +140,8 @@ internal class Consumption(
     fun leave() {
         val current = member ?: return
         member = null
+        deadlines.clear()
+        releasing = emptyMap()
         reset()
         positions.clear()
         group.rebalance(current)
@@ -98,7 +149,8 @@ internal class Consumption(
 
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
-        if (staged || buffered.isEmpty() || recheck) return false
+        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
+        if (deadlines.values.any { clock() - it >= 0 }) return false
         val now = System.nanoTime()
         if (now - checkedAt >= config.heartbeatInterval) return false
         lastPoll = now
@@ -108,7 +160,7 @@ internal class Consumption(
     private fun nextGroup(): ReadGroup {
         if (chunks.size == 1) return chunks.single()
         val busy = buildSet {
-            for ((p, cursor) in positions) if (cursor.fetched != cursor.head) add(byTopic.getValue(p.topic))
+            for ((p, cursor) in positions) if (p !in deadlines && cursor.fetched != cursor.head) add(byTopic.getValue(p.topic))
         }
         for (i in chunks.indices) {
             val chunk = chunks[(turn + i) % chunks.size]
@@ -119,6 +171,7 @@ internal class Consumption(
 
     fun fetch() {
         pending?.let { resolve(it, null) }
+        finishRelease()
         val now = System.nanoTime()
         if (now - lastPoll >= config.maxPollInterval.toNanos()) leave()
         lastPoll = now
@@ -152,6 +205,7 @@ internal class Consumption(
                 }) {
                 reset()
                 positions.clear()
+                deadlines.clear()
                 return@repeat
             }
             for ((p, seen) in page.positions) {
@@ -159,6 +213,7 @@ internal class Consumption(
                     if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
                 }
                 cursor.head = seen.head
+                if (p in page.announced) continue
                 if (chunk === heads) {
                     cursor.floor = seen.floor
                     cursor.target = seen.target
@@ -175,16 +230,18 @@ internal class Consumption(
                     cursor.skipTo = maxOf(cursor.skipTo, seen.skipTo)
                 }
             }
+            observe(page.announced)
             page.loss?.let {
                 reset()
                 readFailure = it
+                giveUp()
                 return
             }
             if (page.expired?.topicPartition?.topic?.compacted == true) {
                 readFailure = page.expired
+                giveUp()
                 return
             }
-            if (chunk === heads && limit > 0 && nextGroup() !== heads) return@repeat
             if (chunk !== heads && limit > 0) turn = (chunks.indexOf(chunk) + 1) % chunks.size
             if (page.rows > 0) {
                 rowCharge = (page.charge / page.rows).toInt()
@@ -192,6 +249,8 @@ internal class Consumption(
             }
             staged = buffered.isNotEmpty()
             if (!staged && page.expired != null) readFailure = page.expired
+            giveUp()
+            if (chunk === heads && limit > 0 && releasing.isEmpty() && nextGroup() !== heads) return@repeat
             return
         }
         error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
@@ -234,14 +293,20 @@ internal class Consumption(
         }
         staged = false
         val token = epoch ?: Any().also { epoch = it }
-        return ConsumerBatch(records, token, positions.mapValues { it.value.delivered }, starts ?: emptyMap())
+        // Bind to this ownership, not just the partition. An old acknowledged
+        // token may outlive a handover, a successor's seek and a return.
+        val ends = buildMap {
+            for ((p, cursor) in positions) if (cursor.delivered > cursor.saved) put(p, Delivery(cursor, cursor.delivered))
+        }
+        return ConsumerBatch(records, token, ends, starts ?: emptyMap())
     }
 
     fun commit(batch: ConsumerBatch?) {
         if (batch != null && batch.ends.isEmpty()) return
         if (epoch == null || batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
         val moves = positions.mapNotNull { (p, cursor) ->
-            val target = if (batch == null) cursor.delivered else batch.ends[p] ?: return@mapNotNull null
+            val target = if (batch == null) cursor.delivered else
+                batch.ends[p]?.takeIf { it.cursor === cursor }?.end ?: return@mapNotNull null
             if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)
         }
         if (moves.isNotEmpty()) save(Change(checkNotNull(member), moves))
@@ -253,8 +318,10 @@ internal class Consumption(
             for (record in batch) putIfAbsent(record.topicPartition, record.offset)
         }
         val moves = starts.map { (p, start) ->
-            val cursor = positions.getValue(p)
-            val end = batch.ends.getValue(p)
+            val delivery = batch.ends.getValue(p)
+            val cursor = delivery.cursor
+            if (positions[p] !== cursor) reject("Ownership changed for $p.")
+            val end = delivery.end
             // A previous empty batch may have been saved after this poll. No
             // other token can end strictly inside this batch's record range.
             if (cursor.saved !in start until end) reject("Commit effects in order, exactly once per batch.")
@@ -303,6 +370,7 @@ internal class Consumption(
             buffered.removeAll { it.first().topicPartition == p }
             positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head)
         }
+        giveUp()
     }
 
     private fun save(change: Change) {
@@ -325,6 +393,8 @@ internal class Consumption(
             cursor.saved = change.restartedAt ?: move.target
             change.restartFrom?.let { cursor.restarts = it + 1 }
         }
+        observe(change.announced)
+        if (!change.seek) giveUp()
     }
 
     private fun reject(reason: String): Nothing {

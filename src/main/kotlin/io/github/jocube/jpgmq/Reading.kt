@@ -52,6 +52,7 @@ internal data class Cursor(
 
 internal class Page {
     val positions = linkedMapOf<TopicPartition, Cursor>()
+    val announced = mutableSetOf<TopicPartition>()
     val records = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     var rows = 0
     var charge = 0L
@@ -103,6 +104,7 @@ internal fun readPage(
                 val number = rows.getInt(2)
                 if (rows.wasNull()) continue
                 val p = TopicPartition(member.topics.getValue(rows.getLong(6)), number)
+                if (rows.getBoolean(11)) page.announced.add(p)
                 page.positions[p] = Cursor(rows.getLong(3), rows.getLong(4), head = rows.getLong(5),
                     floor = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() }, restarts = rows.getLong(10))
             } while (rows.next())
