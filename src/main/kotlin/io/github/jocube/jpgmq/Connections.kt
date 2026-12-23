@@ -29,3 +29,29 @@ internal inline fun <T> Connection.useBorrowed(action: (Connection) -> T): T {
         }
     }
 }
+
+internal inline fun <T> javax.sql.DataSource.borrow(action: (Connection) -> T): T =
+    connection.useBorrowed { c ->
+        require(c.autoCommit && !c.isReadOnly) { "Use a writable pool with autoCommit=true." }
+        action(c)
+    }
+
+internal inline fun <T> javax.sql.DataSource.transaction(action: (Connection) -> T): T = borrow { c ->
+    c.autoCommit = false
+    val result = try {
+        action(c).also { c.commit() }
+    } catch (error: Throwable) {
+        try {
+            c.rollback()
+        } catch (rollback: Throwable) {
+            // Never restore auto-commit on a transaction whose rollback failed.
+            error.addSuppressed(rollback)
+            runCatching { c.abort(Runnable::run) }.onFailure { error.addSuppressed(it) }
+            throw error
+        }
+        runCatching { c.autoCommit = true }.onFailure { error.addSuppressed(it) }
+        throw error
+    }
+    c.autoCommit = true
+    result
+}

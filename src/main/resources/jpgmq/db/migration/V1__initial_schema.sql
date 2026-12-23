@@ -87,3 +87,36 @@ RETURNS TABLE (
 ) STABLE LANGUAGE sql AS $$
     SELECT * FROM jpgmq.messages_for_key(topic_name, convert_to(wanted, 'UTF8'), in_partition)
 $$;
+
+CREATE TABLE jpgmq.groups (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text COLLATE "C" NOT NULL UNIQUE
+);
+
+CREATE TABLE jpgmq.members (
+    group_id bigint NOT NULL,
+    member_id uuid NOT NULL,
+    topic_id bigint NOT NULL,
+    lease_until timestamptz NOT NULL,
+    rebalance boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (group_id, member_id)
+) WITH (fillfactor = 70);
+
+CREATE TABLE jpgmq.assignments (
+    group_id bigint NOT NULL,
+    topic_id bigint NOT NULL,
+    partition_id integer NOT NULL CHECK (partition_id >= 0),
+    member_id uuid,
+    generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    position bigint NOT NULL CHECK (position >= 0),
+    PRIMARY KEY (group_id, topic_id, partition_id)
+) WITH (fillfactor = 60);
+
+CREATE VIEW jpgmq.consumer_lag AS
+SELECT g.name AS group_id, t.name AS topic, a.partition_id AS partition, a.member_id,
+       a.position, h.next_offset AS head, h.next_offset - a.position AS distance, m.lease_until
+FROM jpgmq.assignments a
+JOIN jpgmq.groups g ON g.id = a.group_id
+JOIN jpgmq.topics t ON t.id = a.topic_id
+JOIN jpgmq.heads h USING (topic_id, partition_id)
+LEFT JOIN jpgmq.members m USING (group_id, member_id);
