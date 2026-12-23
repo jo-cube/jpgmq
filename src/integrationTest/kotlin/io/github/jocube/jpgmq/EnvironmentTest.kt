@@ -32,9 +32,14 @@ internal class EnvironmentTest : StorageFixture() {
                     assertThrows(java.sql.SQLException::class.java) {
                         c.createStatement().use { it.execute("CREATE TABLE jpgmq.forbidden(id int)") }
                     }
+                    assertThrows(java.sql.SQLException::class.java) {
+                        c.createStatement().use { it.execute("UPDATE jpgmq.topics SET partitions=1 WHERE false") }
+                    }
                     Jpgmq.openTopic(c, name)
                 }
-                Publisher(app).use { p -> p.publish(PublishRecord(topic, null)) }
+                Publisher(app).use { p ->
+                    p.publish(List(topic.config.partitions) { PublishRecord(topic, null, partition = it) })
+                }
                 consumer(app, name).use { c ->
                     c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
                     c.seekToEnd(0)

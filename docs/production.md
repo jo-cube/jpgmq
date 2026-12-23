@@ -1,5 +1,88 @@
 # Running in production
 
+Use Java 25+ and one durable PostgreSQL 18+ primary at READ COMMITTED.
+Keep synchronous commits enabled. Size the pool for **concurrent** users,
+including unrelated application work. Set finite checkout, connect and
+server statement timeouts. jpgmq closes its loans. You close the pool.
+
+| Handle | Simultaneous connections |
+|---|---|
+| Consumer | One for foreground work and one for heartbeat. A single slot works if transactions finish promptly. |
+| Publisher | Up to `maxInFlightRequests` each for immediate calls and gathered sends. Caller transactions use their own connection. |
+| Maintenance | One per worker, returned between steps. |
+| Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
+
+Both pool auto-commit defaults work. Return clean, writable connections.
+Never wait for a second loan while holding the last one. Publish inside
+effects with the supplied connection. Keep blocks short enough for the
+lease even if checkout delays renewal. A stalled transaction can stop
+other work on a small pool.
+
+`requestTimeout` sets the JDBC network timeout for borrowed requests,
+including commits and rollback. A shorter existing timeout wins. It bounds
+a stalled response, not total time across queries, checkout, an effects
+block or your own connections. The block gets the pool's original timeout.
+The library restores both settings before release. A lost reply can still
+mean a successful write. Follow [publisher](publishing.md) and
+[consumer](consuming.md) recovery rules. Bound your own retries.
+Close and flush wait 30 seconds by default and accept a Duration override.
+
+For transaction pooling, keep each transaction on one backend. No runtime
+operation needs session state between transactions. Use pgJDBC
+`prepareThreshold=0` unless your pooler tracks protocol-level named
+prepared statements. Run migrations on a direct connection pool. The tests
+rotate real sessions. Verify your actual pooler configuration before rollout.
+
+## Distance and memory
+
+A backlog poll drains memory until another read or ownership check is due.
+At 10 ms per trip, 500 records and one commit per poll, even free local
+processing cannot exceed 50,000 records/s. Increase the poll size or
+commit several batches together if replaying more after failure is acceptable.
+For many independent send topics, increase concurrency only with spare
+connections. More workers can split a burst into smaller writes. Raise
+the batch target and linger together if that happens.
+
+Budget one fetch per consumer plus one crossing row (at most 4 MiB).
+The 4 MiB default allows several polls without reserving a large fraction
+of a modest heap per reader. Each record counts for at least 64 bytes.
+Allow extra space for pgJDBC, decoded arrays and headers, outstanding
+batches and partition maps. Each publisher charges its send buffer for
+payload, encoded headers and 64 bytes per message, including work in flight.
+Immediate calls can each snapshot another 16 MiB before admission.
+Bound concurrent callers, retained receipts and callbacks separately.
+
+## Settings
+
+Required arguments are the topic name and partition count, or the consumer
+group id. Use `ConsumerConfig("orders") { maxPollRecords = 1000 }` in Kotlin
+or `new ConsumerConfig("orders", o -> o.setMaxPollRecords(1000))` in Java.
+Durations use java.time.Duration. Kafka names indicate the closest match.
+
+| Setting | Kafka | Default | Change when |
+|---|---|---|---|
+| Topic name, partitions | topic, partitions | required | Choose identity and parallelism at creation. |
+| retention | retention.ms | 7 days | History must last longer or use less space. |
+| segments | — | 8 | Trade extra retention of 1 / (segments − 2) for more tables. |
+| maxMessageBytes | max.message.bytes | 1 MiB | Enforce smaller records or permit up to 4 MiB including keys and encoded headers. |
+| partitioner | partitioner.class | MURMUR2 | Use MURMUR3 for an existing key mapping. |
+| compression | compression.type | LZ4 | Choose OFF if LZ4 is unavailable or data is incompressible. |
+| keyLookup | — | true | Save index space if key searches are rare. |
+| Consumer groupId | group.id | required | Each independent subscription needs a distinct group. |
+| autoOffsetReset | auto.offset.reset | LATEST | Choose EARLIEST for first join from retained history. Expiry always requires a decision. |
+| maxPollRecords | max.poll.records | 500 | Trade commit frequency against processing time, up to 8,192. |
+| fetchMaxBytes | fetch.max.bytes | 4 MiB | Increase on distant links or reduce for many readers. |
+| fetchMaxWait | fetch.max.wait.ms | 500 ms | Shorten idle polling pauses for quieter topics. |
+| sessionTimeout | session.timeout.ms | 45 s | Allow for network and pool delays or accelerate takeover. |
+| maxPollInterval | max.poll.interval.ms | 5 min | Match the slowest processing between polls. |
+| Publisher linger | linger.ms | 5 ms | Wait longer to gather sparse sends. |
+| batchSize | batch.size | 16 KiB | Raise the ready threshold for bursts. |
+| bufferMemory | buffer.memory | 32 MiB | Allow more queued sends or constrain memory. |
+| maxBlock | max.block.ms | 1 min | Limit waiting for admission. |
+| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Match pool capacity. Each concurrent statement uses one connection. |
+| Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
+| requestTimeout | request.timeout.ms | 30 s | Bound stalled I/O per handle or initialization, in positive whole milliseconds. |
+
 ## Database rights
 
 Use a separate owner for `Jpgmq.initialize` and `createTopic`. Give the
@@ -16,21 +99,34 @@ and excluded. Grant access to application tables used in effects separately.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.check_publish(bigint, integer), jpgmq.maintain(bigint) TO jpgmq_app;
 GRANT SELECT ON jpgmq.topics, jpgmq.heads TO jpgmq_app;
-GRANT UPDATE(next_offset, segment, segment_start) ON jpgmq.heads TO jpgmq_app;
+
+-- Publish
+GRANT EXECUTE ON FUNCTION jpgmq.check_publish(bigint, integer) TO jpgmq_app;
+GRANT UPDATE(next_offset) ON jpgmq.heads TO jpgmq_app;
+
+-- Consume
+GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
+GRANT SELECT, INSERT(group_id, member_id, topic_id, lease_until), DELETE,
+    UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
+GRANT SELECT, INSERT(group_id, topic_id, partition_id, position),
+    UPDATE(member_id, generation, position) ON jpgmq.assignments TO jpgmq_app;
+
+-- Clean up
+GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint) TO jpgmq_app;
+GRANT UPDATE(segment, segment_start) ON jpgmq.heads TO jpgmq_app;
 GRANT UPDATE(first_segment, write_segment, next_partition, opened_at, next_run,
     last_error, failures, blocked_on, blocked_since, attempts) ON jpgmq.topics TO jpgmq_app;
-GRANT SELECT, INSERT, DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
-GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
-GRANT SELECT, INSERT, DELETE, UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
-GRANT SELECT, INSERT, UPDATE(member_id, generation, position) ON jpgmq.assignments TO jpgmq_app;
+GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
 
 DO $$
 DECLARE t record;
 BEGIN
     FOR t IN SELECT id, slots FROM jpgmq.topics LOOP
-        EXECUTE format('GRANT INSERT, SELECT ON jpgmq.log_%s TO jpgmq_app', t.id);
+        EXECUTE format('GRANT INSERT(slot, partition_id, base_offset, last_offset,
+            bytes, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
+        EXECUTE format('GRANT SELECT(partition_id, base_offset, last_offset, bytes,
+            appended_at, keys, vals, headers) ON jpgmq.log_%s TO jpgmq_app', t.id);
         FOR i IN 0..t.slots - 1 LOOP
             EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);
         END LOOP;

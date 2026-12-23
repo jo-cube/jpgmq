@@ -37,8 +37,11 @@ internal class TopicStorageTest : StorageFixture() {
         db.execute("UPDATE jpgmq.heads SET next_offset=9 WHERE partition_id=1")
         assertEquals(topic, create(c))
         for (other in listOf(
-            TopicConfig(c.name, 2), TopicConfig(c.name, c.partitions) { retention = Duration.ofMillis(1) }, TopicConfig(c.name, c.partitions) { keyLookup = false },
-            TopicConfig(c.name, c.partitions) { partitioner = Partitioner.MURMUR3 }, TopicConfig(c.name, c.partitions) { compression = Compression.OFF },
+            TopicConfig(c.name, 2),
+            TopicConfig(c.name, c.partitions) { retention = Duration.ofMillis(1) },
+            TopicConfig(c.name, c.partitions) { keyLookup = false },
+            TopicConfig(c.name, c.partitions) { partitioner = Partitioner.MURMUR3 },
+            TopicConfig(c.name, c.partitions) { compression = Compression.OFF },
         )) assertThrows(IllegalArgumentException::class.java) { create(other) }
         assertEquals(listOf("0", "9", "0", "0"), db.query("SELECT next_offset FROM jpgmq.heads ORDER BY partition_id"))
         assertThrows(SQLException::class.java) { db.execute("UPDATE jpgmq.heads SET next_offset=-1") }
