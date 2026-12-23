@@ -16,3 +16,10 @@ and slot. Reservation and insert share a statement and roll back together.
 The final left join always evaluates the count check, even with no matching
 heads. Direct DML, rules, row filters and triggers on library tables are
 unsupported. Counting detects suppression but cannot detect substitution.
+
+The sender seals and removes batches under the same lock as admission and
+shutdown. Each batch owns a single private result, read by index. Observers
+receive independent completions. A flush seals the current tail and waits for
+its batch number. The sender releases space and advances the completed number
+without waiting for observer code. Dispatch and deadline rejection synchronize
+on the work item, so a rejected unsent batch cannot start later.

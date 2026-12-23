@@ -54,3 +54,41 @@ The library never retries. Retrying an uncertain write can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
 publisher leaves the pool open.
+
+## Gathering messages
+
+```kotlin
+Publisher(pool).use { producer ->
+    val receipt = producer.send(event)
+    val next = producer.send(event) { stored, failure ->
+        if (failure != null) System.err.println(failure) else println(stored)
+    }
+    producer.flush()
+    println(receipt.get())
+    println(next.toCompletableFuture().join())
+}
+```
+
+One sender per publisher writes batches in admission order. Mixing immediate
+publishes with sends can put the immediate record first. A failed batch
+affects only its own receipts. Inspect each receipt even after flushing.
+`get()` wraps storage failures in `ExecutionException`. Cancelling a stage
+does not cancel publication. Callbacks and dependent stages can run in any
+order on independent virtual threads. They are application work, so closing
+does not wait for them. Bound any work and outstanding observers you attach.
+
+`PublisherConfig` defaults to a 5 ms linger from the first admission, a
+16 KiB batch target, 32 MiB buffer and one minute maximum wait for space.
+The charge includes payload and encoded headers plus 64 bytes per record.
+This bounds admitted work including in-flight data, not exact JVM heap usage.
+A larger record that fits the buffer and record limit goes alone. A topic
+change, 500 records, full buffer, flush or close also seals a batch. A full
+buffer timeout means the record was never accepted. An interrupted admission
+has no pending result. Avoid holding the last pool connection during a wait.
+
+`flush()` waits for sends admitted before the call. `close()` rejects new
+work, drains accepted sends and waits for active calls. Both accept a
+`Duration` and default to 30 seconds. If close times out, unsent messages
+fail as NOT_COMMITTED and outstanding dispatched writes without a reply
+as UNKNOWN. The exception signals incomplete shutdown. Call close again
+before releasing the pool. Neither timeout cancels JDBC in mid-commit.

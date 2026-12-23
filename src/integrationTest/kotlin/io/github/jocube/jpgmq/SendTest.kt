@@ -1,0 +1,204 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.SQLException
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
+
+internal class SendTest : StorageFixture() {
+    private fun item(n: Int = 0) = PublishRecord(topic, byteArrayOf(n.toByte()), partition = 0)
+    private val linger = PublisherConfig(linger = Duration.ofSeconds(20))
+
+    @Test fun `batching snapshots records and seals by bytes count or topic`() {
+        val probe = Intercept(source)
+        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+            val bytes = byteArrayOf(1)
+            val first = p.send(PublishRecord(topic, bytes, partition = 0))
+            bytes[0] = 2
+            val second = p.send(item(3))
+            assertEquals(1L, second.get(6, SECONDS).offset)
+            assertEquals(0L, first.get().offset)
+            assertEquals("1", scalar("SELECT get_byte(vals[1],0) FROM jpgmq.log_${topic.id}"))
+            val large = p.send(PublishRecord(topic, ByteArray(200)))
+            large.get(6, SECONDS)
+        }
+        Publisher(probe, linger.copy(batchSize = MIB)).use { p ->
+            val records = List(500) { p.send(PublishRecord(topic, null, partition = it % 2)) }
+            assertEquals(249L, records.last().get(6, SECONDS).offset)
+            val pending = p.send(item())
+            val another = create(TopicConfig("other", 1))
+            p.send(PublishRecord(another, null))
+            pending.get(6, SECONDS)
+        }
+        assertEquals(5, probe.calls.get())
+    }
+
+    @Test fun `linger fires without additional sends`() {
+        Publisher(source).use { assertEquals(0L, it.send(item()).get(5, SECONDS).offset) }
+    }
+
+    @Test fun `callbacks and chained stages can await siblings flush and close`() {
+        val probe = Intercept(source)
+        Publisher(probe, linger).use { p ->
+            val done = CompletableFuture<Long>()
+            lateinit var other: SendFuture
+            val a = p.send(item()) { _, _ ->
+                try {
+                    check(!Thread.currentThread().name.startsWith("jpgmq-"))
+                    p.flush()
+                    done.complete(other.get(5, SECONDS).offset)
+                } catch (e: Throwable) { done.completeExceptionally(e) }
+            }
+            val stage = a.toCompletableFuture().thenApply {
+                val sibling = other.toCompletableFuture().get(5, SECONDS)
+                p.close()
+                sibling.offset
+            }
+            other = p.send(item())
+            assertFalse(a.cancel(true))
+            assertTrue(other.toCompletableFuture().cancel(true))
+            p.flush()
+            assertEquals(1L, stage.get(6, SECONDS))
+            assertEquals(1L, done.get(6, SECONDS))
+            assertEquals(1, probe.calls.get())
+            assertThrows(PublicationException::class.java) { p.send(item()) }
+        }
+    }
+
+    @Test fun `capacity includes in flight messages and waiter resumes`() {
+        val gate = Gate(source)
+        Publisher(gate, PublisherConfig(bufferMemory = 65, linger = Duration.ZERO)).use { p ->
+            val first = p.send(item())
+            gate.entered.pass()
+            try {
+                val result = CompletableFuture<SendFuture>()
+                val waiting = Thread.startVirtualThread { result.complete(p.send(item())) }
+                eventually { waiting.state == Thread.State.TIMED_WAITING }
+                assertFalse(first.isDone)
+                assertFalse(result.isDone)
+                gate.proceed.countDown()
+                assertEquals(1L, result.get(6, SECONDS).get(6, SECONDS).offset)
+            } finally { gate.proceed.countDown() }
+        }
+    }
+
+    @Test fun `capacity timeouts and invalid sends leave queue healthy`() {
+        val gate = Gate(source)
+        Publisher(gate, PublisherConfig(bufferMemory = 65, maxBlock = Duration.ZERO)).use { p ->
+            val first = p.send(item())
+            gate.entered.pass()
+            try {
+                assertThrows(PublicationException::class.java) { p.send(item()) }
+                assertThrows(PublicationException::class.java) { p.send(PublishRecord(topic, ByteArray(MIB + 1))) }
+                assertThrows(TimeoutException::class.java) { p.flush(Duration.ZERO) }
+            } finally { gate.proceed.countDown() }
+            assertEquals(0L, first.get(6, SECONDS).offset)
+        }
+    }
+
+    @Test fun `prefix flush excludes later blocked send`() {
+        val gates = List(2) { Gate(source) }
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                gates[calls.get() - 1].execute(connection, statement)
+        }
+        Publisher(probe, linger).use { p ->
+            try {
+                val a = p.send(item())
+                val prefix = CompletableFuture<Unit>()
+                Thread.startVirtualThread { prefix.complete(p.flush()) }
+                gates[0].entered.pass()
+                val b = p.send(item())
+                val later = CompletableFuture<Unit>()
+                Thread.startVirtualThread { later.complete(p.flush()) }
+                gates[0].proceed.countDown()
+                gates[1].entered.pass()
+                prefix.get(5, SECONDS)
+                assertTrue(a.isDone)
+                assertFalse(b.isDone)
+                assertFalse(later.isDone)
+            } finally { gates.forEach { it.proceed.countDown() } }
+        }
+    }
+
+    @Test fun `drain closes executing and queued batch`() {
+        val gate = Gate(source)
+        val p = Publisher(gate, linger.copy(batchSize = 65))
+        val a = p.send(item())
+        gate.entered.pass()
+        val b = p.send(item())
+        val closed = CountDownLatch(1)
+        try {
+            val closer = Thread.startVirtualThread { p.close(); closed.countDown() }
+            eventually { closer.state == Thread.State.TIMED_WAITING }
+            assertThrows(PublicationException::class.java) { p.send(item()) }
+        } finally { gate.proceed.countDown() }
+        closed.pass()
+        assertEquals(listOf(0L, 1L), listOf(a.get().offset, b.get().offset))
+        assertEquals(2, gate.calls.get())
+    }
+
+    @Test fun `deadline distinguishes executing and queued work then joins`() {
+        val gate = Gate(source)
+        val p = Publisher(gate, linger.copy(batchSize = 65))
+        val a = p.send(item())
+        gate.entered.pass()
+        val b = p.send(item())
+        try {
+            assertThrows(TimeoutException::class.java) { p.close(Duration.ZERO) }
+            assertEquals(PublicationOutcome.UNKNOWN, outcome(a))
+            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(b))
+        } finally {
+            gate.proceed.countDown()
+            p.close()
+        }
+        assertEquals(1, gate.calls.get())
+        assertFalse(gate.owner.isAlive)
+    }
+
+    @Test fun `recovery after rejected or uncertain batch continues with no retry`() {
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if (calls.get() == 1) throw SQLException("rejected", "23514")
+                val result = statement.executeQuery()
+                if (calls.get() == 2) throw SQLException("lost", "08006")
+                return result
+            }
+        }
+        Publisher(probe, linger.copy(batchSize = 130)).use { p ->
+            val records = List(6) { p.send(item(it)) }
+            p.flush()
+            assertEquals(List(2) { PublicationOutcome.NOT_COMMITTED }, records.take(2).map(::outcome))
+            assertEquals(List(2) { PublicationOutcome.UNKNOWN }, records.drop(2).take(2).map(::outcome))
+            assertEquals(listOf(2L, 3L), records.takeLast(2).map { it.get().offset })
+            assertEquals(3, probe.calls.get())
+        }
+    }
+
+    @Test fun `ordering within each of four concurrent submitters`() {
+        Publisher(source).use { p ->
+            Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+                val jobs = List(4) {
+                    tasks.submit<List<SendFuture>> { List(200) { n -> p.send(item(n)) } }
+                }
+                val groups = jobs.map { it.get(6, SECONDS) }
+                p.flush()
+                val offsets = groups.map { group -> group.map { it.get().offset } }
+                offsets.forEach { assertEquals(it.sorted(), it) }
+                assertEquals((0L..799L).toList(), offsets.flatten().sorted())
+            }
+        }
+    }
+
+    private fun outcome(receipt: SendFuture): PublicationOutcome =
+        (assertThrows(ExecutionException::class.java) { receipt.get(5, SECONDS) }.cause as PublicationException).outcome
+}

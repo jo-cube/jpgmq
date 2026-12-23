@@ -6,6 +6,8 @@ import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
+import java.util.function.BiConsumer
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -35,7 +37,10 @@ internal class Work {
     }
 }
 
-public class Publisher(dataSource: DataSource) : AutoCloseable {
+public class Publisher @JvmOverloads constructor(
+    dataSource: DataSource,
+    private val config: PublisherConfig = PublisherConfig(),
+) : AutoCloseable {
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
     private val active = mutableSetOf<Work>()
@@ -90,7 +95,9 @@ public class Publisher(dataSource: DataSource) : AutoCloseable {
         try {
             return work.result.get()
         } catch (_: InterruptedException) {
-            throw PublishInterruptedException(work.result.copy())
+            throw PublishInterruptedException(object : Future<List<PublishedRecord>> by work.result {
+                override fun cancel(mayInterruptIfRunning: Boolean) = false
+            })
         } catch (failure: ExecutionException) {
             throw failure.cause!!
         }
@@ -131,20 +138,114 @@ public class Publisher(dataSource: DataSource) : AutoCloseable {
         if (closing) throw failed(IllegalStateException("Publisher closed."))
     }
 
+    private val queue = ArrayDeque<Batch>()
+    private var buffered = 0L
+    private var accepted = 0L
+    private var completed = 0L
+    private var sender: Thread? = null
+    private var executing: Batch? = null
+
+    @JvmOverloads
+    public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
+        val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
+        if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
+        var left = config.maxBlock.toNanos()
+        val receipt = lock.withLock {
+            ensureOpen()
+            while (config.bufferMemory - buffered < message.charge) {
+                queue.lastOrNull()?.sealed = true
+                changed.signalAll()
+                if (left <= 0) throw failed(TimeoutException("Buffer full for ${config.maxBlock}."))
+                try {
+                    left = changed.awaitNanos(left)
+                } catch (_: InterruptedException) {
+                    throw PublishInterruptedException(null)
+                }
+                ensureOpen()
+            }
+            if (Thread.interrupted()) throw PublishInterruptedException(null)
+            if (sender == null) sender = Thread.ofVirtual().name("jpgmq-send").start(::sendLoop)
+            val previous = queue.lastOrNull()
+            val batch = if (previous != null && previous.accepts(message, config.batchSize)) previous else {
+                previous?.sealed = true
+                Batch(++accepted).also(queue::addLast)
+            }
+            buffered += message.charge
+            val result = batch.add(message, config.batchSize)
+            if (batch.messages.size == 1 || batch.sealed) changed.signalAll()
+            result
+        }
+        if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
+        return receipt
+    }
+
+    private fun sendLoop() {
+        while (true) {
+            val batch = lock.withLock {
+                while (queue.isEmpty()) {
+                    if (closing) return
+                    changed.await()
+                }
+                val first = queue.first()
+                while (!first.sealed && !closing) {
+                    val delay = config.linger.toNanos() - (System.nanoTime() - first.started)
+                    if (delay <= 0) break
+                    changed.awaitNanos(delay)
+                }
+                // A close deadline may have rejected the whole waiting queue.
+                if (queue.isEmpty()) return
+                queue.removeFirst().also { executing = it }
+            }
+            execute(batch.work, batch.messages)
+            lock.withLock {
+                executing = null
+                buffered -= batch.bytes
+                completed = maxOf(completed, batch.number)
+                changed.signalAll()
+            }
+        }
+    }
+
+    /** Waits for the admitted prefix. Individual storage outcomes belong to the receipts. */
+    @JvmOverloads
+    public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
+        var left = timeout.toNanos()
+        lock.withLock {
+            val target = accepted
+            queue.lastOrNull()?.sealed = true
+            changed.signalAll()
+            while (completed < target) {
+                if (left <= 0) throw TimeoutException("Flush incomplete. Check the pending receipts.")
+                left = changed.awaitNanos(left)
+            }
+        }
+    }
+
     public override fun close(): Unit = close(Duration.ofSeconds(30))
 
     public fun close(timeout: Duration) {
         var left = timeout.toNanos()
-        lock.withLock {
+        require(left >= 0)
+        val thread = lock.withLock {
             closing = true
-            while (active.isNotEmpty() || callers != 0) {
+            changed.signalAll()
+            while (active.isNotEmpty() || callers != 0 || executing != null || queue.isNotEmpty()) {
                 if (left <= 0) {
                     val error = TimeoutException("Publisher still closing. Call close again to join remaining work.")
                     active.forEach { it.reject(error) }
+                    executing?.work?.reject(error)
+                    queue.forEach { it.work.reject(error) }
+                    queue.clear()
+                    completed = accepted
+                    changed.signalAll()
                     throw error
                 }
                 left = changed.awaitNanos(left)
             }
+            sender
+        }
+        if (thread != null && !thread.join(Duration.ofNanos(left.coerceAtLeast(0)))) {
+            throw TimeoutException("Sender still closing. Call close again.")
         }
     }
 }
