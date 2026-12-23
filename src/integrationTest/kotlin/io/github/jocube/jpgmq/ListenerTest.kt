@@ -347,4 +347,33 @@ internal class ListenerTest : StorageFixture() {
             }
         } finally { state.leave() }
     }
+
+    @Test fun `loss revocation assignment and first delivery occur in order in one poll`() {
+        val order = mutableListOf<String>()
+        val first = TopicPartition(topic, 0)
+        owner().use { c ->
+            c.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                    order.add("lost")
+                    assertEquals(first, partitions.single())
+                }
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                    order.add("revoked")
+                }
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    assertEquals(0L, c.position(first))
+                    order.add("assigned")
+                }
+            })
+            c.poll(ZERO)
+            order.clear()
+            publish()
+            consumer().use { other ->
+                other.poll(ZERO)
+                db.execute("UPDATE jpgmq.assignments SET generation=generation+1 WHERE partition_id=0")
+                assertEquals(0L, c.poll(ZERO).single().offset)
+                assertEquals(listOf("lost", "revoked", "assigned"), order)
+            }
+        }
+    }
 }

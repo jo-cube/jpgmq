@@ -115,17 +115,89 @@ and current compaction boundary. Neither counts retained records.
 For several topics include the topic ID in the state key, in each upsert
 and in the restart DELETE. Use `row.topicPartition.topic.id` and
 `row.topicPartition.partition`. The group can own a different set after
-a poll or acknowledgement. During handover the old owner stops delivery
+a poll. During handover the old owner stops delivery
 on the announced partition. The successor inherits the saved position,
 initial bounds and restart count. Local readiness covers only the assigned compacted partitions,
 never the whole group or the time-based topics.
 
-## State ownership
+## State in memory
 
-A process-local map disappears on exit or reassignment. Its saved position
-survives. Until assignment callbacks are available, use a single member for
-such a group, poll to discover the assignment and seekToBeginning for
-each partition with empty state on every startup. Discard the discovery
-batch. A durable shared table avoids this trap. If effects can run ahead
-of the saved position, compare source offsets on every write and keep
-delete versions too. Never pair a newer checkpoint with older state.
+Run this function in several processes with the same group name and
+topic. Each member keeps only its own partitions. It rebuilds from
+empty on every assignment, including after a crash, even if the previous
+owner saved an advanced offset. This example publishes immutable snapshots
+to a synchronous local serving layer. Passing null withdraws a partition.
+
+```kotlin
+import io.github.jocube.jpgmq.*
+import java.time.Duration
+import java.util.HexFormat
+import javax.sql.DataSource
+
+fun serveLocalPrices(
+    pool: DataSource,
+    running: () -> Boolean,
+    show: (TopicPartition, Map<String, String>?) -> Unit,
+) {
+    val topic = pool.connection.use { Jpgmq.openTopic(it, "prices") }
+    require(topic.config.cleanupPolicy == CleanupPolicy.COMPACT)
+    val state = mutableMapOf<TopicPartition, MutableMap<String, String>>()
+    val hex = HexFormat.of()
+    fun discard(partitions: Collection<TopicPartition>) {
+        for (p in partitions) {
+            show(p, null)
+            state.remove(p)
+        }
+    }
+    fun restart(reader: Consumer, partitions: Collection<TopicPartition>) {
+        discard(partitions)
+        reader.seekToBeginning(partitions)
+        for (p in partitions) state[p] = mutableMapOf()
+    }
+    try {
+        Consumer(pool, ConsumerConfig("local-prices")).use { reader ->
+            reader.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) =
+                    restart(reader, partitions)
+
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) =
+                    discard(partitions)
+
+                override fun onPartitionsLost(partitions: Collection<TopicPartition>) =
+                    discard(partitions)
+            })
+            while (running()) {
+                val batch = try {
+                    reader.poll(Duration.ofSeconds(1))
+                } catch (gap: ExpiredMessagesException) {
+                    restart(reader, listOf(gap.topicPartition))
+                    continue
+                }
+                for (row in batch) {
+                    val map = state.getValue(row.topicPartition)
+                    val key = hex.formatHex(requireNotNull(row.key))
+                    val value = row.value
+                    if (value == null) map.remove(key) else map[key] = hex.formatHex(value)
+                }
+                if (batch.isNotEmpty()) reader.commit(batch)
+                for ((p, map) in state) {
+                    show(p, if (reader.isCaughtUp(p)) map.toMap() else null)
+                }
+            }
+        }
+    } finally {
+        discard(state.keys.toList())
+    }
+}
+```
+
+The hexadecimal strings preserve arbitrary binary keys and values.
+Keep show fast and thread-safe. On an unexpected failure, withdraw the
+maps and restart the function. Readiness describes a local snapshot.
+An isolated member can miss a takeover until it checks its lease.
+Use fenced database writes for authoritative decisions.
+
+Prefer the shared table when state is large, restarts must be quick,
+readers need a common durable result or effects must commit atomically
+with the checkpoint. If effects run ahead of the checkpoint, compare
+source offsets on every write and keep delete versions too.

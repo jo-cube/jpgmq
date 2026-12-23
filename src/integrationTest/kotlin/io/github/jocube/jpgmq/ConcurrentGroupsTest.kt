@@ -13,8 +13,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
+import kotlin.random.Random
 
 internal class ConcurrentGroupsTest : StorageFixture() {
+    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
     private val claims = AtomicInteger()
     private val handovers = AtomicInteger()
     private val killed = AtomicInteger()
@@ -94,11 +96,12 @@ internal class ConcurrentGroupsTest : StorageFixture() {
     private fun reader(group: String, pool: DataSource, subscription: List<Topic>) =
         Consumer(pool, ConsumerConfig(group) {
             autoOffsetReset = AutoOffsetReset.EARLIEST
-            maxPollRecords = 13
+            maxPollRecords = 2
         }).also { it.subscribe(subscription) }
 
     @Test @Timeout(55)
     fun `simultaneous readers survive deaths lost replies killed sessions and changing subscriptions`() {
+        println("mixed seed=$seed")
         db.execute("""
             CREATE TABLE journal(t bigint,p int,o bigint,k int,v int,PRIMARY KEY(t,p,o));
             CREATE TABLE state(g text,t bigint,p int,k int,o bigint,v int,PRIMARY KEY(g,t,p,k));
@@ -132,60 +135,64 @@ internal class ConcurrentGroupsTest : StorageFixture() {
         assertTrue(lost > 0)
         val inEffects = CountDownLatch(groups.size)
         val joined = CountDownLatch(groups.size)
-        Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
-            val jobs = groups.flatMap { g ->
-                listOf(tasks.submit {
-                    val fault = CommitFault(meter)
-                    reader(g, fault, topics).use { c ->
-                        var nonempty = 0
-                        repeat(60) {
-                            val batch = c.poll(ZERO)
-                            if (batch.isNotEmpty()) {
-                                nonempty++
-                                if (nonempty == 2) {
-                                    assertThrows(SQLException::class.java) {
-                                        c.commit(batch) { tx ->
-                                            apply(tx, g, batch)
-                                            tx.createStatement().use { it.execute("SELECT pg_terminate_backend(pg_backend_pid())") }
-                                        }
-                                    }
-                                    killed.incrementAndGet()
-                                } else c.commit(batch) { tx ->
-                                    if (nonempty == 1) {
-                                        inEffects.countDown()
-                                        joined.pass()
-                                    }
+        fun read(g: String, sub: List<Topic>, version: Int) {
+            val random = Random(seed + g.hashCode() * 31L + version)
+            val fault = CommitFault(meter)
+            reader(g, fault, sub).use { c ->
+                repeat(if (version < 0) 420 else 35) { turn ->
+                    val batch = c.poll(ZERO)
+                    if (version == 0 && turn == 0) joined.countDown()
+                    if (version < 0 && turn == 0) {
+                        c.commit(batch) { tx ->
+                            inEffects.countDown()
+                            joined.pass()
+                            apply(tx, g, batch)
+                        }
+                    } else if (batch.isNotEmpty()) {
+                        val choice = random.nextInt(100)
+                        if (choice < 18) {
+                            val failure = assertThrows(SQLException::class.java) {
+                                c.commit(batch) { tx ->
                                     apply(tx, g, batch)
-                                    if (nonempty == 3) {
-                                        fault.commit = true
-                                        lostReplies.incrementAndGet()
-                                    }
+                                    tx.createStatement().use { it.execute("SELECT pg_terminate_backend(pg_backend_pid())") }
                                 }
                             }
-                            checkClaims(g, c)
-                        }
-                    }
-                }, tasks.submit {
-                    inEffects.pass()
-                    repeat(4) { version ->
-                        val sub = if (version % 2 == 0) topics.reversed() else topics.take(2)
-                        reader(g, meter, sub).use { c ->
-                            repeat(12) { turn ->
-                                val batch = c.poll(ZERO)
-                                if (version == 0 && turn == 0) joined.countDown()
-                                if (batch.isNotEmpty()) c.commit(batch) { tx -> apply(tx, g, batch) }
-                                checkClaims(g, c)
+                            assertTrue(failure.sqlState in listOf("57P01", "08006"), failure.toString())
+                            killed.incrementAndGet()
+                        } else {
+                            val lose = choice < 46
+                            val store = choice >= 24
+                            if (lose) fault.commit = store
+                            val result = runCatching { c.commit(batch) { tx -> apply(tx, g, batch) } }
+                            if (store) result.getOrThrow() else {
+                                val e = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
+                                assertEquals(CommitOutcome.NOT_COMMITTED, e.outcome)
+                            }
+                            if (lose) {
+                                assertNull(fault.commit)
+                                lostReplies.incrementAndGet()
                             }
                         }
+                    }
+                    checkClaims(g, c)
+                }
+            }
+        }
+        Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+            val jobs = groups.flatMap { g ->
+                listOf(tasks.submit { read(g, topics, -1) }, tasks.submit {
+                    inEffects.pass()
+                    repeat(4) { version ->
+                        read(g, if (version % 2 == 0) topics.reversed() else topics.take(2), version)
                     }
                 })
             }
             inEffects.pass()
             for (round in 2..5) publishRound(round)
-            jobs.forEach { it.get(32, SECONDS) }
+            jobs.forEach { it.get(45, SECONDS) }
         }
         for (g in groups) reader(g, meter, topics).use { c ->
-            repeat(80) {
+            repeat(500) {
                 val batch = c.poll(ZERO)
                 if (batch.isNotEmpty()) c.commit(batch) { tx -> apply(tx, g, batch) }
                 checkClaims(g, c)
@@ -207,6 +214,6 @@ internal class ConcurrentGroupsTest : StorageFixture() {
         """))
         println("claims=$claims handovers=$handovers lost=$lost confirmed=$confirmed groups=${groups.size} " +
             "handled=${confirmed * groups.size} killed=$killed lostReplies=$lostReplies")
-        assertTrue(claims.get() >= 100 && handovers.get() > 0 && killed.get() == 2 && lostReplies.get() == 2)
+        assertTrue(claims.get() >= 100 && handovers.get() > 0 && killed.get() >= 90 && lostReplies.get() >= 120)
     }
 }
