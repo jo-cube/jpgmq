@@ -261,13 +261,17 @@ BEGIN
     EXECUTE format('
         WITH put AS (
             INSERT INTO jpgmq.latest_%1$s AS dest
-            SELECT l.base_offset+u.n-1, l.appended_at, statement_timestamp(), $1,
+            SELECT u.pos, u.appended_at, statement_timestamp(), $1,
                    substr(sha256(u.k),1,16), u.k, u.v, u.h
-            FROM jpgmq.log_%1$s l
-            CROSS JOIN LATERAL ROWS FROM (unnest(l.keys), unnest(l.vals), unnest(l.headers))
-                WITH ORDINALITY u(k,v,h,n)
-            WHERE l.partition_id=$1 AND l.last_offset >= $2 AND l.last_offset < $3
-              AND get_byte($4,(l.base_offset-$2+u.n-1)::int)=49
+            FROM (
+                -- ProjectSet streams the arrays in parallel. A Function Scan
+                -- in FROM can spool even one large row beyond work_mem.
+                SELECT generate_series(base_offset,last_offset) AS pos, appended_at,
+                       unnest(keys) AS k, unnest(vals) AS v, unnest(headers) AS h
+                FROM jpgmq.log_%1$s
+                WHERE partition_id=$1 AND last_offset >= $2 AND last_offset < $3
+            ) u
+            WHERE get_byte($4,(u.pos-$2)::int)=ascii(''1'')
             ON CONFLICT (partition_id,key_hash) DO UPDATE SET
                 record_offset=excluded.record_offset, appended_at=excluded.appended_at,
                 compacted_at=excluded.compacted_at, value=excluded.value, headers=excluded.headers

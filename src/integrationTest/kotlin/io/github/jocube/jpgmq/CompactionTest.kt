@@ -82,6 +82,18 @@ internal class CompactionTest : CompactFixture() {
         assertNull(maintain(source))
     }
 
+    @Test fun `one full row can exceed work_mem when expanded but values still stream`() {
+        state { maxMessageBytes = 4 * MIB; compression = Compression.OFF }
+        val bytes = ByteArray(10000) { it.toByte() }
+        Publisher(source).use { p -> p.publish(List(419) { PublishRecord(topic, bytes, "$it".toByteArray()) }) }
+        assertEquals("1", scalar("SELECT count(*) FROM $log"))
+        rotate()
+        steps()
+        assertEquals("419/0/0/419", floor())
+        assertEquals("419", scalar("SELECT count(*) FROM $latest WHERE octet_length(value)=10000"))
+        assertEquals("0", scalar("SELECT temp_bytes FROM pg_stat_database WHERE datname=current_database()"))
+    }
+
     @Test fun `never cross a missing log row`() {
         state()
         repeat(3) { put(item("$it")) }
