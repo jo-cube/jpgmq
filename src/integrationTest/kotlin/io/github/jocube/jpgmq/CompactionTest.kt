@@ -40,7 +40,7 @@ internal class CompactionTest : CompactFixture() {
         assertEquals(listOf("2:", "4:live", "5:null"), db.query(
             "SELECT record_offset||':'||coalesce(jpgmq.utf8(value),'null') FROM $latest ORDER BY record_offset",
         ))
-        steps()
+        steps(2)
         assertEquals("6", scalar("SELECT base_offset FROM $log"))
         rotate()
         steps(2)

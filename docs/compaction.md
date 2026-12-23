@@ -43,3 +43,12 @@ last_error, next_run and pass_limit. Finish long transactions, check for
 clock jumps and leave room for both the log and latest table. A key identity
 collision stops compaction. Preserve the log and investigate before moving
 data to another topic. Never edit the floors or empty a leaf by hand.
+
+A marker for a previously unseen key is retained too. The cleaner starts
+the marker retention clock when it first observes a committed group of
+markers. Markers added while that group waits can wait up to another
+retention period under normal cadence. Replacement supersedes the marker
+immediately when folded. COMPACT_DELETE may first remove even a marker
+by age, measured from append. It emits no extra delete when a value
+expires. Applications keeping their own state may still have expired keys.
+A database clock change can shorten or extend a wait. Offsets never rewind.

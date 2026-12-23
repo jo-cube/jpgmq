@@ -115,3 +115,13 @@ aborts the entire pass. RETURNING old.record_offset counts newly inserted
 keys, including delete markers. The count and F commit with those writes.
 The oldest closed leaf is reusable only when every partition's last
 offset there is below its own F.
+
+H (forgotten_to) advances past a contiguous prefix of retained markers
+in offset order. The partial index omits live values. A commit can take
+longer than a client deadline. For positive deleteRetention a later
+transaction observes the committed prefix through F, recording the time
+and exclusive end of that cohort. Incoming markers cannot reset its clock
+or expire with it. D (expired_to) advances through a prefix of all latest
+rows by append age for COMPACT_DELETE. Neither pass skips a young entry.
+Both delete by partition, identity and exact offset and check the number
+removed before advancing the corresponding floor and reducing the count.

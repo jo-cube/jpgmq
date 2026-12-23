@@ -23,6 +23,8 @@ CREATE TABLE jpgmq.topics (
     next_partition integer NOT NULL DEFAULT 0 CHECK (next_partition BETWEEN 0 AND partitions),
     next_phase integer NOT NULL DEFAULT 0,
     fold_partition integer NOT NULL DEFAULT 0,
+    marker_partition integer NOT NULL DEFAULT 0,
+    age_partition integer NOT NULL DEFAULT 0,
     pass_limit integer NOT NULL DEFAULT 100000 CHECK (pass_limit BETWEEN 1 AND 100000),
     idle_leaf regclass,
     idle_inserts bigint,
@@ -51,6 +53,8 @@ CREATE TABLE jpgmq.floors (
     forgotten_to bigint NOT NULL DEFAULT 0 CHECK (forgotten_to BETWEEN 0 AND compacted_to),
     expired_to bigint NOT NULL DEFAULT 0 CHECK (expired_to BETWEEN 0 AND compacted_to),
     waiting_since timestamptz,
+    marker_seen_to bigint NOT NULL DEFAULT 0 CHECK (marker_seen_to BETWEEN 0 AND compacted_to),
+    marker_seen_at timestamptz,
     live_keys bigint NOT NULL DEFAULT 0 CHECK (live_keys BETWEEN 0 AND compacted_to),
     PRIMARY KEY (topic_id, partition_id)
 );
@@ -275,6 +279,82 @@ BEGIN
 END
 $$;
 
+-- Inspect one indexed entry per partition. A partial index separates
+-- markers from live values, even when there are no markers at all.
+CREATE FUNCTION jpgmq.next_expiry(t jpgmq.topics, markers boolean,
+    OUT part integer, OUT observe boolean, OUT deadline timestamptz)
+LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+    stamp timestamptz;
+    delay_ms bigint := CASE WHEN markers THEN t.delete_retention_millis ELSE t.retention_millis END;
+BEGIN
+    FOR r IN EXECUTE format('
+        SELECT f.partition_id, f.marker_seen_to, f.marker_seen_at, m.record_offset, m.stamp
+        FROM jpgmq.floors f
+        CROSS JOIN LATERAL (
+            SELECT record_offset, %s AS stamp FROM jpgmq.latest_%s
+            WHERE partition_id=f.partition_id %s ORDER BY record_offset LIMIT 1
+        ) m WHERE f.topic_id=$1
+        ORDER BY f.partition_id<$2, f.partition_id',
+        CASE WHEN markers THEN 'compacted_at' ELSE 'appended_at' END, t.id,
+        CASE WHEN markers THEN 'AND value IS NULL' ELSE '' END)
+        USING t.id, CASE WHEN markers THEN t.marker_partition ELSE t.age_partition END
+    LOOP
+        -- A compaction statement may have spent arbitrarily long committing.
+        -- Start a cohort's minimum visible lifetime only after seeing it commit.
+        observe := markers AND delay_ms>0 AND r.record_offset>=r.marker_seen_to;
+        stamp := CASE WHEN markers AND delay_ms>0 THEN greatest(r.marker_seen_at,r.stamp) ELSE r.stamp END;
+        IF observe OR extract(epoch FROM statement_timestamp()-stamp)*1000 >= delay_ms THEN
+            part := r.partition_id;
+            RETURN;
+        END IF;
+        IF delay_ms<=3153600000000 THEN
+            deadline := least(deadline, stamp + interval '1 millisecond' * delay_ms);
+        END IF;
+    END LOOP;
+END
+$$;
+
+CREATE FUNCTION jpgmq.expire_prefix(t jpgmq.topics, part integer, markers boolean)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    delay_ms bigint := CASE WHEN markers THEN t.delete_retention_millis ELSE t.retention_millis END;
+    bound bigint;
+    expected integer;
+    removed integer;
+    z bigint;
+BEGIN
+    SELECT CASE WHEN markers AND delay_ms>0 THEN marker_seen_to ELSE compacted_to END INTO STRICT bound
+    FROM jpgmq.floors WHERE topic_id=t.id AND partition_id=part;
+    EXECUTE format('
+        WITH candidates AS MATERIALIZED (
+            SELECT record_offset, key_hash, %1$s AS stamp FROM jpgmq.latest_%2$s
+            WHERE partition_id=$1 AND record_offset<$2 %3$s ORDER BY record_offset LIMIT $3
+        ), due AS MATERIALIZED (
+            SELECT record_offset,key_hash FROM candidates
+            WHERE record_offset < coalesce((
+                SELECT min(record_offset) FROM candidates
+                WHERE extract(epoch FROM statement_timestamp()-stamp)*1000 < $4
+            ),$2)
+        ), gone AS (
+            DELETE FROM jpgmq.latest_%2$s l USING due d
+            WHERE l.partition_id=$1 AND l.key_hash=d.key_hash AND l.record_offset=d.record_offset
+            RETURNING l.record_offset
+        )
+        SELECT (SELECT count(*) FROM due), count(*), max(record_offset)+1 FROM gone',
+        CASE WHEN markers THEN 'compacted_at' ELSE 'appended_at' END, t.id,
+        CASE WHEN markers THEN 'AND value IS NULL' ELSE '' END)
+        INTO expected, removed, z USING part,bound,least(t.pass_limit,10000),delay_ms;
+    IF removed<>expected OR removed=0 THEN RAISE EXCEPTION 'Expiry version changed in partition %',part; END IF;
+    UPDATE jpgmq.floors SET live_keys=live_keys-removed,
+        forgotten_to=CASE WHEN markers THEN z ELSE forgotten_to END,
+        expired_to=CASE WHEN markers THEN expired_to ELSE z END
+    WHERE topic_id=t.id AND partition_id=part;
+    RETURN removed;
+END
+$$;
+
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 CREATE FUNCTION jpgmq.maintain(after_id bigint) RETURNS bigint LANGUAGE plpgsql VOLATILE AS $$
@@ -297,6 +377,7 @@ DECLARE
     active regclass;
     inserts bigint;
     stamp timestamptz;
+    expiry record;
     wake timestamptz := statement_timestamp()+interval '1 minute';
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
@@ -377,6 +458,21 @@ BEGIN
                             INTO STRICT stamp USING p, a;
                             UPDATE jpgmq.floors SET waiting_since=stamp WHERE topic_id=t.id AND partition_id=p;
                             action := 'wait';
+                        END IF;
+                    END IF;
+                ELSIF phase=2 OR (phase=3 AND t.cleanup_policy='COMPACT_DELETE') THEN
+                    SELECT * INTO expiry FROM jpgmq.next_expiry(t,phase=2);
+                    wake := least(wake,expiry.deadline);
+                    IF expiry.part IS NOT NULL THEN
+                        p := expiry.part;
+                        IF expiry.observe THEN
+                            UPDATE jpgmq.floors SET marker_seen_to=compacted_to,marker_seen_at=clock_timestamp()
+                            WHERE topic_id=t.id AND partition_id=p;
+                            action := 'observe';
+                        ELSE
+                            attempted := least(t.pass_limit,10000);
+                            attempted := jpgmq.expire_prefix(t,p,phase=2);
+                            action := 'expire';
                         END IF;
                     END IF;
                 ELSIF phase=4 AND oldest IS NOT NULL THEN
@@ -467,7 +563,9 @@ BEGIN
             UPDATE jpgmq.topics SET
                 next_phase=CASE WHEN action IS NULL THEN 0 ELSE (phase+1)%5 END,
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
-                pass_limit=CASE WHEN action='fold' AND attempted>=pass_limit
+                marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
+                age_partition=CASE WHEN phase=3 AND action IS NOT NULL THEN p+1 ELSE age_partition END,
+                pass_limit=CASE WHEN action IN ('fold','expire') AND attempted>=pass_limit
                     THEN least(100000,pass_limit+greatest(1,pass_limit/4)) ELSE pass_limit END,
                 idle_leaf=CASE WHEN action IS NULL THEN active END,
                 idle_inserts=CASE WHEN action IS NULL THEN inserts END,
