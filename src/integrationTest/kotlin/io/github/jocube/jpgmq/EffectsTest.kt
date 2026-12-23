@@ -177,7 +177,7 @@ internal class EffectsTest : StorageFixture() {
     }
 }
 
-private class CommitFault(private val source: DataSource) : DataSource by source {
+internal class CommitFault(private val source: DataSource) : DataSource by source {
     var commit: Boolean? = null
     override fun getConnection(): Connection {
         val c = source.connection

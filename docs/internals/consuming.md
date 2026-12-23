@@ -77,8 +77,7 @@ member at g or g+1. Holding a row makes recovery wait for an earlier writer.
 Getting there first fences the delayed writer. A repeated recovery cannot
 increment again or undo a newer write. Going away and returning needs at
 least two owner changes. Thus one retained assignment proves the outcome
-of an atomic move, whereas no retained row proves nothing. Seeking to the
-already saved position is idempotent. An unresolved fence blocks further
+of an atomic move, whereas no retained row proves nothing. A compacted seek also checks the saved rebuild status. An unresolved fence blocks further
 delivery. Recovery uses the same request timeout as the original write. It never extends a lease.
 ## Effects
 
@@ -100,3 +99,32 @@ Take application locks first, optional publish heads next and assignment
 locks last. Avoid reverse ordering across calls. A stalled application
 can hold its own locks but does not pin an assignment during its block.
 A timed-out close must be retried after the caller cooperates.
+
+## Compact reads and restarts
+
+On creation each assignment records the compacted boundary F0, the head B
+and a position in one snapshot. EARLIEST uses the expired prefix D.
+LATEST uses B. H is one beyond the last forgotten marker. From position C,
+require D ≤ C and H ≤ max(C, F0). A marker already behind F0 at a fresh
+start cannot have a surviving older value in that empty state. Resampling
+on takeover could excuse a marker the previous owner still needed.
+
+A single READ COMMITTED statement reads membership, assignments, floors,
+heads, retained values below F and log rows from F. An index probe for the
+last retained offset proves exhaustion independently of the byte window.
+The log gets the remaining row limit. Its end sentinel must join the last
+offset to the head. A gap discards the page and retries once after locking
+the partitioned log in ACCESS SHARE mode in a preceding statement. This
+prevents TRUNCATE from making the new snapshot inconsistent. A second gap
+is an error. A buffered suffix keeps its original proof until delivered.
+
+A batch carries start and end positions for changed partitions. Leading
+holes belong to that batch and trailing holes advance only as the last
+buffered record is handed off. An entirely empty prefix also requires
+explicit acknowledgement.
+
+A restart block uses the effects transaction and final generation check.
+The update samples D, F and N again and increments the restart count.
+If the reply is lost, compare the count after fencing. The position can
+be identical after a rollback and a commit. Other seeks disable rebuild
+eligibility even when the requested position is unchanged.

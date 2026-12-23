@@ -1,4 +1,4 @@
-# Consuming a time-based topic
+# Consuming a topic
 
 Use a writable READ COMMITTED pool with either auto-commit setting and finite pool,
 statement and network timeouts. Use the same durable primary as the publisher.
@@ -74,9 +74,27 @@ every 15 seconds. After sessionTimeout (45 seconds) without renewal or
 maxPollInterval (five minutes) without polling, another member can take over.
 An expired, unreplaced owner can still commit. The next database read rejoins.
 
+## Reading compacted topics
+
+For [compacted topics](compaction.md), EARLIEST starts at the age floor
+(zero without age expiry). A poll returns retained values and delete
+markers in increasing partition offset order, then recent log messages.
+Replaced records leave gaps. Both sources share the fetch and record
+limits. One retained value counts as one physical row.
+
+Always commit progress, including an empty batch. Skipped offsets at
+the end of a partition are saved with the last delivery. If the whole
+interval was empty, use commit(batch). With application effects, use
+commit(batch, block) for nonempty batches in order.
+
 ## Handling failures
 
-- ExpiredMessagesException names the missing range [from, until). Stop,
+- On a compacted topic ExpiredMessagesException means some messages in
+  [from, until) expired. A forgotten marker may leave stale state. Use
+  seekToBeginning(partition) { connection -> ... } to clear that partition
+  and restart in one transaction. It has the same restrictions, rollback
+  and lost-reply handling as a commit block.
+- For time-based topics ExpiredMessagesException names the missing range [from, until). Stop,
   rebuild or explicitly decide to skip. seek(partition, until) resumes after
   that gap. With earlier unsaved batches, save them in order first,
   then poll for the current gap. Keep those batches across transport

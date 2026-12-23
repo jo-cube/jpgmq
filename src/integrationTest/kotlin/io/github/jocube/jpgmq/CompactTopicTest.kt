@@ -63,11 +63,7 @@ internal class CompactTopicTest : StorageFixture() {
                 db.execute("UPDATE $log SET keys=ARRAY[NULL]::bytea[]")
             }.sqlState)
             assertEquals(listOf("t", "f"), db.query("SELECT vals[1] IS NULL FROM $log ORDER BY last_offset"))
-            Consumer(source, ConsumerConfig("no")).use { c ->
-                val error = assertThrows(IllegalArgumentException::class.java) { c.subscribe(topic) }
-                assertTrue("compacted" in error.message!!)
-            }
-            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.groups"))
+            consumer().use { c -> assertEquals(listOf(0L, 1L), c.poll(java.time.Duration.ZERO).map { it.offset }) }
         }
     }
 }

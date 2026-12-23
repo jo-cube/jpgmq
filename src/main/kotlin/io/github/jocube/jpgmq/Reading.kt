@@ -23,7 +23,7 @@ public class ExpiredMessagesException internal constructor(
     public val partition: Int,
     public val from: Long,
     public val until: Long,
-) : SQLException("Group $groupId lost ${topic.config.name} partition $partition offsets [$from, $until). Seek explicitly.")
+) : SQLException("Group $groupId lost messages in ${topic.config.name} partition $partition within offsets [$from, $until). Seek explicitly.")
 
 public class DataLossException internal constructor(
     public val groupId: String,
@@ -33,7 +33,16 @@ public class DataLossException internal constructor(
     public val head: Long,
 ) : SQLException("Database lost data for group $groupId, ${topic.config.name} partition $partition. Position $position exceeds head $head.")
 
-internal data class Cursor(var generation: Long, var saved: Long, var delivered: Long = saved, var fetched: Long = saved)
+internal data class Cursor(
+    var generation: Long,
+    var saved: Long,
+    var delivered: Long = saved,
+    var fetched: Long = saved,
+    var floor: Long = 0,
+    var target: Long? = null,
+    var restarts: Long = 0,
+    var skipTo: Long = 0,
+)
 
 internal class Page {
     val positions = linkedMapOf<Int, Cursor>()
@@ -43,6 +52,7 @@ internal class Page {
     var expired: ExpiredMessagesException? = null
     var rebalance = false
     var loss: DataLossException? = null
+    var hole: String? = null
 }
 
 // Return metadata even for an idle or newly empty assignment. A null log row inside
@@ -101,7 +111,7 @@ internal fun readPage(
     first: Int,
     limit: Int,
     budget: Int,
-): Page? = c.prepareStatement(readSql(member.topic.id)).use { s ->
+): Page? = c.prepareStatement(if (member.topic.compacted) compactReadSql(member.topic.id) else readSql(member.topic.id)).use { s ->
     // Large pages may drain a backlog before the usual five text results.
     // Prepare this query on first use if the pool permits named statements.
     if (s.isWrapperFor(PGStatement::class.java)) {
@@ -122,6 +132,7 @@ internal fun readPage(
         val page = Page()
         page.rebalance = rows.getBoolean(1)
         check(rows.getBoolean(14)) { "Poll requires READ COMMITTED on the primary." }
+        if (member.topic.compacted) return compactPage(rows, member.topic, groupId, page, limit)
         var stopped = false
         do {
             val p = rows.getInt(2)
@@ -153,15 +164,7 @@ internal fun readPage(
             page.charge += rows.getInt(15)
             if (firstRow) page.records.add(ArrayDeque())
             val partition = page.records.last()
-            val timestamp = rows.getTimestamp(10).toInstant()
-            val keys = rows.elements(11)
-            val values = rows.elements(12)
-            val headers = rows.getArray(13)?.array as Array<*>?
-            for (offset in cursor.fetched..last) {
-                val i = (offset - base).toInt()
-                partition.add(ConsumerRecord(member.topic, p, offset, timestamp, keys[i] as ByteArray?,
-                    values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
-            }
+            rows.decodeLog(member.topic, p, base, cursor.fetched, last, partition)
             cursor.fetched = last + 1
         } while (rows.next())
         page
@@ -169,3 +172,22 @@ internal fun readPage(
 }
 
 private fun ResultSet.elements(column: Int): Array<*> = getArray(column).array as Array<*>
+
+internal fun ResultSet.decodeLog(
+    topic: Topic,
+    p: Int,
+    base: Long,
+    from: Long,
+    last: Long,
+    partition: ArrayDeque<ConsumerRecord>,
+) {
+    val timestamp = getTimestamp(10).toInstant()
+    val keys = elements(11)
+    val values = elements(12)
+    val headers = getArray(13)?.array as Array<*>?
+    for (offset in from..last) {
+        val i = (offset - base).toInt()
+        partition.add(ConsumerRecord(topic, p, offset, timestamp, keys[i] as ByteArray?,
+            values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
+    }
+}

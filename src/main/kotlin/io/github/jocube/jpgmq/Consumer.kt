@@ -42,7 +42,6 @@ public class Consumer(
         lock.withLock {
             check(leaving == null) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
-            require(!topic.compacted) { "Subscribing to compacted topics is not supported yet." }
             val state = Consumption(dataSource, config, topic)
             subscription = state
             val interval = config.heartbeatInterval
@@ -73,7 +72,7 @@ public class Consumer(
                 if (!awaitRead(read, end)) return@exclusive emptyBatch()
                 checkPoll()
                 batch = state.deliver()
-                if (batch.isNotEmpty() || end == null) {
+                if (batch.isNotEmpty() || batch.starts.isNotEmpty() || end == null) {
                     backoff = initialPause
                     return@exclusive batch
                 }
@@ -126,13 +125,21 @@ public class Consumer(
 
     /** Run effects on this thread. The worker owns the connection outside the block. */
     @Throws(SQLException::class)
-    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = exclusive {
+    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit =
+        withEffects(block) { action -> effects(batch, action) }
+
+    /** Clear application state and restart this partition in one transaction. */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partition: Int, block: ConsumerEffects): Unit =
+        withEffects(block) { action -> seek(partition, null, true, action) }
+
+    private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive {
         val offered = CompletableFuture<Connection>()
         val returned = CompletableFuture<Unit>()
         val task = lock.withLock {
             val state = subscribed()
             submit {
-                state.effects(batch) { c ->
+                state.operation { c ->
                     offered.complete(c)
                     returned.result()
                 }

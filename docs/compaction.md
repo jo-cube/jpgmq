@@ -1,7 +1,7 @@
 # Keeping the latest value per key
 
 Choose the cleanup policy when creating a topic. Reopening checks every
-setting. Consumer.subscribe currently rejects both compacted policies.
+setting. Both compacted policies support [group consumption](consuming.md).
 
 ```kotlin
 val config = TopicConfig("prices", 8) {

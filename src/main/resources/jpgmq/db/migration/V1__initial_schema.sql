@@ -189,6 +189,10 @@ CREATE TABLE jpgmq.assignments (
     member_id uuid,
     generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
     position bigint NOT NULL CHECK (position >= 0),
+    started_at bigint,
+    start_target bigint,
+    eligible boolean,
+    restarts bigint,
     PRIMARY KEY (group_id, topic_id, partition_id)
 ) WITH (fillfactor = 60);
 

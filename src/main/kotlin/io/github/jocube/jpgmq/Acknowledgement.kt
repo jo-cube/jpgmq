@@ -14,7 +14,18 @@ public class CommitException internal constructor(
 
 internal data class Move(val partition: Int, val generation: Long, val saved: Long, val target: Long)
 
-internal class Change(val member: Member, val moves: List<Move>) {
+internal data class Saved(val position: Long, val restarts: Long, val eligible: Boolean)
+
+internal class Change(
+    val member: Member,
+    val moves: List<Move>,
+    val seek: Boolean = false,
+    var restartFrom: Long? = null,
+) {
+    val restarting get() = restartFrom != null
+    private val resample get() = restarting && member.topic.compacted
+    var restartedAt: Long? = null
+        private set
     private val id = member.topic.id
 
     private fun statement(c: Connection, sql: String): PreparedStatement {
@@ -50,12 +61,31 @@ internal class Change(val member: Member, val moves: List<Move>) {
         WITH wanted AS (
             SELECT * FROM unnest(?::int[],?::bigint[],?::bigint[],?::bigint[]) w(p,g,k,target)
         )
-        SELECT pg_current_xact_id()::text
+        SELECT pg_current_xact_id()::text${if (restarting) ",coalesce(max(a.restarts),0)" else ""}
         FROM wanted w JOIN jpgmq.assignments a ON a.partition_id=w.p
         WHERE a.group_id=? AND a.topic_id=$id AND a.member_id=? AND a.generation=w.g
-            AND a.position=w.k AND w.target>w.k AND current_setting('transaction_isolation')='read committed'
+            AND a.position=w.k ${if (restarting) "" else "AND w.target>w.k"} AND current_setting('transaction_isolation')='read committed'
         HAVING count(*)=(SELECT count(*) FROM wanted)
-    """).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else null } }
+    """).use { s ->
+        s.executeQuery().use { r ->
+            if (!r.next()) return null
+            if (restarting) restartFrom = r.getLong(2)
+            r.getString(1)
+        }
+    }
+
+    private val update get() = when {
+        resample -> """
+            (position,started_at,start_target,eligible,restarts) = (
+                SELECT f.expired_to,f.compacted_to,n.next_offset,true,h.restarts+1
+                FROM jpgmq.floors f JOIN jpgmq.heads n USING (topic_id,partition_id)
+                WHERE f.topic_id=h.topic_id AND f.partition_id=h.partition_id
+            )
+        """
+        restarting -> "position=h.target,restarts=coalesce(h.restarts,0)+1"
+        seek && member.topic.compacted -> "position=h.target,eligible=false"
+        else -> "position=h.target"
+    }
 
     fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, """
         $input, valid AS MATERIALIZED (
@@ -63,10 +93,10 @@ internal class Change(val member: Member, val moves: List<Move>) {
             FROM held WHERE member_id=? AND generation=g AND position=k
                 ${if (transaction == null) "" else "AND pg_current_xact_id_if_assigned()=?::xid8"}
         ), moved AS (
-            UPDATE jpgmq.assignments a SET position=h.target
-            FROM held h,valid v WHERE $key AND v.ok RETURNING 1
+            UPDATE jpgmq.assignments a SET $update
+            FROM held h,valid v WHERE $key AND v.ok RETURNING ${if (restarting) "a.position" else "1"}
         )
-        SELECT count(*) FROM moved
+        SELECT count(*)${if (restarting) ",max(position)" else ""} FROM moved
     """).use { s ->
         if (transaction != null) s.setString(7, transaction)
         // Only a rejection during execution proves the auto-commit write failed.
@@ -75,18 +105,22 @@ internal class Change(val member: Member, val moves: List<Move>) {
             if (transaction == null && error.sqlState == "57014") throw CommitException(CommitOutcome.NOT_COMMITTED, error)
             throw error
         }
-        result.use { r -> check(r.next()); r.getInt(1) == moves.size }
+        result.use { r ->
+            check(r.next())
+            if (restarting) restartedAt = r.getLong(2)
+            r.getInt(1) == moves.size
+        }
     }
 
     // The locked versions, including changes committed after our snapshot, decide.
     // Write a fixed successor. A delayed repeat must never increment it again.
-    fun recover(c: Connection): Map<Int, Long> = statement(c, """
+    fun recover(c: Connection): Map<Int, Saved> = statement(c, """
         $input
         UPDATE jpgmq.assignments a SET generation=h.g+1
         FROM held h WHERE $key AND h.member_id=? AND h.generation IN (h.g,h.g+1)
-        RETURNING a.partition_id,a.position
+        RETURNING a.partition_id,a.position,a.restarts,a.eligible
     """).use { s ->
-        s.executeQuery().use { r -> buildMap { while (r.next()) put(r.getInt(1), r.getLong(2)) } }
+        s.executeQuery().use { r -> buildMap { while (r.next()) put(r.getInt(1), Saved(r.getLong(2), r.getLong(3), r.getBoolean(4))) } }
     }
 }
 

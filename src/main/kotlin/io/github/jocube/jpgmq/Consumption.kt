@@ -7,6 +7,7 @@ public class ConsumerBatch internal constructor(
     private val records: List<ConsumerRecord>,
     internal val epoch: Any,
     internal val ends: Map<Int, Long>,
+    internal val starts: Map<Int, Long> = emptyMap(),
 ) : AbstractList<ConsumerRecord>(), RandomAccess {
     override val size: Int get() = records.size
     override fun get(index: Int): ConsumerRecord = records[index]
@@ -19,6 +20,7 @@ internal class Consumption(
     private val config: ConsumerConfig,
     topic: Topic,
 ) {
+    private val compacted = topic.compacted
     private val group = Membership(source, config, topic)
     private val source = TimedSource(source, config.requestTimeout)
     @Volatile private var member: Member? = null
@@ -43,6 +45,8 @@ internal class Consumption(
         for (cursor in positions.values) {
             cursor.delivered = cursor.saved
             cursor.fetched = cursor.saved
+            cursor.skipTo = 0
+            cursor.target = null
         }
     }
 
@@ -87,7 +91,9 @@ internal class Consumption(
             staged = true
             recheck = false
             checkedAt = System.nanoTime()
-            val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, limit, budget) }
+            val page = source.readWithRetry(current) { c ->
+                readPage(c, current, config.groupId, positions, first, limit, budget)
+            }
             if (page == null) {
                 leave()
                 return@repeat
@@ -107,11 +113,20 @@ internal class Consumption(
             }
             for ((p, seen) in page.positions) {
                 val cursor = positions.getOrPut(p) { seen }
-                cursor.fetched = seen.fetched
+                if (!compacted || page.expired == null) cursor.fetched = seen.fetched
+                if (compacted) {
+                    cursor.floor = seen.floor
+                    cursor.target = seen.target
+                    if (limit > 0) cursor.skipTo = seen.skipTo
+                }
             }
             page.loss?.let {
                 reset()
                 readFailure = it
+                return
+            }
+            if (compacted && page.expired != null) {
+                readFailure = page.expired
                 return
             }
             if (page.rows > 0) {
@@ -132,21 +147,35 @@ internal class Consumption(
             if (it is DataLossException) readFailure = null
             throw it
         }
+        val starts = if (compacted) mutableMapOf<Int, Long>() else null
+        if (starts != null) {
+            for ((p, cursor) in positions) {
+                if (cursor.skipTo > cursor.delivered) {
+                    starts[p] = cursor.delivered
+                    cursor.delivered = cursor.skipTo
+                }
+                cursor.skipTo = 0
+            }
+        }
         val records = buildList {
             while (size < config.maxPollRecords && buffered.isNotEmpty()) {
                 val partition = buffered.removeFirst()
+                val p = partition.first().partition
+                val cursor = positions.getValue(p)
+                starts?.putIfAbsent(p, cursor.delivered)
                 while (size < config.maxPollRecords && partition.isNotEmpty()) {
                     val record = partition.removeFirst()
                     add(record)
-                    positions.getValue(record.partition).delivered = record.offset + 1
+                    cursor.delivered = record.offset + 1
                     first = record.partition + 1
                 }
                 if (partition.isNotEmpty()) buffered.addLast(partition)
+                else cursor.delivered = cursor.fetched
             }
         }
         staged = false
         val token = epoch ?: Any().also { epoch = it }
-        return ConsumerBatch(records, token, positions.mapValues { it.value.delivered })
+        return ConsumerBatch(records, token, positions.mapValues { it.value.delivered }, starts ?: emptyMap())
     }
 
     fun commit(batch: ConsumerBatch?) {
@@ -160,15 +189,19 @@ internal class Consumption(
     }
 
     fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {
-        if (batch.epoch !== epoch || batch.isEmpty()) reject("Expected a nonempty current batch.")
-        val starts = linkedMapOf<Int, Long>()
-        for (record in batch) starts.putIfAbsent(record.partition, record.offset)
+        if (batch.epoch !== epoch || batch.isEmpty() && batch.starts.isEmpty()) reject("Expected a current batch with progress.")
+        val starts = if (compacted) batch.starts else buildMap {
+            for (record in batch) putIfAbsent(record.partition, record.offset)
+        }
         val moves = starts.map { (p, start) ->
             val cursor = positions.getValue(p)
             if (cursor.saved != start) reject("Commit effects in order, exactly once per batch.")
             Move(p, cursor.generation, start, batch.ends.getValue(p))
         }
-        val change = Change(checkNotNull(member), moves)
+        transaction(Change(checkNotNull(member), moves), action)
+    }
+
+    private fun transaction(change: Change, action: (java.sql.Connection) -> Unit) {
         var committing = false
         try {
             source.transaction { c ->
@@ -182,18 +215,22 @@ internal class Consumption(
             reset()
             throw failure
         }
-        for (move in moves) positions.getValue(move.partition).saved = move.target
+        accepted(change)
     }
 
-    fun seek(p: Int, position: Long?, beginning: Boolean) {
+    fun seek(p: Int, position: Long?, beginning: Boolean, action: ((java.sql.Connection) -> Unit)? = null) {
         check(pending == null) { "Unresolved write. Poll before seeking." }
         val cursor = requireNotNull(positions[p]) { "Partition $p is not assigned. Poll first." }
         val current = checkNotNull(member)
-        val target = position ?: source.borrow { boundary(it, current.topic, p, beginning) }
+        // A compacted restart samples D, F and N in the fenced update itself.
+        val target = if (beginning && compacted) cursor.saved else
+            position ?: source.borrow { boundary(it, current.topic, p, beginning) }
         require(target >= 0) { "Negative position." }
-        val caughtUp = cursor.delivered == cursor.saved
-        save(Change(current, listOf(Move(p, cursor.generation, cursor.saved, target))))
-        if (caughtUp) cursor.delivered = target
+        val clean = cursor.delivered == cursor.saved
+        val change = Change(current, listOf(Move(p, cursor.generation, cursor.saved, target)), seek = true,
+            restartFrom = cursor.restarts.takeIf { beginning && (compacted || action != null) })
+        if (action == null) save(change) else transaction(change, action)
+        if (clean) cursor.delivered = cursor.saved
         reset()
     }
 
@@ -208,7 +245,15 @@ internal class Consumption(
             return
         }
         if (!accepted) reject("Assignment changed. Poll again.")
-        for (move in change.moves) positions.getValue(move.partition).saved = move.target
+        accepted(change)
+    }
+
+    private fun accepted(change: Change) {
+        for (move in change.moves) {
+            val cursor = positions.getValue(move.partition)
+            cursor.saved = change.restartedAt ?: move.target
+            change.restartFrom?.let { cursor.restarts = it + 1 }
+        }
     }
 
     private fun reject(reason: String): Nothing {
@@ -230,14 +275,22 @@ internal class Consumption(
             val cursor = positions.getValue(move.partition)
             saved[move.partition]?.let {
                 cursor.generation = move.generation + 1
-                cursor.saved = it
+                cursor.saved = it.position
+                cursor.restarts = it.restarts
             }
         }
         val retained = change.moves.filter { it.partition in saved }
-        val stored = retained.isNotEmpty() && retained.all { saved[it.partition] == it.target }
+        val stored = retained.isNotEmpty() && retained.all {
+            val seen = saved.getValue(it.partition)
+            when {
+                change.restarting -> seen.restarts == change.restartFrom!! + 1
+                change.seek && compacted -> !seen.eligible && seen.position == it.target
+                else -> seen.position == it.target
+            }
+        }
         if (failure == null || !stored || saved.size != change.moves.size) reset()
         if (failure != null && !stored) {
-            val unchanged = retained.isNotEmpty() && retained.all { saved[it.partition] == it.saved }
+            val unchanged = retained.isNotEmpty() && retained.all { saved.getValue(it.partition).position == it.saved }
             throw CommitException(if (unchanged) CommitOutcome.NOT_COMMITTED else CommitOutcome.UNKNOWN, failure)
         }
     }

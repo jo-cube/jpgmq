@@ -70,15 +70,19 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         val id = topic.id
         val start = when (config.autoOffsetReset) {
             AutoOffsetReset.LATEST -> "h.next_offset"
-            AutoOffsetReset.EARLIEST -> """
+            AutoOffsetReset.EARLIEST -> if (topic.compacted) "f.expired_to" else """
                 coalesce((SELECT base_offset FROM jpgmq.log_$id
                     WHERE partition_id=h.partition_id ORDER BY last_offset LIMIT 1), h.next_offset)
             """
         }
+        // The group lock serializes creation. Never resample these on takeover.
+        val bounds = if (topic.compacted) ",started_at,start_target,eligible,restarts" else ""
+        val initial = if (topic.compacted) ",f.compacted_to,h.next_offset,${config.autoOffsetReset == AutoOffsetReset.EARLIEST},0" else ""
         c.createStatement().use {
             it.executeUpdate("""
-                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position)
-                SELECT $group,$id,h.partition_id,$start FROM jpgmq.heads h
+                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position$bounds)
+                SELECT $group,$id,h.partition_id,$start$initial FROM jpgmq.heads h
+                ${if (topic.compacted) "JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
                 WHERE h.topic_id=$id AND NOT EXISTS (
                     SELECT FROM jpgmq.assignments WHERE group_id=$group AND topic_id=$id
                 )
