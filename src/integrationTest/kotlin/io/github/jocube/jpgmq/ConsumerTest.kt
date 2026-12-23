@@ -52,7 +52,7 @@ internal class ConsumerTest : StorageFixture() {
         }
     }
 
-    @Test fun `poll and cumulative commit cost one statement each and duplicates are local`() {
+    @Test fun `buffered polls and duplicate commits are local and saving the prefix costs one statement`() {
         val pool = Intercept(source)
         publish(7)
         consumer(pool, limit = 2).use { c ->
@@ -64,12 +64,12 @@ internal class ConsumerTest : StorageFixture() {
             pool.calls.set(0)
             val b = c.poll(ZERO)
             assertEquals(listOf(2L, 3L), b.map { it.offset })
-            assertEquals(1, pool.calls.get())
+            assertEquals(0, pool.calls.get())
             c.commit(b)
             c.commit(a)
             c.commit()
             c.commit(b)
-            assertEquals(2, pool.calls.get())
+            assertEquals(1, pool.calls.get())
             assertEquals(4L, saved())
             val d = c.poll(ZERO)
             c.poll(ZERO)
@@ -79,6 +79,46 @@ internal class ConsumerTest : StorageFixture() {
             assertEquals(7L, saved())
             assertTrue(c.poll(ZERO).isEmpty())
         }
+    }
+
+    @Test fun `fetch budget counts across rows and always admits a large first row`() {
+        repeat(4) { publish(bytes = 1000) }
+        val pool = Intercept(source)
+        Consumer(pool, ConsumerConfig("tiny") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            maxPollRecords = 1
+            fetchMaxBytes = 1500
+        }).use { c ->
+            c.subscribe(topic)
+            c.poll(ZERO)
+            pool.calls.set(0)
+            assertEquals(1L, c.poll(ZERO).single().offset)
+            assertEquals(0, pool.calls.get())
+            assertEquals(2L, c.poll(ZERO).single().offset)
+            assertEquals(1, pool.calls.get())
+        }
+    }
+
+    @Test fun `heartbeat forces a check even with a buffered suffix and nothing unsaved`() {
+        publish(4, p = 3)
+        val state = Consumption(source, ConsumerConfig("workers") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            maxPollRecords = 1
+        }, topic)
+        try {
+            state.fetch()
+            state.deliver()
+            state.commit(null)
+            consumer().use { other ->
+                assertEquals(1L, other.poll(ZERO).first().offset)
+                assertTrue(state.canDrain())
+                state.heartbeat()
+                assertFalse(state.canDrain())
+                state.fetch()
+                state.commit(null)
+                assertTrue(state.deliver().isEmpty())
+            }
+        } finally { state.leave() }
     }
 
     @Test fun `a low fetch wait caps repeated empty reads`() {
@@ -93,15 +133,18 @@ internal class ConsumerTest : StorageFixture() {
     }
 
     @Test fun `rolling back after expiry reports the missing prefix from the saved position`() {
-        repeat(2) { publish() }
+        publish(3)
         consumer(limit = 1).use { c ->
             val first = c.poll(ZERO)
+            c.poll(ZERO)
+            c.poll(ZERO)
+            publish()
             db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
-            assertEquals(1L, assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.from)
+            assertEquals(3L, assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.from)
             assertThrows(IllegalStateException::class.java) { c.commit(first) { error("abandon") } }
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(0L, gap.from)
-            assertEquals(2L, gap.until)
+            assertEquals(4L, gap.until)
             assertEquals(0L, saved())
         }
     }
@@ -217,7 +260,10 @@ internal class ConsumerTest : StorageFixture() {
             val old = scalar("SELECT member_id FROM jpgmq.members")
             db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
             c.commit(batch)
+            // A buffered suffix may still be handed out before the next read.
             assertEquals(1L, c.poll(ZERO).single().offset)
+            c.commit()
+            assertTrue(c.poll(ZERO).isEmpty())
             assertNotEquals(old, scalar("SELECT member_id FROM jpgmq.members"))
         }
     }

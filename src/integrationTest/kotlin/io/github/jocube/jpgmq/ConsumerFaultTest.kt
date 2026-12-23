@@ -145,7 +145,7 @@ internal class ConsumerFaultTest : StorageFixture() {
                 override fun prepareStatement(sql: String): PreparedStatement =
                     c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
             }
-            val page = readPage(diagnostic, m, "snapshot", emptyMap(), 0, 500)!!
+            val page = readPage(diagnostic, m, "snapshot", emptyMap(), 0, 500, MIB)!!
             assertEquals(0L, page.expired!!.from)
             assertEquals(1L, page.expired!!.until)
             c.rollback()

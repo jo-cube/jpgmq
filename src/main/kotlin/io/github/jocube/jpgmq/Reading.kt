@@ -36,7 +36,9 @@ internal data class Cursor(var generation: Long, var saved: Long, var delivered:
 
 internal class Page {
     val positions = linkedMapOf<Int, Cursor>()
-    val records = ArrayDeque<ConsumerRecord>()
+    val records = ArrayDeque<ArrayDeque<ConsumerRecord>>()
+    var rows = 0
+    var charge = 0L
     var expired: ExpiredMessagesException? = null
     var rebalance = false
     var loss: DataLossException? = null
@@ -62,7 +64,7 @@ internal fun readSql(id: Long): String = """
         LEFT JOIN input i ON i.p=a.partition_id AND i.g=a.generation
         WHERE a.topic_id=$id
     ), candidates AS (
-        SELECT o.p,o.wrapped,l.*,greatest(o.f,l.base_offset) AS start_at
+        SELECT o.p,o.wrapped,l.*,greatest(l.bytes, (l.last_offset-l.base_offset+1)::int * 64) AS charge
         FROM (SELECT * FROM owned WHERE n>f ORDER BY wrapped,p) o
         LEFT JOIN LATERAL (
             SELECT base_offset,last_offset,bytes,appended_at,keys,vals,headers FROM jpgmq.log_$id
@@ -70,15 +72,14 @@ internal fun readSql(id: Long): String = """
         ) l ON true
         ORDER BY o.wrapped,o.p,l.last_offset LIMIT ?
     ), sized AS (
-        SELECT *,sum(bytes) OVER w - bytes AS prior_bytes,
-               sum((last_offset-start_at+1)::int) OVER w - (last_offset-start_at+1) AS prior_count
+        SELECT *,sum(charge) OVER w - charge AS prior_bytes
         FROM candidates WINDOW w AS (ORDER BY wrapped,p,last_offset ROWS UNBOUNDED PRECEDING)
     ), page AS MATERIALIZED (
         -- Otherwise a nested loop can repeat the entire log scan for each assignment.
-        SELECT * FROM sized WHERE last_offset IS NULL OR (prior_bytes<? AND prior_count<?)
+        SELECT * FROM sized WHERE last_offset IS NULL OR prior_bytes<?
     )
     SELECT me.retry,o.p,o.g,o.k,o.f,o.n,s.p,s.base_offset,s.last_offset,s.appended_at,s.keys,s.vals,s.headers,
-           NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'
+           NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed',s.charge
     FROM me LEFT JOIN owned o ON true LEFT JOIN page s ON o.p=s.p
     ORDER BY o.wrapped,o.p,s.last_offset
 """.trimIndent()
@@ -90,7 +91,7 @@ internal fun readPage(
     positions: Map<Int, Cursor>,
     first: Int,
     limit: Int,
-    budget: Int = 512 * 1024,
+    budget: Int,
 ): Page? = c.prepareStatement(readSql(member.topic.id)).use { s ->
     s.setLong(1, member.group)
     s.setObject(2, member.id)
@@ -101,7 +102,6 @@ internal fun readPage(
     s.setInt(7, limit)
     s.setInt(8, limit)
     s.setInt(9, budget)
-    s.setInt(10, limit)
     s.executeQuery().use { rows ->
         if (!rows.next()) return null
         val page = Page()
@@ -134,13 +134,17 @@ internal fun readPage(
             }
             check(firstRow || base == cursor.fetched) { "Overlapping log rows in partition $p at $base" }
             check(last in cursor.fetched until head) { "Invalid row end $last for partition $p" }
+            page.rows++
+            page.charge += rows.getInt(15)
+            if (firstRow) page.records.add(ArrayDeque())
+            val partition = page.records.last()
             val timestamp = rows.getTimestamp(10).toInstant()
             val keys = rows.elements(11)
             val values = rows.elements(12)
             val headers = rows.getArray(13)?.array as Array<*>?
             for (offset in cursor.fetched..last) {
                 val i = (offset - base).toInt()
-                page.records.add(ConsumerRecord(member.topic, p, offset, timestamp, keys[i] as ByteArray?,
+                partition.add(ConsumerRecord(member.topic, p, offset, timestamp, keys[i] as ByteArray?,
                     values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
             }
             cursor.fetched = last + 1

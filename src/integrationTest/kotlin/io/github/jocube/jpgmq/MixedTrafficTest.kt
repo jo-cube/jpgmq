@@ -55,9 +55,10 @@ internal class MixedTrafficTest : StorageFixture() {
     }
 
     private fun forceTakeover() {
-        Publisher(source).use { it.publish(PublishRecord(topic, "seed".toByteArray(), partition = 3)) }
-        consumer().use { old ->
+        Publisher(source).use { it.publish(List(4) { PublishRecord(topic, "seed".toByteArray(), partition = 3) }) }
+        consumer(limit = 1).use { old ->
             val batch = old.poll(ZERO)
+            val later = List(2) { old.poll(ZERO) }
             try {
                 old.commit(batch) { c ->
                     record(c, batch)
@@ -65,6 +66,7 @@ internal class MixedTrafficTest : StorageFixture() {
                 }
             } catch (e: CommitException) {
                 assertEquals(CommitOutcome.NOT_COMMITTED, e.outcome)
+                later.forEach { assertThrows(CommitException::class.java) { old.commit(it) } }
             }
         }
     }
@@ -82,12 +84,13 @@ internal class MixedTrafficTest : StorageFixture() {
                                 autoOffsetReset = AutoOffsetReset.EARLIEST
                                 maxPollRecords = 29 + index
                                 sessionTimeout = Duration.ofMillis(1100)
+                                fetchMaxBytes = if (index % 2 == 0) 512 else 4 * MIB
                             }
                             Consumer(pool, config).use { reader ->
                                 reader.subscribe(topic)
                                 repeat(30) {
                                     if (System.nanoTime() >= end) return@use
-                                    tolerateDisconnect { consume(reader, ++turn % 17 == 0) }
+                                    tolerateDisconnect { consume(reader, ++turn % 7 == 0, 3) }
                                 }
                             }
                         }
@@ -150,10 +153,17 @@ internal class MixedTrafficTest : StorageFixture() {
         }
     }
 
-    private fun consume(reader: Consumer, fail: Boolean = false): Boolean {
-        val batch = try {
-            reader.poll(ZERO)
+    private fun consume(reader: Consumer, fail: Boolean = false, depth: Int = 1): Boolean {
+        val pending = mutableListOf<ConsumerBatch>()
+        try {
+            for (i in 1..depth) {
+                val batch = reader.poll(ZERO)
+                if (batch.isEmpty()) break
+                pending.add(batch)
+            }
         } catch (gap: ExpiredMessagesException) {
+            // Save the prefix first. Poll afresh for a gap that still applies.
+            if (pending.isNotEmpty()) return save(reader, pending, fail)
             check(gap.from < gap.until)
             try {
                 reader.seek(gap.partition, gap.until)
@@ -164,12 +174,17 @@ internal class MixedTrafficTest : StorageFixture() {
             for (n in gap.from until gap.until) missing.add(Offset(gap.partition, n))
             return true
         }
-        if (batch.isEmpty()) return false
-        reader.commit(batch) { c ->
-            record(c, batch)
-            if (fail) throw Rollback()
+        return save(reader, pending, fail)
+    }
+
+    private fun save(reader: Consumer, pending: List<ConsumerBatch>, fail: Boolean): Boolean {
+        for (batch in pending) {
+            reader.commit(batch) { c ->
+                record(c, batch)
+                if (fail) throw Rollback()
+            }
         }
-        return true
+        return pending.isNotEmpty()
     }
 
     private fun record(c: Connection, batch: ConsumerBatch) {

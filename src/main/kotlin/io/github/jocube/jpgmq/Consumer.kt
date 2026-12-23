@@ -44,7 +44,7 @@ public class Consumer(
             check(subscription == null) { "Already subscribed." }
             val state = Consumption(dataSource, config, topic)
             subscription = state
-            val interval = minOf(config.sessionTimeout, config.maxPollInterval).toNanos() / 3
+            val interval = config.heartbeatInterval
             heartbeats.scheduleWithFixedDelay({
                 try { state.heartbeat() } catch (error: Exception) {
                     LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
@@ -66,6 +66,7 @@ public class Consumer(
             var batch: ConsumerBatch
             do {
                 checkPoll()
+                if (state.canDrain()) return@exclusive state.deliver()
                 val read = submit { state.fetch() }
                 reading = read
                 if (!awaitRead(read, end)) return@exclusive emptyBatch()

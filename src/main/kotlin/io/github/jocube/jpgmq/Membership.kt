@@ -17,6 +17,7 @@ public class ConsumerConfig @JvmOverloads constructor(
         public var maxPollRecords: Int = 500
         public var sessionTimeout: Duration = Duration.ofSeconds(45)
         public var maxPollInterval: Duration = Duration.ofMinutes(5)
+        public var fetchMaxBytes: Int = 4 * MIB
         public var fetchMaxWait: Duration = Duration.ofMillis(500)
     }
 
@@ -24,6 +25,8 @@ public class ConsumerConfig @JvmOverloads constructor(
     public val maxPollRecords: Int
     public val sessionTimeout: Duration
     public val maxPollInterval: Duration
+    public val fetchMaxBytes: Int
+    internal val heartbeatInterval: Long get() = minOf(sessionTimeout, maxPollInterval).toNanos() / 3
     public val fetchMaxWait: Duration
 
     init {
@@ -33,6 +36,8 @@ public class ConsumerConfig @JvmOverloads constructor(
         sessionTimeout = options.sessionTimeout
         maxPollInterval = options.maxPollInterval
         fetchMaxWait = options.fetchMaxWait
+        fetchMaxBytes = options.fetchMaxBytes
+        require(fetchMaxBytes > 0) { "fetchMaxBytes must be positive." }
         require(groupId.matches(Regex("[A-Za-z0-9._-]{1,249}")) && groupId != "." && groupId != "..") {
             "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
         }

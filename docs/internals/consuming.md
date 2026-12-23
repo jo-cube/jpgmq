@@ -25,18 +25,21 @@ Each ordinary read is one snapshot of membership, assignments and heads,
 with no tuple locks. A rotated partition order gives the next partition
 first choice after a delivery. The lateral scan only runs for partitions
 with a head beyond the end of the local buffer. It starts at last_offset
-at least that end. The window charges only preceding bytes and records.
-A 512 KiB budget always allows the first row. One fetch can exceed the
-budget by at most one 1 MiB row. An ordinary handoff retains at most one
-partial row across the entire consumer. There are at most 8,192 requested
-records plus one row per fetch. Decoded headers, arrays and JDBC buffers
-add overhead. Interrupted handoffs retain a staged page and do not fetch
-more until it has been handed off or discarded.
+at least that end. The SQL window charges preceding rows only, counting
+the greater of encoded bytes and 64 bytes per record. The first row
+always fits. To avoid sorting a poll's worth of full log rows per fetch,
+estimate a physical row limit from the last page's average charge.
+Start with a full row of tiny records, or single records for a budget
+smaller than that. Estimates can shorten a page but never bypass its
+byte window. Each poll rotates a partly consumed partition to the back.
+An interrupted handoff or heartbeat forces a fresh assignment check
+before using a suffix. The independent monotonic deadline also applies
+when a heartbeat is delayed. A failed check cannot renew that deadline.
 
 No candidate due to a limit is different from a candidate with no row.
 Only the latter proves exhaustion up to the snapshot head. Clip just
 the first covering row. Stop before every discontinuity, even in the
-middle of a result. Recheck ownership before using buffered records.
+middle of a result.
 A page is private to the worker until a successful handoff moves the
 delivered cursor. Only an acknowledgement or seek moves the durable cursor.
 Gap and head errors belong to that same handoff. Resetting the cursors

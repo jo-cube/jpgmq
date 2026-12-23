@@ -59,13 +59,18 @@ remains a local no-op even after a seek or assignment change. A timeout during a
 establish a position. After a crash, messages since the last saved position can repeat. Make
 external operations idempotent. Use topic, partition and offset as identity.
 
-A joining consumer can take partitions immediately. A poll already in
-flight can still deliver their records. The old owner can no longer save
+A fetch fills a local buffer up to `fetchMaxBytes` (default 4 MiB).
+Allow at least 64 bytes per record, plus one final log row that crosses
+the budget. One poll drains up to `maxPollRecords`, possibly less.
+A joining consumer can take partitions immediately. Buffered records
+can repeat for up to one heartbeat interval (one third of the shorter
+of sessionTimeout and maxPollInterval, normally 15 seconds) from the
+start of the last ownership read, plus a poll already in flight. The old owner can no longer save
 progress there. Losing any partition invalidates outstanding batches and
 rewinds retained partitions too. The heartbeat runs independently, normally
 every 15 seconds. After sessionTimeout (45 seconds) without renewal or
 maxPollInterval (five minutes) without polling, another member can take over.
-An expired, unreplaced owner can still commit. The next poll rejoins.
+An expired, unreplaced owner can still commit. The next database read rejoins.
 
 ## Handling failures
 

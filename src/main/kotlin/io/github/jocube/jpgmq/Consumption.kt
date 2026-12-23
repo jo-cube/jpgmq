@@ -24,7 +24,10 @@ internal class Consumption(
     @Volatile private var lastPoll = System.nanoTime()
     private var epoch: Any? = Any()
     private val positions = mutableMapOf<Int, Cursor>()
-    private val buffered = ArrayDeque<ConsumerRecord>()
+    private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
+    private var rowCharge = if (config.fetchMaxBytes < 64 * topic.rowLimit) 64 else 64 * topic.rowLimit
+    private var checkedAt = 0L
+    @Volatile private var recheck = false
     private var staged = false
     private var first = 0
     private var readFailure: SQLException? = null
@@ -44,6 +47,8 @@ internal class Consumption(
 
     fun heartbeat() {
         val current = member ?: return
+        // Trigger an assignment read even if renewal blocks or fails.
+        recheck = true
         val deadline = lastPoll + config.maxPollInterval.toNanos()
         if (deadline - System.nanoTime() > 0) group.heartbeat(current, deadline)
     }
@@ -56,6 +61,15 @@ internal class Consumption(
         group.rebalance(current)
     }
 
+    // Called under the consumer lock, after any previous worker has finished.
+    fun canDrain(): Boolean {
+        if (staged || buffered.isEmpty() || recheck) return false
+        val now = System.nanoTime()
+        if (now - checkedAt >= config.heartbeatInterval) return false
+        lastPoll = now
+        return true
+    }
+
     fun fetch() {
         pending?.let { resolve(it, null) }
         val now = System.nanoTime()
@@ -64,8 +78,14 @@ internal class Consumption(
         var balanced = false
         repeat(5) {
             val current = member ?: group.join().also { member = it }
-            val limit = if (staged || readFailure != null) 0 else config.maxPollRecords - buffered.size
-            val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, maxOf(0, limit)) }
+            // Estimate physical rows independently of the exact SQL byte window.
+            val budget = config.fetchMaxBytes
+            val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else 1 + (budget - 1) / rowCharge
+            // A failed recheck must not make an old suffix locally deliverable.
+            staged = true
+            recheck = false
+            checkedAt = System.nanoTime()
+            val page = source.borrow { c -> readPage(c, current, config.groupId, positions, first, limit, budget) }
             if (page == null) {
                 leave()
                 return@repeat
@@ -92,7 +112,10 @@ internal class Consumption(
                 readFailure = it
                 return
             }
-            buffered.addAll(page.records)
+            if (page.rows > 0) {
+                rowCharge = (page.charge / page.rows).toInt()
+                buffered = page.records
+            }
             staged = buffered.isNotEmpty()
             if (!staged && page.expired != null) readFailure = page.expired
             return
@@ -107,11 +130,16 @@ internal class Consumption(
             if (it is DataLossException) readFailure = null
             throw it
         }
-        val count = minOf(config.maxPollRecords, buffered.size)
-        val records = List(count) {
-            buffered.removeFirst().also { record ->
-                positions.getValue(record.partition).delivered = record.offset + 1
-                first = record.partition + 1
+        val records = buildList {
+            while (size < config.maxPollRecords && buffered.isNotEmpty()) {
+                val partition = buffered.removeFirst()
+                while (size < config.maxPollRecords && partition.isNotEmpty()) {
+                    val record = partition.removeFirst()
+                    add(record)
+                    positions.getValue(record.partition).delivered = record.offset + 1
+                    first = record.partition + 1
+                }
+                if (partition.isNotEmpty()) buffered.addLast(partition)
             }
         }
         staged = false
