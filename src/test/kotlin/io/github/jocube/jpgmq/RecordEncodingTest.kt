@@ -18,4 +18,11 @@ class RecordEncodingTest {
         assertEquals(0xf6a5c420L.toInt(), murmur3("foo".toByteArray()))
         assertEquals(0x248bfa47, murmur3("hello".toByteArray()))
     }
+
+    @Test fun `Kafka Murmur2 vectors`() {
+        for ((key, hash) in mapOf(
+            "21" to -973932308, "foobar" to -790332482, "a-little-bit-long-string" to -985981536,
+            "a-little-bit-longer-string" to -1486304829, "abc" to 479470107,
+        )) assertEquals(hash, murmur2(key.toByteArray()))
+    }
 }

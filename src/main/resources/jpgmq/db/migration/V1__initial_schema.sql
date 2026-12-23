@@ -18,3 +18,17 @@ CREATE TABLE jpgmq.heads (
     segment bigint NOT NULL DEFAULT 0 CHECK (segment >= 0),
     PRIMARY KEY (topic_id, partition_id)
 ) WITH (fillfactor = 50);
+
+-- Run even if no head matched. An exception here aborts the implicit transaction too.
+CREATE FUNCTION jpgmq.check_publish(actual bigint, expected integer) RETURNS boolean
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'Publishing requires READ COMMITTED isolation';
+    END IF;
+    IF actual <> expected THEN
+        RAISE EXCEPTION 'Incomplete publish, stored % of % rows', actual, expected;
+    END IF;
+    RETURN current_setting('synchronous_commit') = 'off';
+END
+$$;

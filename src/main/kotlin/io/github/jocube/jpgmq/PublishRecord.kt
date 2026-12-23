@@ -1,0 +1,78 @@
+package io.github.jocube.jpgmq
+
+import java.sql.SQLException
+import java.util.HexFormat
+import java.util.concurrent.Future
+
+public class Header(public val name: String, public val value: ByteArray)
+
+public class PublishRecord(
+    public val topic: Topic,
+    public val value: ByteArray?,
+    public val key: ByteArray? = null,
+    public val headers: List<Header> = emptyList(),
+    public val partition: Int? = null,
+)
+
+public data class PublishedRecord(public val topic: Topic, public val partition: Int, public val offset: Long)
+
+public enum class PublicationOutcome { NOT_COMMITTED, UNKNOWN }
+
+public class PublicationException internal constructor(
+    public val outcome: PublicationOutcome,
+    cause: Throwable,
+) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
+
+/** A null pending result means admission was interrupted before any work was accepted. */
+public class PublishInterruptedException internal constructor(
+    public val pending: Future<List<PublishedRecord>>?,
+) : InterruptedException(if (pending == null) "NOT_COMMITTED. Admission interrupted." else "Publication still pending.")
+
+internal const val MIB = 1024 * 1024
+internal const val MAX_RECORDS = 8192
+internal const val MAX_CALL_BYTES = 16 * MIB
+
+internal class Message(record: PublishRecord) {
+    val topic = record.topic
+    val partition = record.partition
+    val key: ByteArray?
+    val value: ByteArray?
+    val headers: String?
+    val bytes: Int
+
+    init {
+        require(partition == null || partition in 0 until topic.config.partitions) { "Partition outside topic." }
+        val payload = (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0)
+        require(payload <= MIB) { "Message exceeds 1 MiB." }
+        headers = encodeHeaders(record.headers, MIB - payload.toInt())
+        bytes = payload.toInt() + (headers?.toByteArray()?.size ?: 0)
+        require(bytes <= MIB) { "Message with headers exceeds 1 MiB." }
+        key = record.key?.copyOf()
+        value = record.value?.copyOf()
+    }
+}
+
+// JSON pairs retain duplicates and order. PostgreSQL json preserves escaped NUL in names.
+private fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
+    if (headers.isEmpty()) return null
+    val hex = HexFormat.of()
+    return buildString {
+        append('[')
+        for (header in headers) {
+            require(length + header.name.length.toLong() + header.value.size * 2L <= remaining) { "Headers exceed message limit." }
+            require(Charsets.UTF_8.newEncoder().canEncode(header.name)) { "Invalid UTF-8 header name." }
+            if (length > 1) append(',')
+            append("[\"")
+            for (c in header.name) {
+                when {
+                    c == '"' || c == '\\' -> append('\\').append(c)
+                    c < ' ' -> append("\\u").append(hex.toHexDigits(c))
+                    else -> append(c)
+                }
+            }
+            append("\",\"").append(hex.formatHex(header.value)).append("\"]")
+        }
+        append(']')
+        require(length <= remaining) { "Headers exceed message limit." }
+    }
+}

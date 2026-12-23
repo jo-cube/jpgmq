@@ -34,3 +34,24 @@ internal fun murmur3(bytes: ByteArray): Int {
     hash *= -0x3d4d51cb
     return hash xor (hash ushr 16)
 }
+
+// Kafka's MurmurHash2, with little-endian words and unsigned shifts.
+internal fun murmur2(bytes: ByteArray): Int {
+    val m = 0x5bd1e995
+    var hash = 0x9747b28c.toInt() xor bytes.size
+    var i = 0
+    fun octet(delta: Int) = bytes[i + delta].toInt() and 255
+    while (i + 4 <= bytes.size) {
+        var word = octet(0) or (octet(1) shl 8) or (octet(2) shl 16) or (octet(3) shl 24)
+        word *= m
+        word = (word xor (word ushr 24)) * m
+        hash = (hash * m) xor word
+        i += 4
+    }
+    val tail = bytes.size - i
+    if (tail >= 3) hash = hash xor (octet(2) shl 16)
+    if (tail >= 2) hash = hash xor (octet(1) shl 8)
+    if (tail >= 1) hash = (hash xor octet(0)) * m
+    hash = (hash xor (hash ushr 13)) * m
+    return hash xor (hash ushr 15)
+}
