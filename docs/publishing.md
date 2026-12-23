@@ -27,7 +27,9 @@ Publisher(pool).use { producer ->
 ```
 
 Java callers can use `Jpgmq.initialize(pool)`, `Jpgmq.createTopic(c, new TopicConfig("events", 4))`
-and `new PublishRecord(topic, bytes)`. Constructors accept trailing defaults.
+and `new PublishRecord(topic, bytes)`. Use named settings, for example
+`new PublisherConfig(o -> o.setMaxInFlightRequests(4))` or
+`PublisherConfig { maxInFlightRequests = 4 }` in Kotlin.
 Handle PublicationException for rejected or uncertain writes and
 PublishInterruptedException for interrupted waits. The blocking flush and
 close methods declare TimeoutException and InterruptedException.
@@ -51,9 +53,10 @@ deadlock victim. Two-phase commit is unsupported.
 The default partition is Kafka's positive Murmur2 hash modulo the partition
 count. Select `Partitioner.MURMUR3` for unsigned Murmur3. Null keys move as
 a batch. An explicit zero-based partition overrides both. Values may be null.
-Keys, values and encoded headers together must fit 1 MiB per record. A call
-can contain up to 8,192 records and 16 MiB. At most 64 immediate publishes
-can run concurrently per publisher. This bounds workers and checkout requests
+Keys, values and encoded headers together must fit the topic's
+`maxMessageBytes` (default 1 MiB, up to 4 MiB). A call can contain up to
+8,192 records and 16 MiB. `maxInFlightRequests` (default 2) limits
+concurrent immediate publishes per publisher. This bounds workers and checkout requests
 even with an unpooled data source. Additional callers wait up to `maxBlock`
 for a slot. Timeout or closure before admission means `NOT_COMMITTED`. An
 interrupted admission leaves no pending result. The publisher snapshots
@@ -83,8 +86,10 @@ Publisher(pool).use { producer ->
 }
 ```
 
-One sender per publisher gathers each topic independently and preserves
-admission order within a partition. A ready topic can pass another topic
+A separate set of up to `maxInFlightRequests` workers gathers sends.
+Each statement uses a connection. Raise the setting for several busy
+topics across a distant link when the pool has room. Only one worker
+can serve a given topic at a time, preserving partition order. A ready topic can pass another topic
 that is still waiting for linger. Mixing immediate publishes with sends can put
 the immediate record first. A failed batch
 affects only its own receipts. Inspect each receipt even after flushing.
@@ -97,8 +102,8 @@ does not wait for them. Bound any work and outstanding observers you attach.
 16 KiB batch target, 32 MiB buffer and one minute maximum wait for space.
 The charge includes payload and encoded headers plus 64 bytes per record.
 This bounds admitted work including in-flight data, not exact JVM heap usage.
-Reaching `batchSize` or 500 records makes the batch ready without waiting
-for linger. While the sender is busy, it can keep growing up to 2,000 records
+Reaching `batchSize` or 8,192 records makes the batch ready without waiting
+for linger. While the sender is busy, it can keep growing up to 8,192 records
 or 16 MiB of charged bytes. A full buffer makes all pending batches ready
 and lets them keep growing until the sender takes them. Flush and close
 seal pending batches. A buffer timeout means the record was never accepted.

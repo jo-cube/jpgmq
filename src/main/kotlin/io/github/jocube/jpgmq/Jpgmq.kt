@@ -44,10 +44,10 @@ public object Jpgmq {
     @Throws(SQLException::class)
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
         require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
-        val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup"
-        val result = "id, current_setting('block_size')::int, slots"
+        val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes"
+        val result = "id, current_setting('block_size')::int"
         val created = connection.prepareStatement(
-            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
+            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
         ).use { statement ->
             statement.setString(1, config.name)
             statement.setInt(2, config.partitions)
@@ -55,8 +55,10 @@ public object Jpgmq {
             statement.setString(4, config.partitioner.name)
             statement.setString(5, config.compression.name)
             statement.setBoolean(6, config.keyLookup)
+            statement.setInt(7, config.segments)
+            statement.setInt(8, config.maxMessageBytes)
             statement.executeQuery().use { rows ->
-                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getInt(3)) else null
+                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2))) else null
             }
         }
         if (created != null) {
@@ -74,14 +76,16 @@ public object Jpgmq {
             statement.setString(1, config.name)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Concurrent topic creation is invisible. Retry the transaction." }
-                val stored = TopicConfig(rows.getString(4), rows.getInt(5)) {
-                    retention = Duration.ofMillis(rows.getLong(6))
-                    partitioner = Partitioner.valueOf(rows.getString(7))
-                    compression = Compression.valueOf(rows.getString(8))
-                    keyLookup = rows.getBoolean(9)
+                val stored = TopicConfig(rows.getString(3), rows.getInt(4)) {
+                    retention = Duration.ofMillis(rows.getLong(5))
+                    partitioner = Partitioner.valueOf(rows.getString(6))
+                    compression = Compression.valueOf(rows.getString(7))
+                    keyLookup = rows.getBoolean(8)
+                    segments = rows.getInt(9)
+                    maxMessageBytes = rows.getInt(10)
                 }
                 require(stored == config) { "Topic already exists with $stored. Requested $config." }
-                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getInt(3))
+                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)))
             }
         }
     }
@@ -104,7 +108,7 @@ public object Jpgmq {
                     last_offset bigint NOT NULL,
                     appended_at timestamptz NOT NULL DEFAULT clock_timestamp(),
                     partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
-                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND 1048576),
+                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND ${topic.rowBytes}),
                     slot smallint NOT NULL,
                     keys bytea[] $storage NOT NULL,
                     vals bytea[] $storage NOT NULL,

@@ -10,7 +10,7 @@ before the arrays to avoid padding between them. Index entries include optional
 32-bit prints. The maximum number of records is 500, reduced on small pages to leave room for B-tree overhead.
 
 Publishing groups records by partition, splitting at the page-dependent
-record cap and 1 MiB of message bytes. The client supplies the number of
+record cap and the larger of 1 MiB and the topic message limit. The client supplies the number of
 preceding records per chunk. For a single partition, even across several
 chunks, the UPDATE itself takes the head lock. For multiple partitions a
 separate ordered locking step prevents opposite input orders from deadlocking.

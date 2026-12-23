@@ -13,7 +13,10 @@ between checks and changes no rows. Only use the writable primary with
 auto-commit, READ COMMITTED and bounded pool and socket waits.
 
 Retention defaults to seven days. It is measured from segment closure.
-With the default eight tables, a segment normally stays open for one
+Set `segments` at topic creation to choose the number of physical
+tables (3 to 32,767, subject to server resources). At normal cadence
+the extra retention fraction is 1 / (segments − 2). More tables mean
+more catalog, planning and lock overhead. With the default eight tables, a segment normally stays open for one
 sixth of that period. Records can stay up to about 17% longer than
 requested (28 extra hours for seven days). Commit delays, pool waits, lock contention, scan intervals and
 worker downtime can extend retention further. Database clock jumps can

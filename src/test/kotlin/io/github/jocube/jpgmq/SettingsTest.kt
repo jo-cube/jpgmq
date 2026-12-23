@@ -4,6 +4,19 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class SettingsTest {
+    @Test fun `publishing limits follow the topic and pool`() {
+        assertEquals(2, PublisherConfig().maxInFlightRequests)
+        assertThrows(IllegalArgumentException::class.java) { PublisherConfig { maxInFlightRequests = 0 } }
+        assertEquals(MIB, TopicConfig("t", 1).maxMessageBytes)
+        assertEquals(8, TopicConfig("t", 1).segments)
+        for (bad in listOf(0, 4 * MIB + 1)) {
+            assertThrows(IllegalArgumentException::class.java) { TopicConfig("t", 1) { maxMessageBytes = bad } }
+        }
+        for (bad in listOf(2, 32768)) {
+            assertThrows(IllegalArgumentException::class.java) { TopicConfig("t", 1) { segments = bad } }
+        }
+    }
+
     @Test fun `bounded fetch`() {
         assertEquals(4 * MIB, ConsumerConfig("g").fetchMaxBytes)
         for (bad in listOf(0, -1)) {

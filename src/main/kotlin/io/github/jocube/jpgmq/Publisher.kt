@@ -18,9 +18,6 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
-// Bound active workers and connection requests even for an unpooled DataSource.
-private const val MAX_IMMEDIATE = 64
-
 private fun failed(cause: Throwable) = PublicationException(PublicationOutcome.NOT_COMMITTED, cause)
 
 internal fun executionFailure(cause: SQLException): PublicationException {
@@ -105,7 +102,7 @@ public class Publisher @JvmOverloads constructor(
         lock.withLock {
             ensureOpen()
             if (messages.isEmpty()) return emptyList()
-            awaitCapacity("Immediate publish limit reached") { active.size >= MAX_IMMEDIATE }
+            awaitCapacity("Immediate publish limit reached") { active.size >= config.maxInFlightRequests }
             active.add(work)
             try {
                 Thread.ofVirtual().name("jpgmq-publish").start {
@@ -184,8 +181,8 @@ public class Publisher @JvmOverloads constructor(
     private val open = linkedMapOf<Topic, Batch>()
     private val queue = ArrayDeque<Batch>()
     private var buffered = 0L
-    private var sender: Thread? = null
-    private var executing: Batch? = null
+    private val senders = mutableListOf<Thread>()
+    private val executing = mutableMapOf<Topic, Batch>()
 
     @JvmOverloads
     @Throws(PublicationException::class, PublishInterruptedException::class)
@@ -198,7 +195,10 @@ public class Publisher @JvmOverloads constructor(
                 if (full) open.values.forEach(::ready)
                 full
             }
-            if (sender == null) sender = Thread.ofVirtual().name("jpgmq-send").start(::sendLoop)
+            if (senders.size < config.maxInFlightRequests && message.topic !in open && message.topic !in executing &&
+                senders.size <= executing.size + open.size + queue.size) {
+                senders.add(Thread.ofVirtual().name("jpgmq-send").start(::sendLoop))
+            }
             val previous = open[message.topic]
             val batch = if (previous != null && previous.accepts(message)) previous else {
                 if (previous != null) {
@@ -212,7 +212,7 @@ public class Publisher @JvmOverloads constructor(
             }
             buffered += message.charge
             val result = batch.add(message)
-            if (batch.messages.size == 500 || batch.bytes >= config.batchSize) ready(batch)
+            if (batch.messages.size == MAX_RECORDS || batch.bytes >= config.batchSize) ready(batch)
             result
         }
         if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
@@ -232,18 +232,25 @@ public class Publisher @JvmOverloads constructor(
         open.clear()
     }
 
-    private fun takeBatch(): Batch? = lock.withLock {
-        while (true) {
-            val oldest = open.values.firstOrNull()
-            val delay = if (oldest == null) 0 else config.linger.toNanos() - (System.nanoTime() - oldest.started)
-            if (oldest != null && delay <= 0) ready(oldest)
-            if (queue.isNotEmpty()) break
-            if (closing) return null
-            if (oldest == null) changed.await() else changed.awaitNanos(delay)
-        }
-        queue.removeFirst().also {
-            open.remove(it.topic, it)
-            executing = it
+    private fun takeBatch(): Batch? {
+        lock.withLock {
+            while (true) {
+                val oldest = open.values.firstOrNull { !it.queued }
+                val delay = if (oldest == null) 0 else config.linger.toNanos() - (System.nanoTime() - oldest.started)
+                if (oldest != null && delay <= 0) {
+                    ready(oldest)
+                    continue
+                }
+                val index = queue.indexOfFirst { it.topic !in executing }
+                if (index >= 0) {
+                    val batch = queue.removeAt(index)
+                    open.remove(batch.topic, batch)
+                    executing[batch.topic] = batch
+                    return batch
+                }
+                if (closing && queue.isEmpty()) return null
+                if (oldest == null) changed.await() else changed.awaitNanos(delay)
+            }
         }
     }
 
@@ -252,7 +259,7 @@ public class Publisher @JvmOverloads constructor(
             val batch = takeBatch() ?: return
             execute(batch.work, batch.messages)
             lock.withLock {
-                executing = null
+                executing.remove(batch.topic)
                 buffered -= batch.bytes
                 changed.signalAll()
             }
@@ -263,18 +270,20 @@ public class Publisher @JvmOverloads constructor(
     @JvmOverloads
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
-        val nanos = timeout.toNanos()
-        val result = lock.withLock {
+        val deadline = System.nanoTime() + timeout.toNanos()
+        val prefix = lock.withLock {
             sealAll()
-            // The tail covers the entire prefix, ahead of all later admissions.
-            (queue.lastOrNull() ?: executing ?: return).work.result
+            // Different topics can finish out of order. Snapshot only admitted work.
+            (executing.values + queue).map { it.work.result }
         }
-        try {
-            result.get(nanos, NANOSECONDS)
-        } catch (_: ExecutionException) {
-            // A failed send is complete. Its receipt carries the failure.
-        } catch (_: TimeoutException) {
-            throw TimeoutException("Flush incomplete. Check the pending receipts.")
+        for (result in prefix) {
+            try {
+                result.get(deadline - System.nanoTime(), NANOSECONDS)
+            } catch (_: ExecutionException) {
+                // The receipt carries the failure.
+            } catch (_: TimeoutException) {
+                throw TimeoutException("Flush incomplete. Check the pending receipts.")
+            }
         }
     }
 
@@ -285,15 +294,15 @@ public class Publisher @JvmOverloads constructor(
     public fun close(timeout: Duration) {
         var left = timeout.toNanos()
         require(left >= 0)
-        val thread = lock.withLock {
+        val threads = lock.withLock {
             closing = true
             sealAll()
             changed.signalAll()
-            while (active.isNotEmpty() || callers != 0 || executing != null || queue.isNotEmpty()) {
+            while (active.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
                 if (left <= 0) {
                     val error = TimeoutException("Publisher still closing. Call close again to join remaining work.")
                     active.forEach { it.reject(error) }
-                    executing?.work?.reject(error)
+                    executing.values.forEach { it.work.reject(error) }
                     queue.forEach { it.work.reject(error) }
                     queue.clear()
                     changed.signalAll()
@@ -301,10 +310,13 @@ public class Publisher @JvmOverloads constructor(
                 }
                 left = changed.awaitNanos(left)
             }
-            sender
+            senders
         }
-        if (thread != null && !thread.join(Duration.ofNanos(left.coerceAtLeast(0)))) {
-            throw TimeoutException("Sender still closing. Call close again.")
+        val deadline = System.nanoTime() + left
+        for (thread in threads) {
+            if (!thread.join(Duration.ofNanos((deadline - System.nanoTime()).coerceAtLeast(0)))) {
+                throw TimeoutException("Sender still closing. Call close again.")
+            }
         }
     }
 }

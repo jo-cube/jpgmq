@@ -14,12 +14,14 @@ public class PublisherConfig @JvmOverloads constructor(
         public var linger: Duration = Duration.ofMillis(5)
         public var bufferMemory: Long = 32L * MIB
         public var maxBlock: Duration = Duration.ofMinutes(1)
+        public var maxInFlightRequests: Int = 2
         public var batchSize: Int = 16 * 1024
     }
 
     public val linger: Duration
     public val bufferMemory: Long
     public val maxBlock: Duration
+    public val maxInFlightRequests: Int
     public val batchSize: Int
 
     init {
@@ -28,6 +30,8 @@ public class PublisherConfig @JvmOverloads constructor(
         bufferMemory = options.bufferMemory
         maxBlock = options.maxBlock
         batchSize = options.batchSize
+        maxInFlightRequests = options.maxInFlightRequests
+        require(maxInFlightRequests > 0) { "maxInFlightRequests must be positive." }
         require(bufferMemory > 0 && batchSize in 1..MAX_CALL_BYTES)
         require(linger.toNanos() >= 0 && maxBlock.toNanos() >= 0)
     }
@@ -59,8 +63,6 @@ public class SendFuture internal constructor(
     }
 }
 
-private const val SEND_LIMIT = 2000
-
 internal class Batch(val topic: Topic) {
     val started = System.nanoTime()
     val work = Work()
@@ -69,7 +71,7 @@ internal class Batch(val topic: Topic) {
     var queued = false
 
     fun accepts(message: Message): Boolean =
-        messages.size < SEND_LIMIT && bytes + message.charge <= MAX_CALL_BYTES
+        messages.size < MAX_RECORDS && bytes + message.charge <= MAX_CALL_BYTES
 
     fun add(message: Message): SendFuture {
         messages.add(message)

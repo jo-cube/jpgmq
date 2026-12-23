@@ -31,7 +31,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
             }
             routes[index] = partition
             val previous = last[partition]
-            val row = if (previous == null || previous.messages.size == topic.rowLimit || previous.bytes + message.bytes > MIB) {
+            val row = if (previous == null || previous.messages.size == topic.rowLimit || previous.bytes + message.bytes > topic.rowBytes) {
                 val preceding = if (previous == null) 0 else previous.preceding + previous.messages.size
                 Chunk(partition, preceding).also { last[partition] = it; chunks.add(it) }
             } else previous

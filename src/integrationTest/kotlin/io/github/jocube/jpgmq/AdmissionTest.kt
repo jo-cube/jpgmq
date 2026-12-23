@@ -15,7 +15,7 @@ import javax.sql.DataSource
 internal class AdmissionTest : StorageFixture() {
     @ParameterizedTest @ValueSource(strings = ["release", "timeout", "interrupt", "close"])
     fun `waiting for an immediate slot`(action: String) {
-        val limit = 64
+        val limit = 3
         val entered = CountDownLatch(limit)
         val record = PublishRecord(topic, null, partition = 0)
         val timeout = if (action == "timeout") Duration.ofMillis(100) else Duration.ofSeconds(15)
@@ -26,7 +26,10 @@ internal class AdmissionTest : StorageFixture() {
                     return pool.connection
                 }
             }
-            Publisher(probe, PublisherConfig { maxBlock = timeout }).use { p ->
+            Publisher(probe, PublisherConfig {
+                maxBlock = timeout
+                maxInFlightRequests = limit
+            }).use { p ->
                 Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
                     source.connection.use { gate ->
                         gate.autoCommit = false

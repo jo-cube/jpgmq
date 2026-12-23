@@ -46,8 +46,8 @@ Keys are 12 bytes. Calls use one partition except for the 500-record case
 which explicitly cycles through eight. The `send-json` case uses a
 1 MiB target and 5 ms linger. Both `send-default` (one topic) and
 `send-alternating` (two topics in turn) use the default publisher. The
-16 KiB target or 500 records wakes the sender. A backlog can grow to
-2,000 records or 16 MiB of charged bytes per statement. These finite
+16 KiB target or 8,192 records wakes the sender. A backlog can grow to
+8,192 records or 16 MiB of charged bytes per statement. These finite
 workloads do not establish steady-state capacity, cleanup cost or a
 production latency bound.
 
@@ -80,8 +80,7 @@ the reader. The effects test inserts each message separately. Idle
 observations last 19, 19 and 22 seconds per population across the three
 repetitions, one group per consumer. The idle counter may see a heartbeat
 in flight at a boundary. Both socket and proxy totals are recorded.
-The ring study changes the schema default **only in the disposable
-benchmark database** before topic creation. It compares one occupied
+The ring study sets the segment count per topic. It compares one occupied
 segment, half and all, then repeats after VACUUM ANALYZE. Turn timing
 covers opening, moving eight heads, closing and emptying. Aging the
 test data is excluded.

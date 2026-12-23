@@ -75,9 +75,9 @@ private class PathRun(
 
     private fun wal() = number("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint")
 
-    private fun topic(name: String): Topic = pool.connection.use { c ->
+    private fun topic(name: String, slots: Int = 8): Topic = pool.connection.use { c ->
         c.autoCommit = false
-        Jpgmq.createTopic(c, TopicConfig(name, 8) { retention = Duration.ofDays(7) }).also { c.commit() }
+        Jpgmq.createTopic(c, TopicConfig(name, 8) { segments = slots }).also { c.commit() }
     }
 
     private fun reader(t: Topic): Consumer =
@@ -257,10 +257,9 @@ private class PathRun(
 
     private fun rings() {
         for (slots in listOf(4, 8)) {
-            sql("ALTER TABLE jpgmq.topics ALTER COLUMN slots SET DEFAULT $slots")
             for (used in listOf(1, slots / 2, slots)) {
                 val key = "$prefix-r$slots-$used"
-                val t = topic(key)
+                val t = topic(key, slots)
                 val n = if (quick) 2048 else 16384
                 val tag = "r$slots-$used"
                 repeat(used) { part ->
@@ -275,14 +274,13 @@ private class PathRun(
                     measure("$label-publish", 1024) { _, _, w -> feed(t, 1024, 32, w) }
                 }
             }
-            val turn = topic("$prefix-turn$slots")
+            val turn = topic("$prefix-turn$slots", slots)
             feed(turn, 1024, 32)
             sql("UPDATE jpgmq.topics SET opened_at=clock_timestamp()-interval '9 days' WHERE id=${turn.id}")
             measure("turn$slots-open", 1) { _, _, _ -> repeat(10) { check(maintain(consumerPool) == turn.id) } }
             sql("UPDATE jpgmq.segments SET closed_at=clock_timestamp()-interval '9 days' WHERE topic_id=${turn.id}")
             measure("turn$slots-empty", 1) { _, _, _ -> check(maintain(consumerPool) == turn.id) }
         }
-        sql("ALTER TABLE jpgmq.topics ALTER COLUMN slots SET DEFAULT 8")
     }
 
     private fun rotate(t: Topic) {

@@ -49,10 +49,11 @@ internal class Message(record: PublishRecord) {
     init {
         require(partition == null || partition in 0 until topic.config.partitions) { "Partition outside topic." }
         val payload = (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0)
-        require(payload <= MIB) { "Message exceeds 1 MiB." }
-        headers = encodeHeaders(record.headers, MIB - payload.toInt())
+        val limit = topic.config.maxMessageBytes
+        require(payload <= limit) { "Message exceeds $limit bytes." }
+        headers = encodeHeaders(record.headers, limit - payload.toInt())
         bytes = payload.toInt() + (headers?.toByteArray()?.size ?: 0)
-        require(bytes <= MIB) { "Message with headers exceeds 1 MiB." }
+        require(bytes <= limit) { "Message with headers exceeds $limit bytes." }
         key = record.key?.copyOf()
         value = record.value?.copyOf()
     }

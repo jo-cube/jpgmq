@@ -15,12 +15,16 @@ public class TopicConfig @JvmOverloads constructor(
         public var retention: Duration = Duration.ofDays(7)
         public var partitioner: Partitioner = Partitioner.MURMUR2
         public var compression: Compression = Compression.LZ4
+        public var maxMessageBytes: Int = MIB
+        public var segments: Int = 8
         public var keyLookup: Boolean = true
     }
 
     public val retention: Duration
     public val partitioner: Partitioner
     public val compression: Compression
+    public val maxMessageBytes: Int
+    public val segments: Int
     public val keyLookup: Boolean
 
     init {
@@ -29,6 +33,10 @@ public class TopicConfig @JvmOverloads constructor(
         partitioner = options.partitioner
         compression = options.compression
         keyLookup = options.keyLookup
+        segments = options.segments
+        maxMessageBytes = options.maxMessageBytes
+        require(segments in 3..Short.MAX_VALUE) { "Use 3 to 32767 segments." }
+        require(maxMessageBytes in 1..4 * MIB) { "Use 1 byte to 4 MiB per message." }
         require(name.matches(Regex("[A-Za-z0-9._-]{1,249}")) && name != "." && name != "..") {
             "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
         }
@@ -39,21 +47,24 @@ public class TopicConfig @JvmOverloads constructor(
 
     override fun equals(other: Any?): Boolean = other is TopicConfig && name == other.name &&
         partitions == other.partitions && retention == other.retention && partitioner == other.partitioner &&
-        compression == other.compression && keyLookup == other.keyLookup
+        compression == other.compression && keyLookup == other.keyLookup &&
+        maxMessageBytes == other.maxMessageBytes && segments == other.segments
 
     override fun hashCode(): Int = name.hashCode()
     override fun toString(): String = "TopicConfig($name, $partitions partitions, $retention, $partitioner, " +
-        "$compression, keyLookup=$keyLookup)"
+        "$compression, keyLookup=$keyLookup, maxMessageBytes=$maxMessageBytes, segments=$segments)"
 }
 
 public class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
     internal val rowLimit: Int,
-    internal val slots: Int,
 ) {
+    internal val slots: Int get() = config.segments
+    internal val rowBytes: Int get() = maxOf(MIB, config.maxMessageBytes)
+
     override fun equals(other: Any?): Boolean = this === other ||
-        other is Topic && id == other.id && config == other.config && rowLimit == other.rowLimit && slots == other.slots
+        other is Topic && id == other.id && config == other.config && rowLimit == other.rowLimit
 
     override fun hashCode(): Int = id.hashCode()
 }

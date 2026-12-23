@@ -76,7 +76,9 @@ An expired, unreplaced owner can still commit. The next database read rejoins.
 
 - ExpiredMessagesException names the missing range [from, until). Stop,
   rebuild or explicitly decide to skip. seek(partition, until) resumes after
-  that gap. After a rollback or ownership change, poll for the current
+  that gap. With earlier unsaved batches, save them in order first,
+  then poll for the current gap. Keep those batches across transport
+  errors on later polls too. After a rollback or ownership change, poll for the current
   range before deciding. It may now include earlier uncommitted records.
   seekToBeginning(partition) replays retained history and
   seekToEnd(partition) skips to the head. Seeking saves immediately and

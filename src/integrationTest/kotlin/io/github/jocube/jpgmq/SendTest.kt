@@ -19,6 +19,7 @@ internal class SendTest : StorageFixture() {
     private fun item(n: Int = 0) = PublishRecord(topic, byteArrayOf(n.toByte()), partition = 0)
     private fun waiting(change: PublisherConfig.Options.() -> Unit = {}) = PublisherConfig {
         linger = Duration.ofSeconds(20)
+        maxInFlightRequests = 1
         change()
     }
 
@@ -36,8 +37,8 @@ internal class SendTest : StorageFixture() {
             large.get(6, SECONDS)
         }
         Publisher(probe, waiting { batchSize = MIB }).use { p ->
-            val records = List(500) { p.send(PublishRecord(topic, null, partition = it % 2)) }
-            assertEquals(249L, records.last().get(6, SECONDS).offset)
+            val records = List(MAX_RECORDS) { p.send(PublishRecord(topic, null, partition = it % 2)) }
+            assertEquals(MAX_RECORDS / 2 - 1L, records.last().get(6, SECONDS).offset)
             val pending = p.send(item())
             val another = create(TopicConfig("other", 1))
             p.send(PublishRecord(another, null))
@@ -302,10 +303,10 @@ internal class SendTest : StorageFixture() {
     private fun outcome(receipt: SendFuture): PublicationOutcome =
         (assertThrows(ExecutionException::class.java) { receipt.get(5, SECONDS) }.cause as PublicationException).outcome
 
-    @Test fun `default backlog gathers by topic and keeps partition order`() {
+    @Test fun `single worker backlog gathers by topic and keeps partition order`() {
         val other = create(TopicConfig("other", 2))
         val gate = Gate(source)
-        Publisher(gate).use { p ->
+        Publisher(gate, PublisherConfig { maxInFlightRequests = 1 }).use { p ->
             val first = p.send(PublishRecord(topic, ByteArray(16384), partition = 3))
             gate.entered.pass()
             val pending = try {
@@ -387,6 +388,33 @@ internal class SendTest : StorageFixture() {
         }
     }
 
+    @Test fun `parallel topics preserve order and flush waits for a blocked prefix`() {
+        val other = create(TopicConfig("other", 1))
+        val first = Gate(source)
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement) =
+                if (calls.get() == 1) first.execute(connection, statement) else statement.executeQuery()
+        }
+        Publisher(probe, PublisherConfig {
+            maxInFlightRequests = 2
+            linger = Duration.ZERO
+        }).use { p ->
+            try {
+                val a = p.send(item())
+                first.entered.pass()
+                val b = p.send(item())
+                val c = p.send(PublishRecord(other, null))
+                assertEquals(0L, c.get(4, SECONDS).offset)
+                assertFalse(b.isDone)
+                assertThrows(TimeoutException::class.java) { p.flush(Duration.ZERO) }
+                first.proceed.countDown()
+                p.flush()
+                assertEquals(0L, a.get().offset)
+                assertEquals(1L, b.get().offset)
+            } finally { first.proceed.countDown() }
+        }
+    }
+
     @Test fun `a full backlog yields to another ready topic and flush fences the remainder`() {
         val other = create(TopicConfig("other", 1))
         val gates = List(5) { Gate(source) }
@@ -394,11 +422,11 @@ internal class SendTest : StorageFixture() {
             override fun execute(connection: Connection, statement: PreparedStatement) =
                 gates[calls.get() - 1].execute(connection, statement)
         }
-        Publisher(probe).use { p ->
+        Publisher(probe, PublisherConfig { maxInFlightRequests = 1 }).use { p ->
             try {
                 p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
                 gates[0].entered.pass()
-                val first = List(2000) { p.send(item()) }
+                val first = List(MAX_RECORDS) { p.send(item()) }
                 val next = p.send(PublishRecord(other, ByteArray(16384)))
                 val rest = List(300) { p.send(item()) }
                 val flush = FutureTask { p.flush() }
@@ -419,10 +447,10 @@ internal class SendTest : StorageFixture() {
                 gates[3].proceed.countDown()
                 gates[4].entered.pass()
                 flush.get(5, SECONDS)
-                assertEquals(2300L, rest.last().get().offset)
+                assertEquals(MAX_RECORDS + 300L, rest.last().get().offset)
                 assertFalse(later.isDone)
                 gates[4].proceed.countDown()
-                assertEquals(2301L, later.get(5, SECONDS).offset)
+                assertEquals(MAX_RECORDS + 301L, later.get(5, SECONDS).offset)
             } finally { gates.forEach { it.proceed.countDown() } }
         }
         assertEquals(5, probe.calls.get())

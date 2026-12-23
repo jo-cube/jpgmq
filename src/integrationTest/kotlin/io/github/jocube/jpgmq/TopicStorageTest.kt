@@ -8,6 +8,30 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
 internal class TopicStorageTest : StorageFixture() {
+    @Test fun `nonstandard rings and larger messages survive reopen and fetch`() {
+        val config = TopicConfig("custom", 1) {
+            segments = 5
+            maxMessageBytes = 4 * MIB
+        }
+        topic = create(config)
+        assertEquals(topic, create(config))
+        assertEquals(5, topic.slots)
+        assertThrows(IllegalArgumentException::class.java) { create(TopicConfig("custom", 1) { segments = 5 }) }
+        assertThrows(IllegalArgumentException::class.java) { create(TopicConfig("custom", 1) { maxMessageBytes = 4 * MIB }) }
+        val value = ByteArray(4 * MIB) { it.toByte() }
+        Publisher(source).use { p ->
+            p.publish(PublishRecord(topic, value))
+            assertThrows(PublicationException::class.java) { p.send(PublishRecord(topic, value, byteArrayOf(1))) }
+        }
+        Consumer(source, ConsumerConfig("custom") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            fetchMaxBytes = 1
+        }).use { c ->
+            c.subscribe(topic)
+            assertArrayEquals(value, c.poll(Duration.ZERO).single().value)
+        }
+    }
+
     @Test fun `definitions persist and conflicts never change heads`() {
         val c = topic.config
         db.execute("UPDATE jpgmq.heads SET next_offset=9 WHERE partition_id=1")

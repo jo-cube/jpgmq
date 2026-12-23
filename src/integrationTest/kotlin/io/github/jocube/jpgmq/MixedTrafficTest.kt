@@ -28,6 +28,7 @@ internal class MixedTrafficTest : StorageFixture() {
         topic = create(TopicConfig("mixed", 4) { retention = Duration.ofMillis(450) })
         // Deliberately no uniqueness constraint. A broken fence must leave evidence.
         db.execute("CREATE TABLE effects (p int, n bigint, payload text)")
+        val side = create(TopicConfig("side", 1))
         forceTakeover()
         FaultProxy(db.port).use { proxy ->
             HikariDataSource(HikariConfig().apply {
@@ -36,10 +37,10 @@ internal class MixedTrafficTest : StorageFixture() {
                 connectionTimeout = 1200
                 validationTimeout = 500
             }).use { pool ->
-                Publisher(pool).use { publisher ->
+                Publisher(pool, PublisherConfig { maxInFlightRequests = 3 }).use { publisher ->
                     Maintenance(pool, Duration.ofMillis(15)).use {
                         Maintenance(pool, Duration.ofMillis(20)).use {
-                            compete(proxy, pool, publisher)
+                            compete(proxy, pool, publisher, side)
                         }
                     }
                 }
@@ -71,7 +72,7 @@ internal class MixedTrafficTest : StorageFixture() {
         }
     }
 
-    private fun compete(proxy: FaultProxy, pool: DataSource, publisher: Publisher) {
+    private fun compete(proxy: FaultProxy, pool: DataSource, publisher: Publisher, side: Topic) {
         val end = System.nanoTime() + SECONDS.toNanos(4)
         var killed = 0
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
@@ -101,7 +102,7 @@ internal class MixedTrafficTest : StorageFixture() {
                 tasks.submit {
                     for (turn in 0 until 450) {
                         if (System.nanoTime() >= end) break
-                        tolerateDisconnect { write(pool, publisher, writer, turn) }
+                        tolerateDisconnect { write(pool, publisher, writer, turn, side) }
                         Thread.sleep(5)
                     }
                 }
@@ -139,12 +140,17 @@ internal class MixedTrafficTest : StorageFixture() {
         }
     }
 
-    private fun write(pool: DataSource, publisher: Publisher, writer: Int, turn: Int) {
+    private fun write(pool: DataSource, publisher: Publisher, writer: Int, turn: Int, side: Topic) {
         val input = List(16) { n -> PublishRecord(topic, "$writer-$turn-$n".toByteArray(), partition = n % 4) }
         val results = when (writer) {
             0 -> publisher.publish(input)
-            1 -> input.map { publisher.send(it) }.map {
-                try { it.get(3, SECONDS) } catch (e: ExecutionException) { throw e.cause!! }
+            1 -> {
+                val receipts = input.map { publisher.send(it) }
+                val other = publisher.send(PublishRecord(side, null))
+                try {
+                    other.get(3, SECONDS)
+                    receipts.map { it.get(3, SECONDS) }
+                } catch (e: ExecutionException) { throw e.cause!! }
             }
             else -> pool.transaction { publisher.publish(it, input) }
         }
@@ -173,6 +179,11 @@ internal class MixedTrafficTest : StorageFixture() {
             }
             for (n in gap.from until gap.until) missing.add(Offset(gap.partition, n))
             return true
+        } catch (failure: SQLException) {
+            // A transport error on a later poll does not revoke earlier deliveries.
+            // Resolve them before discarding the list or deciding to seek past a gap.
+            if (pending.isNotEmpty()) save(reader, pending, fail)
+            throw failure
         }
         return save(reader, pending, fail)
     }
@@ -217,7 +228,8 @@ internal class MixedTrafficTest : StorageFixture() {
         assertTrue(turns > 0 && confirmed.isNotEmpty() && handled.size > 1)
         assertTrue(stored.containsAll(confirmed.keys))
         assertTrue(handled.intersect(missing).isEmpty())
-        assertEquals(stored, handled + missing)
+        assertEquals(emptySet<Offset>(), stored - handled - missing)
+        assertEquals(emptySet<Offset>(), (handled + missing) - stored)
         assertEquals("0", scalar("SELECT sum(abs(distance)) FROM jpgmq.consumer_lag"))
     }
 }

@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Test
 
 internal class HeadersTest {
     @Test fun roundTrip() {
-        val topic = Topic(1, TopicConfig("test", 1), 500, 8)
+        val topic = Topic(1, TopicConfig("test", 1), 500)
         val headers = listOf(Header("é\u0000\"\\🙂", "a\t\\\n".toByteArray()), Header("", byteArrayOf()),
             Header("", byteArrayOf(0, -1)), Header("", "🙂".toByteArray()))
         val decoded = decodeHeaders(Message(PublishRecord(topic, null, headers = headers)).headers)
