@@ -1,0 +1,154 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import org.postgresql.PGConnection
+import java.sql.SQLException
+import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit.SECONDS
+import javax.sql.DataSource
+
+internal class RequestTimeoutTest : StorageFixture() {
+    private val timeout = Duration.ofMillis(200)
+    private val record get() = PublishRecord(topic, null, partition = 0)
+
+    private fun DataSource.pid() = connection.use { it.unwrap(PGConnection::class.java).backendPID }
+
+    private fun locked(table: String, action: () -> Unit) {
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT FROM jpgmq.$table WHERE partition_id=0 FOR UPDATE") }
+            try { action() } finally { gate.rollback() }
+        }
+    }
+
+    private fun checkSession(pool: DataSource, pid: Int) {
+        assertEquals(pid, pool.pid())
+        // The observer and the lock holder account for the two other sessions.
+        assertEquals("3", scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()"))
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `repeated head timeouts reject on the same session without late writes`(send: Boolean) {
+        oneSlot(source).use { pool ->
+            val pid = pool.pid()
+            Publisher(pool, PublisherConfig { requestTimeout = timeout }).use { p ->
+                locked("heads") {
+                    repeat(4) {
+                        val failure = if (send) {
+                            assertThrows(ExecutionException::class.java) { p.send(record).get(4, SECONDS) }.cause as PublicationException
+                        } else assertThrows(PublicationException::class.java) { p.publish(record) }
+                        assertEquals(PublicationOutcome.NOT_COMMITTED, failure.outcome)
+                        assertEquals("57014", failure.sqlState)
+                        checkSession(pool, pid)
+                    }
+                }
+                assertEquals(0L, p.publish(record).offset)
+            }
+            assertEquals("1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
+        }
+    }
+
+    @Test fun `cancelled acknowledgements replay without attempting a fence behind the same lock`() {
+        publish()
+        oneSlot(source).use { pool ->
+            val pid = pool.pid()
+            Consumer(pool, ConsumerConfig("blocked") {
+                requestTimeout = timeout
+                autoOffsetReset = AutoOffsetReset.EARLIEST
+            }).use { c ->
+                c.subscribe(topic)
+                var batch = c.poll(Duration.ZERO)
+                locked("assignments") {
+                    repeat(4) {
+                        assertEquals(0L, batch.single().offset)
+                        val failure = assertThrows(CommitException::class.java) { c.commit(batch) }
+                        assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
+                        assertEquals("57014", failure.sqlState)
+                        checkSession(pool, pid)
+                        batch = c.poll(Duration.ZERO)
+                    }
+                }
+                assertEquals("0", scalar("SELECT position FROM jpgmq.assignments WHERE partition_id=0"))
+                c.commit(batch)
+            }
+        }
+    }
+
+    @Test fun `blocked join and cleanup release their loan on cancellation`() {
+        oneSlot(source).use { pool ->
+            val pid = pool.pid()
+            source.connection.use { gate ->
+                gate.autoCommit = false
+                gate.createStatement().use { it.execute("LOCK jpgmq.members, jpgmq.topics IN ACCESS EXCLUSIVE MODE") }
+                try {
+                    val group = Membership(pool, ConsumerConfig("join") { requestTimeout = timeout }, topic)
+                    assertEquals("57014", assertThrows(SQLException::class.java) { group.join() }.sqlState)
+                    assertEquals("57014", assertThrows(SQLException::class.java) { maintain(pool, requestTimeout = timeout) }.sqlState)
+                    checkSession(pool, pid)
+                } finally { gate.rollback() }
+            }
+        }
+    }
+
+    @Test fun `a cancelled fence leaves the original outcome unresolved until poll`() {
+        publish()
+        oneSlot(source).use { pool ->
+            val faults = LostReplies(pool)
+            Consumer(faults, ConsumerConfig("lost") {
+                autoOffsetReset = AutoOffsetReset.EARLIEST
+                requestTimeout = timeout
+            }).use { c ->
+                c.subscribe(topic)
+                val batch = c.poll(Duration.ZERO)
+                source.connection.use { gate ->
+                    gate.autoCommit = false
+                    faults.loseWrite = true
+                    faults.beforeRecovery = {
+                        gate.createStatement().use { it.execute("SELECT FROM jpgmq.assignments FOR UPDATE") }
+                    }
+                    try {
+                        val error = assertThrows(CommitException::class.java) { c.commit(batch) }
+                        assertEquals(CommitOutcome.UNKNOWN, error.outcome)
+                        assertEquals("57014", error.sqlState)
+                    } finally { gate.rollback() }
+                }
+                faults.beforeRecovery = {}
+                assertTrue(c.poll(Duration.ZERO).isEmpty())
+            }
+        }
+    }
+
+    @Test fun `cancellation racing a stored reply does not cancel the next borrower`() {
+        FaultProxy(db.port).use { proxy ->
+            oneSlot(db.proxied(proxy.port)).use { pool ->
+                val pid = pool.pid()
+                Publisher(pool, PublisherConfig { requestTimeout = timeout }).use { p ->
+                    proxy.holdUntilCancel = true
+                    assertEquals(0L, p.publish(record).offset)
+                    assertEquals(pid, pool.pid())
+                    pool.connection.use { it.createStatement().use { s -> s.execute("SELECT pg_sleep(0.3)") } }
+                }
+            }
+        }
+    }
+
+    @Test fun `silence after storage allows cancellation time then reports unknown`() {
+        FaultProxy(db.port).use { proxy ->
+            oneSlot(db.proxied(proxy.port)).use { pool ->
+                Publisher(pool, PublisherConfig { requestTimeout = timeout }).use { p ->
+                    p.publish(record)
+                    proxy.dropReplies = true
+                    val start = System.nanoTime()
+                    val failure = assertThrows(ExecutionException::class.java) { p.send(record).get(4, SECONDS) }
+                    assertEquals(PublicationOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
+                    assertTrue(System.nanoTime() - start >= 2 * timeout.toNanos())
+                    assertEquals("2", scalar("SELECT count(*) FROM jpgmq.messages_events"))
+                }
+            }
+        }
+    }
+}

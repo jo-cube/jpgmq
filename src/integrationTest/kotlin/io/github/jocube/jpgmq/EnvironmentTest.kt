@@ -86,7 +86,8 @@ internal class EnvironmentTest : StorageFixture() {
             val settings = ConcurrentLinkedQueue<Pair<Boolean, Int>>()
             val probe = object : Intercept(pool) {
                 override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                    assertEquals(1234, connection.networkTimeout)
+                    assertEquals(1234L, statement.unwrap(org.postgresql.jdbc.PgStatement::class.java).queryTimeoutMs)
+                    assertTrue(connection.networkTimeout > 1234)
                     return statement.executeQuery()
                 }
                 override fun release(connection: Connection) {
@@ -102,6 +103,7 @@ internal class EnvironmentTest : StorageFixture() {
                 pool.connection.use {
                     p.publish(it, listOf(item))
                     assertEquals(original, it.networkTimeout)
+                    it.createStatement().use { s -> assertEquals(0, s.queryTimeout) }
                     assertFalse(it.autoCommit)
                     it.rollback()
                 }
@@ -120,7 +122,10 @@ internal class EnvironmentTest : StorageFixture() {
                         error("rollback")
                     }
                 }
-                c.commit(c.poll(ZERO)) { assertEquals(original, it.networkTimeout) }
+                c.commit(c.poll(ZERO)) {
+                    assertEquals(original, it.networkTimeout)
+                    it.createStatement().use { s -> assertEquals(0, s.queryTimeout) }
+                }
                 c.poll(ZERO)
                 c.commit()
                 c.seekToBeginning(0)
@@ -128,20 +133,6 @@ internal class EnvironmentTest : StorageFixture() {
             maintain(probe, requestTimeout = timeout)
             assertTrue(settings.size >= 10)
             assertEquals(setOf(false to original), settings.toSet())
-        }
-    }
-
-    @Test fun `network timeout breaks a silent wait without claiming rollback`() {
-        source.connection.use { gate ->
-            gate.autoCommit = false
-            gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads FOR UPDATE") }
-            try {
-                Publisher(source, PublisherConfig { requestTimeout = Duration.ofMillis(250) }).use { p ->
-                    val receipt = p.send(PublishRecord(topic, null))
-                    val failure = assertThrows(java.util.concurrent.ExecutionException::class.java) { receipt.get(5, SECONDS) }
-                    assertEquals(PublicationOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
-                }
-            } finally { gate.rollback() }
         }
     }
 

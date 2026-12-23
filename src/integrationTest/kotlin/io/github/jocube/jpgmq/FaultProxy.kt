@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -18,11 +19,16 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
     val lostRequests = AtomicInteger()
     val lostReplies = AtomicInteger()
     val late = AtomicInteger()
+    private val cancel = CountDownLatch(1)
+    @Volatile var holdUntilCancel = false
+    @Volatile var dropReplies = false
     @Volatile var enabled = false
 
     private val listener = Thread.startVirtualThread {
         while (!server.isClosed) {
             val client = try { server.accept() } catch (_: IOException) { break }
+            // With one pooled connection the next socket is pgJDBC's cancel request.
+            if (holdUntilCancel) cancel.countDown()
             pumps.execute {
                 client.use {
                     try {
@@ -46,6 +52,8 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) return
+                if (reply && holdUntilCancel) cancel.pass()
+                if (reply && dropReplies) continue
                 if (enabled && reply && replies.incrementAndGet() % 157 == 0) {
                     lostReplies.incrementAndGet()
                     return
@@ -76,6 +84,7 @@ internal class FaultProxy(private val upstream: Int) : AutoCloseable {
     }
 
     override fun close() {
+        cancel.countDown()
         server.close()
         listener.join()
         pumps.close()

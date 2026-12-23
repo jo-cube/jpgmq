@@ -18,13 +18,33 @@ effects with the supplied connection. Keep blocks short enough for the
 lease even if checkout delays renewal. A stalled transaction can stop
 other work on a small pool.
 
-`requestTimeout` sets the JDBC network timeout for borrowed requests,
-including commits and rollback. A shorter existing timeout wins. It bounds
-a stalled response, not total time across queries, checkout, an effects
-block or your own connections. The block gets the pool's original timeout.
-The library restores both settings before release. A lost reply can still
-mean a successful write. Follow [publisher](publishing.md) and
-[consumer](consuming.md) recovery rules. Bound your own retries.
+`requestTimeout` (30 s by default) asks pgJDBC to cancel a running
+statement. The pool must support unwrapping statements to pgJDBC's
+`PgStatement` for millisecond precision. The driver waits for a racing
+cancel before returning. A confirmed cancellation (SQLSTATE `57014`)
+rejects the statement. A write that finished first can still succeed.
+A lost response can leave the outcome unknown. Follow the
+[publisher](publishing.md) and [consumer](consuming.md) recovery rules.
+
+The socket read timeout adds up to one second for cancellation and also
+covers JDBC commit and rollback. A shorter pool timeout wins. To leave
+room on a tight socket deadline, cancellation starts at the earlier of
+the requested time and the socket limit less one quarter (at most one
+second earlier). A shorter driver query timeout still applies. Very short
+limits leave little or no time for the cancel to arrive. Configure finite
+pgJDBC `cancelSignalTimeout` and TCP keepalives. Cancellation uses a
+separate connection and can itself stall. These limits do not bound
+checkout, a series of successful reads, a blocked send to the server, or
+the entire operation. Caller connections and effects code retain their
+own timeouts. The pool gets its original settings back.
+
+Set a server-side `statement_timeout` as a backstop if a cancel cannot reach
+the server. On supported systems consider
+[client_connection_check_interval](https://www.postgresql.org/docs/18/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL)
+so PostgreSQL can notice a closed socket during a query, including a lock
+wait. Detection requires the kernel to see the disconnect. A silent link
+or a live proxy can hide it. No timeout can undo an already committed write.
+Bound retries and reconcile uncertain results.
 Close and flush wait 30 seconds by default and accept a Duration override.
 
 For transaction pooling, keep each transaction on one backend. No runtime
@@ -82,7 +102,7 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
 | maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Allow more send topics to write concurrently when the pool has capacity. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
-| requestTimeout | request.timeout.ms | 30 s | Bound stalled I/O per handle or initialization, in positive whole milliseconds. |
+| requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
 
 ## Database rights
 

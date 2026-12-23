@@ -69,7 +69,13 @@ internal class Change(val member: Member, val moves: List<Move>) {
         SELECT count(*) FROM moved
     """).use { s ->
         if (transaction != null) s.setString(7, transaction)
-        s.executeQuery().use { r -> check(r.next()); r.getInt(1) == moves.size }
+        // Only a rejection during execution proves the auto-commit write failed.
+        // A later failure decoding the reply or recycling the loan still needs a fence.
+        val result = try { s.executeQuery() } catch (error: SQLException) {
+            if (transaction == null && error.sqlState == "57014") throw CommitException(CommitOutcome.NOT_COMMITTED, error)
+            throw error
+        }
+        result.use { r -> check(r.next()); r.getInt(1) == moves.size }
     }
 
     // The locked versions, including changes committed after our snapshot, decide.

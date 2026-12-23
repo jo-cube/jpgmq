@@ -10,6 +10,8 @@ The default idle interval is five seconds. Set a shorter `MaintenanceConfig { in
 makes about 12 single-statement checks per minute, returns the connection
 between checks and changes no rows. Only use the writable primary with
 either auto-commit setting, READ COMMITTED and bounded pool and socket waits.
+The [request timeout](production.md) applies to each maintenance statement.
+After a cancellation the worker waits one idle interval before retrying.
 
 Retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical

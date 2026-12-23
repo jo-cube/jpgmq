@@ -26,8 +26,8 @@ Coordinates are `io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT`. Standard Gradle
 `maven-publish` produces a thin binary JAR, sources JAR, Dokka HTML API documentation
 JAR, Maven POM and Gradle module metadata with Java 25 API/runtime variants.
 All JARs include `META-INF/LICENSE`.
-Kotlin stdlib is an API dependency. Flyway core and SLF4J API are implementation dependencies. The PostgreSQL driver and Flyway
-PostgreSQL module are runtime dependencies. No SDK, exporter, agent, logging backend,
+Kotlin stdlib is an API dependency. Flyway core, pgJDBC and SLF4J API are implementation
+dependencies. The Flyway PostgreSQL module is a runtime dependency. No SDK, exporter, agent, logging backend,
 pool or test/benchmark dependency is imposed on library applications.
 
 ```sh

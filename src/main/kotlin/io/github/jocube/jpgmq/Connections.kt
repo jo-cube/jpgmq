@@ -1,6 +1,9 @@
 package io.github.jocube.jpgmq
 
+import org.postgresql.jdbc.PgStatement
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.Statement
 import java.time.Duration
 import javax.sql.DataSource
 
@@ -40,8 +43,8 @@ internal fun Duration.requestMillis(): Int {
     return toMillis().toInt()
 }
 
-// JDBC timeouts are per connection, including COMMIT and ROLLBACK. Keep a
-// tighter pool timeout and restore before the first attempt to recycle.
+// The driver owns cancellation for the duration of execute, including a race
+// with a successful reply. The socket also covers COMMIT and ROLLBACK.
 internal class TimedSource(private val pool: DataSource, timeout: Duration) : DataSource by pool {
     private val millis = timeout.requestMillis()
 
@@ -58,11 +61,25 @@ internal class TimedSource(private val pool: DataSource, timeout: Duration) : Da
 
 private class TimedConnection(private val raw: Connection, millis: Int) : Connection by raw {
     private val original = raw.networkTimeout
-    private val limit = if (original > 0) minOf(original, millis) else millis
+    private val limit = minOf(original.takeIf { it > 0 } ?: Int.MAX_VALUE, millis.coerceAtMost(Int.MAX_VALUE - 1000) + 1000)
+    private val cancelAfter = minOf(millis, limit - minOf(1000, limit / 4)).toLong()
     private var releasing = false
 
     init {
         if (limit != original) raw.setNetworkTimeout(Runnable::run, limit)
+    }
+
+    override fun createStatement(): Statement = timed(raw.createStatement())
+    override fun prepareStatement(sql: String): PreparedStatement = timed(raw.prepareStatement(sql))
+
+    private fun <S : Statement> timed(statement: S): S = try {
+        // JDBC setQueryTimeout takes whole seconds. Keep the pool wrapper for execution.
+        val pg = statement.unwrap(PgStatement::class.java)
+        val existing = pg.queryTimeoutMs
+        if (existing == 0L || existing > cancelAfter) pg.queryTimeoutMs = cancelAfter
+        statement
+    } catch (failure: Throwable) {
+        statement.use { throw failure }
     }
 
     fun application(action: (Connection) -> Unit) {

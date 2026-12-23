@@ -135,7 +135,7 @@ dependencies {
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    runtimeOnly("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.14")
 }
 
 testing {

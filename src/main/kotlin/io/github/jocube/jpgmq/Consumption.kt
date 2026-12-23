@@ -199,6 +199,9 @@ internal class Consumption(
     private fun save(change: Change) {
         val accepted = try {
             source.borrow { change.apply(it) }
+        } catch (rejected: CommitException) {
+            reset()
+            throw rejected
         } catch (error: Throwable) {
             resolve(change, error)
             return

@@ -87,7 +87,8 @@ An expired, unreplaced owner can still commit. The next database read rejoins.
   position. Check failover and restore the authoritative history. A mistaken
   seek beyond the end can also cause this error.
 - CommitException with NOT_COMMITTED means the move failed. Discard all
-  outstanding batches and poll again. UNKNOWN means the outcome could not
+  outstanding batches and poll again. This includes a confirmed cancellation
+  of the offset update. UNKNOWN means the outcome could not
   be proved. Reconcile external work before retrying. Poll settles an
   unfinished fence before any further delivery. After takeover even a new
   owner at the target offset cannot prove who committed.

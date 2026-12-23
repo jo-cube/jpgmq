@@ -60,6 +60,11 @@ the affected assignment rows in partition order, validates member,
 generation and last observed saved position on **all** locked versions,
 then advances all or none. There is no subsequent member or group lock.
 
+SQLSTATE 57014 from execution of the auto-commit update proves rejection.
+Invalidate deliveries without trying to lock the same rows for recovery.
+Errors after execution, including during release, still need recovery.
+Cancellation of recovery itself leaves the original outcome unresolved.
+
 A locked reread of an unchanged position does not exclude a delayed write.
 On lost reply, lock in the same order and set generation g+1 for this
 member at g or g+1. Holding a row makes recovery wait for an earlier writer.

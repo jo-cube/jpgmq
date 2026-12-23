@@ -62,7 +62,8 @@ waiting for space in the send buffer. Closure before admission means
 `NOT_COMMITTED`. An interrupted admission leaves no pending result.
 
 `PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
-A PostgreSQL rejection such as a lock timeout or full disk is
+A PostgreSQL rejection such as a confirmed query cancellation (`57014`),
+a lock timeout or full disk is
 `NOT_COMMITTED`. A lost reply, server termination (including transaction
 timeout `25P04`), a failure reading the returned offsets or an unclear
 outcome after dispatch is `UNKNOWN`. The library
