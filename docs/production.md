@@ -27,6 +27,14 @@ A confirmed rejection (`57014`) means the statement failed. A write that
 finished first can succeed. A lost response can leave the outcome unknown.
 Follow the [publisher](publishing.md) and [consumer](consuming.md) recovery rules.
 
+With synchronous standbys, keep `synchronous_commit=on` and preserve JDBC
+statement warnings. Cancelling the replication wait (even administratively)
+can leave a message stored only on the primary. `publish` and `send` report
+`UNKNOWN` for that warning or an opaque `01000` warning without driver details.
+Saved positions can still succeed locally. After failover, messages can
+replay and effects committed in the same transaction roll back with the
+position. Check replication at commit for caller-owned transactions.
+
 The socket read timeout adds three seconds for a possible one-second TCP
 retransmission, the cancel exchange and the server reply. It also covers
 JDBC commit and rollback. A shorter pool socket limit wins. To leave room,

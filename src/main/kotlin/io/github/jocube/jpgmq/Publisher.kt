@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import org.postgresql.util.PSQLWarning
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -45,9 +46,26 @@ internal class Work {
         }
         // Only execution can report a server rejection. Decoding and release
         // can also fail with SQL states such as 22003 after a successful write.
-        return try { statement.executeQuery() } catch (error: SQLException) {
+        val rows = try { statement.executeQuery() } catch (error: SQLException) {
             throw executionFailure(error)
         }
+        // PostgreSQL can cancel just the synchronous replication wait after
+        // local commit. Never classify a warning or a failure reading it as rollback.
+        var warning = statement.warnings
+        while (warning != null) {
+            if (warning.sqlState == "01000") {
+                val server = (warning as? PSQLWarning)?.serverErrorMessage
+                val reason = when {
+                    server == null -> "Cannot verify standby confirmation through this JDBC wrapper."
+                    server.file == "syncrep.c" && server.routine == "SyncRepWaitForLSN" ->
+                        "Stored on the primary but not confirmed by the synchronous standby."
+                    else -> null
+                }
+                if (reason != null) throw SQLException(reason, warning.sqlState, warning)
+            }
+            warning = warning.nextWarning
+        }
+        return rows
     }
 
     @Synchronized fun reject(error: Throwable) {

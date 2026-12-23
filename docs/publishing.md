@@ -66,8 +66,9 @@ A PostgreSQL rejection such as a confirmed query cancellation (`57014`),
 a lock timeout or full disk is
 `NOT_COMMITTED`. A lost reply, server termination (including transaction
 timeout `25P04`), a failure reading the returned offsets or an unclear
-outcome after dispatch is `UNKNOWN`. The library
-never retries. Retrying an uncertain write can duplicate it.
+outcome after dispatch is `UNKNOWN`. A cancelled synchronous standby wait
+also gives `UNKNOWN`, even though the primary stored the write. See
+[replication and timeouts](production.md). The library never retries. Retrying an uncertain write can duplicate it.
 An interrupted immediate wait throws `PublishInterruptedException`. Read
 `pending.get()` when present to learn the eventual result. Closing the
 publisher leaves the pool open. Interruption leaves the worker running.
