@@ -34,12 +34,13 @@ internal class MixedTrafficTest : StorageFixture() {
             HikariDataSource(HikariConfig().apply {
                 dataSource = db.proxied(proxy.port)
                 maximumPoolSize = 14
+                isAutoCommit = false
                 connectionTimeout = 1200
                 validationTimeout = 500
             }).use { pool ->
                 Publisher(pool, PublisherConfig { maxInFlightRequests = 3 }).use { publisher ->
-                    Maintenance(pool, Duration.ofMillis(15)).use {
-                        Maintenance(pool, Duration.ofMillis(20)).use {
+                    Maintenance(pool, MaintenanceConfig { interval = Duration.ofMillis(15) }).use {
+                        Maintenance(pool, MaintenanceConfig { interval = Duration.ofMillis(20) }).use {
                             compete(proxy, pool, publisher, side)
                         }
                     }

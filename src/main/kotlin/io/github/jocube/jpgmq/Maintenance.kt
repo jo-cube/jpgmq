@@ -7,16 +7,33 @@ import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
 
+public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Options> = Configure {}) {
+    public class Options internal constructor() {
+        public var interval: Duration = Duration.ofSeconds(5)
+        public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
+    }
+
+    public val interval: Duration
+    public val requestTimeout: Duration
+
+    init {
+        val options = configure.options(Options())
+        interval = options.interval
+        requestTimeout = options.requestTimeout
+        requestTimeout.requestMillis()
+        require(interval > Duration.ZERO && interval <= Duration.ofDays(1))
+    }
+}
+
 /** Starts a cleanup worker. The caller retains ownership of the pool. */
 public class Maintenance @JvmOverloads constructor(
     private val dataSource: DataSource,
-    private val interval: Duration = Duration.ofSeconds(5),
+    private val config: MaintenanceConfig = MaintenanceConfig(),
 ) : AutoCloseable {
     private val stop = CountDownLatch(1)
     private val worker: Thread
 
     init {
-        require(interval > Duration.ZERO && interval <= Duration.ofDays(1))
         worker = Thread.ofVirtual().name("jpgmq-maintenance").start(::run)
     }
 
@@ -24,7 +41,7 @@ public class Maintenance @JvmOverloads constructor(
         var after = 0L
         while (stop.count > 0) {
             try {
-                val id = maintain(dataSource, after)
+                val id = maintain(dataSource, after, config.requestTimeout)
                 if (id != null) {
                     after = id
                     continue
@@ -32,7 +49,7 @@ public class Maintenance @JvmOverloads constructor(
             } catch (error: Exception) {
                 LoggerFactory.getLogger(Maintenance::class.java).warn("Could not run cleanup. Will retry.", error)
             }
-            stop.await(interval.toNanos(), NANOSECONDS)
+            stop.await(config.interval.toNanos(), NANOSECONDS)
         }
     }
 
@@ -47,10 +64,13 @@ public class Maintenance @JvmOverloads constructor(
     }
 }
 
-internal fun maintain(source: DataSource, after: Long = 0): Long? = source.borrow { c ->
+internal fun maintain(
+    source: DataSource,
+    after: Long = 0,
+    requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT,
+): Long? = TimedSource(source, requestTimeout).borrow { c ->
     c.prepareStatement("SELECT jpgmq.maintain(?)").use { s ->
         s.setLong(1, after)
-        s.queryTimeout = 5
         s.executeQuery().use { r ->
             check(r.next())
             r.getLong(1).takeUnless { r.wasNull() }

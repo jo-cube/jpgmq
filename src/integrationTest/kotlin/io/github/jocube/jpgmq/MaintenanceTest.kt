@@ -13,7 +13,7 @@ internal fun StorageFixture.due() {
 
 internal fun StorageFixture.rotate() {
     due()
-    repeat(topic.config.partitions + 2) { assertEquals(topic.id, maintain(source)) }
+    repeat((topic.config.partitions + 255) / 256 + 2) { assertEquals(topic.id, maintain(source)) }
 }
 
 internal fun StorageFixture.expire(n: Int) {
@@ -21,6 +21,26 @@ internal fun StorageFixture.expire(n: Int) {
 }
 
 internal class MaintenanceTest : StorageFixture() {
+    @Test fun `move bounded groups of heads past a blocker then revisit before closure`() {
+        topic = create(TopicConfig("wide", 1000) { segments = 3 })
+        publish()
+        due()
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads WHERE topic_id=${topic.id} AND partition_id=0 FOR UPDATE") }
+            repeat(2) { assertEquals(topic.id, maintain(source)) }
+            fun moved() = scalar("SELECT count(*) FROM jpgmq.heads WHERE topic_id=${topic.id} AND segment=1").toInt()
+            assertEquals(256, moved())
+            repeat(4) { assertEquals(topic.id, maintain(source)) }
+            assertEquals(999, moved())
+            assertEquals("partition 0", scalar("SELECT blocked_on FROM jpgmq.topics WHERE id=${topic.id}"))
+            gate.rollback()
+        }
+        due()
+        repeat(2) { assertEquals(topic.id, maintain(source)) }
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL"))
+    }
+
     private val log get() = "jpgmq.log_${topic.id}"
     private fun current() = scalar("SELECT first_segment||'/'||write_segment FROM jpgmq.topics WHERE id=${topic.id}")
 
@@ -31,7 +51,7 @@ internal class MaintenanceTest : StorageFixture() {
         source.connection.use { gate ->
             gate.autoCommit = false
             Publisher(source).use { it.publish(gate, listOf(PublishRecord(topic, null, partition = 3))) }
-            repeat(5) { assertEquals(topic.id, maintain(source)) }
+            repeat(3) { assertEquals(topic.id, maintain(source)) }
             assertEquals("partition 3", scalar("SELECT blocked_on FROM jpgmq.topics WHERE blocked_since IS NOT NULL"))
             publish()
             repeat(3) {
@@ -166,8 +186,8 @@ internal class MaintenanceTest : StorageFixture() {
     @Test fun `two workers drain a topic and close while idle`() {
         publish()
         due()
-        Maintenance(source, Duration.ofMillis(50)).use {
-            Maintenance(source, Duration.ofMillis(50)).use {
+        Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
+            Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
                 eventually { scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL") == "1" }
             }
         }
@@ -176,9 +196,10 @@ internal class MaintenanceTest : StorageFixture() {
     }
 
     @Test fun `truncate between polls reports the whole missing interval even when a delivered prefix is committed later`() {
-        repeat(3) { publish() }
+        publish()
         consumer(limit = 1).use { c ->
             val batch = c.poll(ZERO)
+            repeat(2) { publish() }
             rotate()
             expire(0)
             maintain(source)

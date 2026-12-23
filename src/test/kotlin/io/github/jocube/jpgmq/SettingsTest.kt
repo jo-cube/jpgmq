@@ -4,6 +4,18 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class SettingsTest {
+    @Test fun `all handles default to a bounded request and reject invalid millisecond values`() {
+        val timeout = java.time.Duration.ofSeconds(30)
+        assertEquals(timeout, PublisherConfig().requestTimeout)
+        assertEquals(timeout, ConsumerConfig("g").requestTimeout)
+        assertEquals(timeout, MaintenanceConfig().requestTimeout)
+        for (bad in listOf(java.time.Duration.ZERO, java.time.Duration.ofNanos(1), java.time.Duration.ofDays(30))) {
+            assertThrows(IllegalArgumentException::class.java) { PublisherConfig { requestTimeout = bad } }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { requestTimeout = bad } }
+            assertThrows(IllegalArgumentException::class.java) { MaintenanceConfig { requestTimeout = bad } }
+        }
+    }
+
     @Test fun `publishing limits follow the topic and pool`() {
         assertEquals(2, PublisherConfig().maxInFlightRequests)
         assertThrows(IllegalArgumentException::class.java) { PublisherConfig { maxInFlightRequests = 0 } }

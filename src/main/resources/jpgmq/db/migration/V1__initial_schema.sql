@@ -13,6 +13,7 @@ CREATE TABLE jpgmq.topics (
     max_message_bytes integer NOT NULL CHECK (max_message_bytes BETWEEN 1 AND 4194304),
     first_segment bigint NOT NULL DEFAULT 0 CHECK (first_segment >= 0),
     write_segment bigint NOT NULL DEFAULT 0 CHECK (write_segment BETWEEN first_segment AND first_segment + slots - 1),
+    next_partition integer NOT NULL DEFAULT 0 CHECK (next_partition BETWEEN 0 AND partitions),
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     next_run timestamptz NOT NULL DEFAULT '-infinity',
     last_error text,
@@ -186,13 +187,24 @@ BEGIN
             END;
             PERFORM set_config('lock_timeout', previous_timeout, true);
         ELSIF EXISTS (SELECT FROM jpgmq.segments WHERE topic_id=t.id AND number=t.write_segment-1 AND closed_at IS NULL) THEN
-            SELECT partition_id INTO p FROM jpgmq.heads
-            WHERE topic_id=t.id AND segment<t.write_segment
-            ORDER BY partition_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
-            IF FOUND THEN
-                UPDATE jpgmq.heads SET segment=t.write_segment, segment_start=next_offset
-                WHERE topic_id=t.id AND partition_id=p;
+            -- One page of fixed-width head fields per pass on a standard build.
+            -- Seek through the PK. The cursor is a hint, never proof of closure.
+            WITH ready AS MATERIALIZED (
+                SELECT partition_id FROM jpgmq.heads
+                WHERE topic_id=t.id AND partition_id>=t.next_partition AND segment<t.write_segment
+                ORDER BY partition_id LIMIT 256 FOR NO KEY UPDATE SKIP LOCKED
+            ), moved AS (
+                UPDATE jpgmq.heads h SET segment=t.write_segment, segment_start=h.next_offset
+                FROM ready r WHERE h.topic_id=t.id AND h.partition_id=r.partition_id
+                RETURNING h.partition_id
+            )
+            SELECT max(partition_id) INTO p FROM moved;
+            IF p IS NOT NULL THEN
+                UPDATE jpgmq.topics SET next_partition=p+1 WHERE id=t.id;
             ELSE
+                IF t.next_partition<>0 THEN
+                    UPDATE jpgmq.topics SET next_partition=0 WHERE id=t.id;
+                END IF;
                 -- A skipped head may still be accepting writes into the old segment.
                 SELECT partition_id INTO p FROM jpgmq.heads
                 WHERE topic_id=t.id AND segment<=t.write_segment-1 ORDER BY partition_id LIMIT 1;

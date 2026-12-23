@@ -71,8 +71,10 @@ the draining segment and increments the write number. It requires a free
 slot, all heads current and data since a head entered the segment.
 segment_start is captured on a move. Age is database wall time since
 opening, compared with retention divided by the number of slots minus
-two. No publisher updates the catalog. A mover takes just one head,
-skipping busy heads. A separate non-skipping existence check must find
+two. No publisher updates the catalog. A mover locks at most 256 heads in ascending order,
+skipping busy heads. The catalog cursor advances to the next partition
+after that group. At exhaustion the cursor resets so skipped heads
+are retried. A crashed worker commits the cursor and moves together. A separate non-skipping existence check must find
 no head in the draining segment before recording closure. A late publisher
 therefore finishes before closure or sees its head in the new segment.
 

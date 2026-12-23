@@ -6,11 +6,10 @@ Close the handle before closing the pool. close() waits up to 30 seconds.
 If close(timeout) times out, fix the connection or statement delay and
 call close again. A stopped worker leaves data in place.
 
-The default idle interval is five seconds. Choose a shorter Duration as
-the second argument for short retention periods. At idle each worker
+The default idle interval is five seconds. Set a shorter `MaintenanceConfig { interval = Duration.ofSeconds(1) }` for short retention periods. At idle each worker
 makes about 12 single-statement checks per minute, returns the connection
 between checks and changes no rows. Only use the writable primary with
-auto-commit, READ COMMITTED and bounded pool and socket waits.
+either auto-commit setting, READ COMMITTED and bounded pool and socket waits.
 
 Retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical

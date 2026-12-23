@@ -10,8 +10,10 @@ public object Jpgmq {
     /** Initializes jpgmq using borrowed connections; the caller retains ownership of [dataSource]. */
     @JvmStatic
     @Throws(SQLException::class)
-    public fun initialize(dataSource: DataSource) {
-        dataSource.connection.useBorrowed { connection ->
+    @JvmOverloads
+    public fun initialize(dataSource: DataSource, requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT) {
+        val pool = TimedSource(dataSource, requestTimeout)
+        pool.borrow { connection ->
             val product = connection.metaData.databaseProductName
             check(product == "PostgreSQL") {
                 "jpgmq requires PostgreSQL 18 or newer; connected to $product."
@@ -29,7 +31,7 @@ public object Jpgmq {
         }
 
         Flyway.configure(Jpgmq::class.java.classLoader)
-            .dataSource(dataSource)
+            .dataSource(pool)
             .defaultSchema("jpgmq")
             .schemas("jpgmq")
             .locations("classpath:jpgmq/db/migration")
@@ -44,8 +46,6 @@ public object Jpgmq {
     @Throws(SQLException::class)
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
         require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
-        val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes"
-        val result = "id, current_setting('block_size')::int"
         val created = connection.prepareStatement(
             "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
         ).use { statement ->
@@ -72,10 +72,22 @@ public object Jpgmq {
         }
 
         // A fresh READ COMMITTED snapshot sees the winner after ON CONFLICT waits.
-        return connection.prepareStatement("SELECT $result, $columns FROM jpgmq.topics WHERE name = ?").use { statement ->
-            statement.setString(1, config.name)
+        val stored = openTopic(connection, config.name)
+        require(stored.config == config) { "Topic already exists with ${stored.config}. Requested $config." }
+        return stored
+    }
+
+    private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes"
+    private const val result = "id, current_setting('block_size')::int"
+
+    /** Read the stored definition without migration or creation privileges. */
+    @JvmStatic
+    @Throws(SQLException::class)
+    public fun openTopic(connection: Connection, name: String): Topic =
+        connection.prepareStatement("SELECT $result, $columns FROM jpgmq.topics WHERE name = ?").use { statement ->
+            statement.setString(1, name)
             statement.executeQuery().use { rows ->
-                check(rows.next()) { "Concurrent topic creation is invisible. Retry the transaction." }
+                check(rows.next()) { "Topic $name not found. Check creation and transaction visibility." }
                 val stored = TopicConfig(rows.getString(3), rows.getInt(4)) {
                     retention = Duration.ofMillis(rows.getLong(5))
                     partitioner = Partitioner.valueOf(rows.getString(6))
@@ -84,11 +96,9 @@ public object Jpgmq {
                     segments = rows.getInt(9)
                     maxMessageBytes = rows.getInt(10)
                 }
-                require(stored == config) { "Topic already exists with $stored. Requested $config." }
-                Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)))
+                Topic(rows.getLong(1), stored, rowLimit(rows.getInt(2)))
             }
         }
-    }
 
     private fun createLog(connection: Connection, topic: Topic) {
         val id = topic.id

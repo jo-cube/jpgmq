@@ -277,7 +277,7 @@ private class PathRun(
             val turn = topic("$prefix-turn$slots", slots)
             feed(turn, 1024, 32)
             sql("UPDATE jpgmq.topics SET opened_at=clock_timestamp()-interval '9 days' WHERE id=${turn.id}")
-            measure("turn$slots-open", 1) { _, _, _ -> repeat(10) { check(maintain(consumerPool) == turn.id) } }
+            measure("turn$slots-open", 1) { _, _, _ -> repeat(3) { check(maintain(consumerPool) == turn.id) } }
             sql("UPDATE jpgmq.segments SET closed_at=clock_timestamp()-interval '9 days' WHERE topic_id=${turn.id}")
             measure("turn$slots-empty", 1) { _, _, _ -> check(maintain(consumerPool) == turn.id) }
         }
@@ -285,7 +285,7 @@ private class PathRun(
 
     private fun rotate(t: Topic) {
         sql("UPDATE jpgmq.topics SET opened_at=clock_timestamp()-interval '9 days' WHERE id=${t.id}")
-        repeat(10) { check(maintain(pool) == t.id) }
+        repeat(3) { check(maintain(pool) == t.id) }
     }
 }
 
