@@ -13,6 +13,12 @@ across threads for the life of the service.
 | `publish(connection, records)` | Save events with your SQL on this thread. | Provisional offsets until you commit. |
 | `send(record)` | Let concurrent callers share a statement. | A `SendFuture` for this record. Inspect every receipt, even after flush. |
 
+Use `publish` for an immediate write or a batch you already have, keeping in
+mind that it holds each partition until the commit reaches disk.
+When many callers wait for individual messages on one partition, use
+`send(record).get()` to share commits (3,151 messages/s versus 244 with
+`publish` in one disk-backed test with 32 callers).
+
 ## Publish with application data
 
 The [order example](../examples/consumer/src/main/kotlin/example/Main.kt)
