@@ -15,10 +15,10 @@ that acknowledges them. It reads the shipment and exits without saving that
 batch. `resume` must see exactly the shipment. Both processes check the table
 through the application pool after closing all handles.
 
-A separate compacted topic supplies an initial price table. The example
-starts once with an empty map and a fresh group. A saved position cannot
-restore a lost map. For restarts and changing ownership see the
-[rebuilding guide](../../docs/rebuilding.md).
+Both processes [rebuild prices](../../docs/rebuilding.md) from an empty map
+using the same group. Each assignment rewinds before delivery. `resume`
+checks the original price, publishes a deletion, rebuilds again and checks
+that the key disappeared. It also runs the [quick start](src/main/kotlin/example/Hello.kt).
 
 ## Run
 

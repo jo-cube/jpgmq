@@ -21,7 +21,14 @@ fun main(args: Array<String>) {
     HikariDataSource(config).use { pool ->
         Jpgmq.initialize(pool)
         val isSeed = mode == "seed"
-        if (isSeed) seed(pool)
+        if (isSeed) seed(pool) else {
+            val prices = pool.connection.use { Jpgmq.openTopic(it, "prices") }
+            // Reuse the saved group with no local state in this JVM.
+            check(priceTable(pool, prices) == mapOf("tea" to 300))
+            Publisher(pool).use { it.publish(PublishRecord(prices, null, "tea".toByteArray())) }
+            check(priceTable(pool, prices).isEmpty())
+            hello(pool)
+        }
         val orders = pool.connection.use { Jpgmq.openTopic(it, "orders") }
         val billing = ConsumerConfig("billing") {
             autoOffsetReset = AutoOffsetReset.EARLIEST
@@ -79,23 +86,28 @@ private fun seed(pool: DataSource) {
     check(priceTable(pool, prices) == mapOf("tea" to 300))
 }
 
-// One reader, a fresh group and an empty map. Discard them together.
-private fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> {
-    val table = mutableMapOf<String, Int>()
-    Consumer(pool, ConsumerConfig("initial-prices") { autoOffsetReset = AutoOffsetReset.EARLIEST }).use { reader ->
-        reader.subscribe(prices)
+fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
+    Consumer(pool, ConsumerConfig("initial-prices")).use { reader ->
+        require(prices.config.cleanupPolicy == CleanupPolicy.COMPACT)
+        val table = mutableMapOf<String, Int>()
+        reader.subscribe(prices, object : ConsumerRebalanceListener {
+            override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                table.clear()
+                reader.seekToBeginning(reader.assignment())
+            }
+        })
         do {
-            val batch = reader.poll(Duration.ofSeconds(1))
+            val batch = reader.poll(Duration.ZERO)
+            check(reader.assignment().size == prices.config.partitions) { "Use a dedicated group for this snapshot." }
             for (row in batch) {
-                val key = requireNotNull(row.key).decodeToString()
-                val price = row.value?.decodeToString()?.toInt()
-                if (price == null) table.remove(key) else table[key] = price
+                val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
+                val value = row.value
+                if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
             }
             reader.commit(batch)
         } while (!reader.isCaughtUp())
+        table
     }
-    return table
-}
 
 private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
     db.autoCommit = false
