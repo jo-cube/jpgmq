@@ -431,7 +431,7 @@ internal class Consumption(
     }
 
     /** False if there was nothing to save. */
-    fun commit(batch: ConsumerBatch?): Boolean {
+    fun commit(batch: ConsumerBatch?, operation: Telemetry.Settlement? = null): Boolean {
         if (batch != null && batch.ends.isEmpty()) return false
         if (epoch == null || batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
         val moves = positions.mapNotNull { (p, cursor) ->
@@ -439,7 +439,7 @@ internal class Consumption(
                 batch.ends[p]?.takeIf { it.cursor === cursor }?.end ?: return@mapNotNull null
             if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)
         }
-        if (moves.isNotEmpty()) save(Change(checkNotNull(member), moves))
+        if (moves.isNotEmpty()) operation?.start().during { save(Change(checkNotNull(member), moves)) }
         return moves.isNotEmpty()
     }
 

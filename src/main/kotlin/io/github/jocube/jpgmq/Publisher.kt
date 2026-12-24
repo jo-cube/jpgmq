@@ -146,7 +146,7 @@ public class Publisher @JvmOverloads constructor(
             active.add(work)
             try {
                 Thread.ofVirtual().name("jpgmq-publish").start {
-                    try { execute(work, messages) } finally {
+                    try { operation?.context.during { execute(work, messages) } } finally {
                         lock.withLock {
                             active.remove(work)
                             if (closing && active.isEmpty()) changed.signalAll()
@@ -173,7 +173,7 @@ public class Publisher @JvmOverloads constructor(
     @Throws(PublicationException::class)
     public fun publish(connection: Connection, records: List<PublishRecord>): List<PublishedRecord> {
         val operation = telemetry?.publishing(Call.PUBLISH_IN_TRANSACTION, records, single = false, config.traceHeaders)
-        val stored = try { append(connection, records, operation) } catch (error: Throwable) {
+        val stored = try { operation?.context.during { append(connection, records, operation) } } catch (error: Throwable) {
             operation?.finish(error)
             throw error
         }
@@ -264,7 +264,9 @@ public class Publisher @JvmOverloads constructor(
             awaitBuffer(message, trace, cost)
             if (senders.size < config.maxInFlightRequests && message.topic !in open && message.topic !in executing &&
                 senders.size <= executing.size + open.size + queue.size) {
-                senders.add(Thread.ofVirtual().name("jpgmq-send").start(::sendLoop))
+                senders.add(detached {
+                    Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-send").start(::sendLoop)
+                })
             }
             val previous = open[message.topic]
             val batch = if (previous != null && previous.accepts(message)) previous else {
@@ -336,7 +338,7 @@ public class Publisher @JvmOverloads constructor(
             val batch = takeBatch() ?: return
             try {
                 val operation = telemetry?.sending(batch)
-                execute(batch.work, batch.messages)
+                operation?.context.during { execute(batch.work, batch.messages) }
                 operation?.finish(batch.work.failure())
             } catch (error: Throwable) {
                 // Only the JVM itself can fail here. The receipts must still learn it.

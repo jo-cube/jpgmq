@@ -144,9 +144,16 @@ that covers several topics has no topic in its name.
 `publish` stores the context of its own span in the messages, `send` the
 context that is current on the calling thread. They use the propagators of the
 instance, by default W3C with the header `traceparent`. A message that already
-carries a valid context keeps it, and the span links to it. The database
-work runs on threads of the library, so do not expect the spans of a JDBC
-instrumentation below these spans.
+carries a valid context keeps it, and the span links to it. With JDBC
+instrumentation, statements for `publish`, `publish_in_transaction`, `send`
+and `commit` run under the corresponding span, including the effects block.
+The sender starts each batch in its own trace. Heartbeats and cleanup run
+outside the request that created the handle.
+
+A poll can return empty. jpgmq starts its span only when there are messages,
+backdating it by the time spent working. JDBC reads therefore share the
+caller's context with that span. Without a caller span each read can start
+a trace of its own.
 
 Processing belongs to your application, so you start its span. The context of
 the message is in its headers:

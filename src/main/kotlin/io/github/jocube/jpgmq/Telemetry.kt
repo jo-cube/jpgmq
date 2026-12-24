@@ -97,6 +97,16 @@ private inline fun <T> guarded(action: () -> T): T? = try { action() } catch (er
     null
 }
 
+// Guard provider calls separately. Never catch or retry the work itself.
+internal inline fun <T> Context?.during(work: () -> T): T {
+    if (this == null) return work()
+    val scope = guarded { makeCurrent() }
+    try { return work() } finally { guarded { scope?.close() } }
+}
+
+// Schedule long-lived work outside any request, even if an agent wraps the task.
+internal inline fun <T> detached(start: () -> T): T = guarded { Context.root() }.during(start)
+
 /** Encoded trace headers, ready to join the headers of a message. */
 internal class TraceHeaders(encoded: String) {
     private val alone = encoded
@@ -156,12 +166,13 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
         private val started: Long,
         private val storeTrace: Boolean = false,
     ) {
+        val context = guarded { span?.let { Context.current().with(it) } }
+
         /** Before admission. A message or call that is full without the headers goes without them. */
         fun trace(records: List<PublishRecord>, messages: List<Message>) {
             guarded {
-                val context = span?.spanContext ?: return
-                if (!context.isSampled) return
-                val headers = if (storeTrace) headers(Context.current().with(span)) else null
+                if (span == null || !span.spanContext.isSampled) return
+                val headers = if (storeTrace) context?.let(::headers) else null
                 val links = HashSet<SpanContext>()
                 var room = MAX_CALL_BYTES - messages.sumOf { it.bytes }
                 for ((index, record) in records.withIndex()) {
@@ -266,6 +277,8 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
         poll = Poll(at, topics.map { (topic, attributes) -> Assigned(attributes, partitions[topic] ?: 0, lags[topic] ?: 0) })
     }
 
+    fun current(): Context? = guarded { Context.current() }
+
     fun polled(records: List<ConsumerRecord>, nanos: Long) {
         // One read covers all topics, so only a single subscription can name one.
         record(Call.POLL, only, null, nanos)
@@ -291,11 +304,26 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
 
     fun failed(call: Call, nanos: Long, error: Throwable) = record(call, only, errorType(error), nanos)
 
-    fun committed(batch: ConsumerBatch?, nanos: Long, error: Throwable?) {
-        val type = error?.let(::errorType)
-        record(Call.COMMIT, only, type, nanos)
-        val topic = only ?: batch?.ends?.keys?.mapTo(HashSet()) { it.topic }?.singleOrNull()
-        past(Call.COMMIT, topic, batch?.size, nanos, type) {}
+    // A plain commit can turn out to be a no-op. Start only once there is
+    // something to save, but include the wait for the worker in its duration.
+    inner class Settlement(private val batch: ConsumerBatch?) {
+        private val started = System.nanoTime()
+        private val at = Instant.now().let { it.epochSecond * 1_000_000_000 + it.nano }
+        private var active: Span? = null
+
+        fun start(): Context? = guarded {
+            val topic = only ?: batch?.ends?.keys?.mapTo(HashSet()) { it.topic }?.singleOrNull()
+            active = span(Call.COMMIT, topic, SpanKind.CLIENT, batch?.size)?.setStartTimestamp(at, NANOSECONDS)?.startSpan()
+            active?.let { Context.current().with(it) }
+        }
+
+        fun finish(error: Throwable?) {
+            if (error != null && active == null) start()
+            val nanos = System.nanoTime() - started
+            val type = error?.let(::errorType)
+            record(Call.COMMIT, only, type, nanos)
+            end(active, type, at + nanos)
+        }
     }
 
     // Create the span when it is over: only now is it clear that there is

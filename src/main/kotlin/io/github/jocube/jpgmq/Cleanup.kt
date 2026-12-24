@@ -56,7 +56,7 @@ internal class CleanupRegistry(
 
     fun register(source: DataSource, config: MaintenanceConfig? = null, telemetry: Telemetry? = null): Handle = lock.withLock {
         val worker = workers[source] ?: Worker(source).also {
-            it.thread = start(it)
+            it.thread = detached { start(it) }
             workers[source] = it
         }
         val handle = Handle(worker)

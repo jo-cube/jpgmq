@@ -167,6 +167,37 @@ internal class TelemetryTest : CompactFixture() {
 
     // Traces
 
+    @Test fun `database work sees only its own operation or the caller of a poll`() {
+        val observed = mutableListOf<String>()
+        val pool = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                observed.add(Span.current().spanContext.spanId)
+                return statement.executeQuery()
+            }
+        }
+        seen.within("request") { request ->
+            publisher(pool).use { p ->
+                p.publish(message())
+                p.send(message()).get(5, SECONDS)
+            }
+            assertEquals(listOf(seen.span("publish events").spanId, seen.span("send events").spanId), observed)
+            observed.clear()
+            consumer(pool, telemetry = seen.api, limit = 1).use { c ->
+                val batch = c.poll(ZERO)
+                assertTrue(observed.isNotEmpty() && observed.all { it == request.spanId })
+                observed.clear()
+                c.commit(batch)
+                assertEquals(listOf(seen.span("commit events").spanId), observed)
+                val next = c.poll(ZERO)
+                observed.clear()
+                c.commit(next) { observed.add(Span.current().spanContext.spanId) }
+                val effects = seen.spans.last { it.name == "commit events" }
+                assertTrue(observed.size >= 2 && observed.all { it == effects.spanId })
+                assertEquals(request, Span.current().spanContext)
+            }
+        }
+    }
+
     @Test fun `each caller of a shared batch keeps its own context`() {
         val pool = Gate(source)
         publisher(pool) { maxInFlightRequests = 1; linger = ZERO }.use { p ->

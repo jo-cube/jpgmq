@@ -29,8 +29,8 @@ public class Consumer(
     private val telemetry = Telemetry.open(config.openTelemetry, config.groupId)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
-    private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("jpgmq-consumer").factory())
-    private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("jpgmq-heartbeat").factory())
+    private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-consumer").factory())
+    private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-heartbeat").factory())
     private var maintenance: CleanupRegistry.Handle? = null
     private var subscription: Consumption? = null
     private var busy: Thread? = null
@@ -62,13 +62,15 @@ public class Consumer(
             val interval = config.heartbeatInterval
             val owner = java.lang.ref.WeakReference(state)
             val timer = heartbeats
-            timer.scheduleWithFixedDelay({
-                val live = owner.get()
-                if (live == null) timer.shutdown()
-                else try { live.heartbeat() } catch (error: Exception) {
-                    LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
-                }
-            }, interval, interval, NANOSECONDS)
+            detached {
+                timer.scheduleWithFixedDelay({
+                    val live = owner.get()
+                    if (live == null) timer.shutdown()
+                    else try { live.heartbeat() } catch (error: Exception) {
+                        LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
+                    }
+                }, interval, interval, NANOSECONDS)
+            }
             if (config.automaticCleanup) maintenance = automaticCleanup(dataSource, telemetry = telemetry)
         }
     }
@@ -255,25 +257,25 @@ public class Consumer(
     @Throws(CommitException::class)
     public fun commit(batch: ConsumerBatch): Unit = save(batch)
 
-    private fun save(batch: ConsumerBatch?) = settle(batch) {
+    private fun save(batch: ConsumerBatch?) = settle(batch) { operation ->
         var saved = false
-        write { saved = commit(batch) }
+        write { saved = commit(batch, operation) }
         saved
     }
 
-    private inline fun settle(batch: ConsumerBatch?, action: () -> Boolean) {
-        val started = System.nanoTime()
-        val saved = try { action() } catch (error: Throwable) {
-            telemetry?.committed(batch, System.nanoTime() - started, error)
+    private inline fun settle(batch: ConsumerBatch?, action: (Telemetry.Settlement?) -> Boolean) {
+        val operation = telemetry?.Settlement(batch)
+        val saved = try { action(operation) } catch (error: Throwable) {
+            operation?.finish(error)
             throw error
         }
-        if (saved) telemetry?.committed(batch, System.nanoTime() - started, null)
+        if (saved) operation?.finish(null)
     }
 
     /** Run effects on this thread. The worker owns the connection outside the block. */
     @Throws(SQLException::class)
-    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) {
-        withEffects(block) { action -> effects(batch, action) }
+    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
+        operation?.start().during { withEffects(block) { action -> effects(batch, action) } }
         true
     }
 
@@ -365,8 +367,9 @@ public class Consumer(
     private fun submit(action: () -> Unit): CompletableFuture<Unit> {
         check(leaving == null) { "Consumer closed." }
         val future = CompletableFuture<Unit>()
+        val caller = telemetry?.current()
         worker.execute {
-            try { action(); future.complete(Unit) } catch (error: Throwable) { future.fail(error) }
+            try { caller.during(action); future.complete(Unit) } catch (error: Throwable) { future.fail(error) }
             finally { lock.withLock { changed.signalAll() } }
         }
         return future
