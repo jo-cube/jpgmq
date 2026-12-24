@@ -1,13 +1,13 @@
 # Running in production
 
-Use Java 25+ and one durable PostgreSQL 18+ primary at READ COMMITTED.
+Use JDK 25 and one durable PostgreSQL 18+ primary at READ COMMITTED.
 Keep synchronous commits enabled. Size the pool for **concurrent** users,
 including unrelated application work. Set finite checkout, connect and
 server statement timeouts. Choose a pool that interrupts checkout promptly.
 The last close interrupts a waiting cleaner and waits for its thread to exit.
 An active pass can finish. If the driver ignores interruption, checkout
 can still take its configured timeout. Keep the pool open after any close
-timeout and call close again. jpgmq closes its loans. You close the pool.
+timeout. jpgmq closes its loans. You close the pool.
 
 | Handle | Simultaneous connections |
 |---|---|
@@ -16,8 +16,7 @@ timeout and call close again. jpgmq closes its loans. You close the pool.
 | Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
 
-A single slot works for short calls with time for heartbeat renewal.
-Reserve a second for overlapping cleanup or renewal, and a third for
+Reserve a second slot for overlapping cleanup or renewal, and a third for
 simultaneous foreground, heartbeat and cleanup requests. Schedule enough
 headroom for the longest transaction and pool queue. For tighter isolation
 disable automaticCleanup on all publishers and consumers and use a separate
@@ -29,7 +28,12 @@ effects with the supplied connection. Keep blocks short enough for the
 lease even if checkout delays renewal. A stalled transaction can stop
 other work on a small pool.
 
-`requestTimeout` (30 s by default) applies to each library statement.
+## Timeouts and shutdown
+
+`requestTimeout` (30 s by default) requests cancellation per library
+statement on a borrowed connection. It does not bound a complete call.
+A call may include several loans, recovery, callbacks or an earlier queued
+read. Bound each pool checkout, socket and application callback separately.
 A virtual thread calls JDBC `Statement.cancel()` through the pool wrapper.
 Simultaneous timeouts can open simultaneous cancel connections. Allow for
 that burst and check that your proxy forwards cancels. Before returning a
@@ -43,8 +47,8 @@ statement warnings. Cancelling the replication wait (even administratively)
 can leave a message stored only on the primary. `publish` and `send` report
 `UNKNOWN` for that warning or an opaque `01000` warning without driver details.
 Saved positions can still succeed locally. After failover, messages can
-replay and effects committed in the same transaction roll back with the
-position. Check replication at commit for caller-owned transactions.
+replay and a missing commit can lose both effects and saved position.
+Check replication at commit for caller-owned transactions.
 
 The socket read timeout adds three seconds for a possible one-second TCP
 retransmission, the cancel exchange and the server reply. It also covers
@@ -70,9 +74,15 @@ so PostgreSQL can notice a closed socket during a query, including a lock
 wait. Detection requires the kernel to see the disconnect. A silent link
 or a live proxy can hide it. No timeout can undo an already committed write.
 Bound retries and reconcile uncertain results.
-Close and flush wait 30 seconds by default and accept a Duration override.
-Bound rebalance callbacks separately. Close cannot preempt user code on
-the caller’s thread. Keep polling even with all partitions paused.
+
+All handles support `close()` and `close(timeout)`. The default wait is
+30 seconds, also for publisher `flush`. Neither can preempt application
+callbacks on the caller’s thread. On timeout or interruption, retry close
+before shutting down the pool. A consumer can also report a failed leave.
+See [consumer shutdown](consuming.md#assignment-callbacks) and
+[publisher shutdown](publishing.md#gathering-messages).
+
+## Connection proxies
 
 For transaction pooling, keep each transaction on one backend. No runtime
 operation needs session state between transactions. Use pgJDBC
@@ -81,8 +91,7 @@ prepared statements. When a statement exposes the public pgJDBC
 `PGStatement` interface and the threshold is positive, jpgmq prepares the
 read on first use so later reads can receive binary arrays sooner.
 Other wrappers keep their configured threshold.
-This changes only the read statement. Run migrations on a direct connection pool. The tests
-rotate real sessions. Verify your actual pooler configuration before rollout.
+This changes only the read statement. Run migrations on a direct connection pool. Verify your pooler configuration before rollout.
 
 ## Distance and memory
 
@@ -108,10 +117,15 @@ retained receipts and callbacks separately.
 
 ## Settings
 
-Required arguments are the topic name and partition count, or the consumer
-group id. Use `ConsumerConfig("orders") { maxPollRecords = 1000 }` in Kotlin
+Use `TopicConfig(name, partitions)` at creation, `ConsumerConfig(groupId)`
+for each reader and optional `PublisherConfig` or `MaintenanceConfig` for
+the other handles. All four copy their settings when the block returns. Use `ConsumerConfig("orders") { maxPollRecords = 1000 }` in Kotlin
 or `new ConsumerConfig("orders", o -> o.setMaxPollRecords(1000))` in Java.
-Durations use java.time.Duration. Kafka names indicate the closest match.
+Durations use `java.time.Duration`. Kafka names indicate the closest match.
+`sessionTimeout`, `maxPollInterval` and `fetchMaxWait` take positive whole milliseconds up to
+one day. `linger` and `maxBlock` can be zero. [Compaction](compaction.md)
+explains topic duration constraints. The publisher settings below govern
+`send` except for telemetry, cleanup and the statement timeout.
 
 | Setting | Kafka | Default | Change when |
 |---|---|---|---|
@@ -127,7 +141,7 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | partitioner | partitioner.class | MURMUR2 | Use MURMUR3 for an existing key mapping. |
 | compression | compression.type | LZ4 | Choose OFF if LZ4 is unavailable or data is incompressible. |
 | keyLookup | — | true | Save index space if key searches are rare. |
-| Consumer groupId | group.id | required | Each independent subscription needs a distinct group. |
+| Consumer groupId | group.id | required | Independent readers use different groups. Members of one group share partitions. |
 | autoOffsetReset | auto.offset.reset | LATEST | Choose EARLIEST for first join from retained history. Expiry always requires a decision. |
 | maxPollRecords | max.poll.records | 500 | Trade commit frequency against processing time, up to 8,192. |
 | fetchMaxBytes | fetch.max.bytes | 1 MiB | Increase on distant links or reduce for many readers. |
@@ -140,10 +154,10 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
 | maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Allow more send topics to write concurrently when the pool has capacity. |
 | automaticCleanup | — | true | Both PublisherConfig and ConsumerConfig participate by default. |
-| Maintenance passTarget | — | requestTimeout / 4 | Positive whole milliseconds up to requestTimeout. |
+| Maintenance passTarget | — | requestTimeout / 4 | Round down to at least 1 ms. Choose positive whole milliseconds up to requestTimeout. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
 | openTelemetry | — | global instance | Each handle can have its own. See [observability](observability.md). |
-| Publisher traceHeaders | — | true | Save the bytes of [trace headers](observability.md#what-a-trace-header-costs). |
+| Publisher traceHeaders | — | true | Disable to save the bytes of [trace headers](observability.md#what-a-trace-header-costs). |
 | requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
 
 ## Several services in one database

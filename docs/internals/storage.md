@@ -27,20 +27,22 @@ The final left join always evaluates the count check, even with no matching
 heads. Direct DML, rules, row filters and triggers on library tables are
 unsupported. Counting detects suppression but cannot detect substitution.
 
-The sender keeps one growing batch per topic in opening order. A ready
-batch joins a FIFO once and can still grow until taken. A replacement goes
-to the end of the opening order. Before each dequeue the sender checks the
-oldest linger deadline, even under sustained load. Once ready, a batch
-cannot be overtaken by newly ready batches. Each topic's predecessor enters
-the FIFO before its successor. One sender removes batches under the same
-lock as admission and shutdown and executes them serially.
+There is one growing batch per topic. A replacement starts a new linger
+interval. Reaching a byte target queues a batch once. It can keep growing
+until taken or sealed. A sender checks the oldest linger deadline before
+each dequeue, even under load. The queue can skip topics already executing.
+A target alone dispatches only when no other statement is in flight.
+Linger, hard limits, pressure and flush remove this restriction. A topic's
+predecessor is ready before its successor and only one can execute at once.
 
-Flush queues every remaining batch and clears the growing set under that
-lock. Waiting for the resulting FIFO tail (or the executing batch if the
-queue is empty) covers exactly the admitted prefix, regardless of the order
-batches opened. Each batch owns one result read by index. Observers receive
-independent completions. Dispatch and deadline rejection synchronize on the
-work item, so a rejected unsent batch cannot start later.
+Admission, dequeue and shutdown share a lock. Flush seals every open batch
+and snapshots **all** queued and executing results under that lock. A single
+tail result would miss out-of-order completion across topics. Wait outside
+the lock. Each receipt indexes its batch result. A worker covers context
+attachment, execution and loan release with the same failure handler.
+Completing before release lets callers proceed during recycling. Dispatch
+and close-time rejection synchronize on the work item, so a rejected unsent
+batch cannot start later. An interrupted sender rechecks the queue.
 
 The covering index contains CRC32C of each key as a signed int4 with
 unchanged bits. Null keys use zero and cannot match a byte key. The lookup
@@ -57,7 +59,7 @@ Decode strings by JSON unescaping followed by UTF-8 encoding, without
 normalization. Decode objects by hex decoding. The JSON type distinguishes
 even text that looks exactly like a binary object. Ordinary text costs its
 UTF-8 length plus framing and JSON escapes. The encoded size counts toward
-message and batch limits. The format requires fresh pre-release storage.
+message and batch limits.
 
 ```json
 [["type","application/json"],["a",""],["a",{"hex":"00ff"}],["a","{\"hex\":\"00ff\"}"]]
@@ -67,7 +69,7 @@ The [consumer protocol](consuming.md) describes assignments, leases and progress
 
 ## Cleanup
 
-A worker calls the volatile maintenance function in one auto-commit
+A worker calls the maintenance procedure in one auto-commit
 statement per step. The candidate scan skips locked topic rows and cycles
 through topic ids. The topic lock serializes the decision. All subordinate
 queries see fresh snapshots. A worker remembers the last topic id
@@ -82,7 +84,7 @@ opening, compared with retention divided by the number of slots minus
 two. No publisher updates the catalog. A mover locks at most 256 heads in ascending order,
 skipping busy heads. The catalog cursor advances to the next partition
 after that group. At exhaustion the cursor resets so skipped heads
-are retried. A crashed worker commits the cursor and moves together. A separate non-skipping existence check must find
+are retried. The cursor and moves commit or roll back together. A separate non-skipping existence check must find
 no head in the draining segment before recording closure. A late publisher
 therefore finishes before closure or sees its head in the new segment.
 Closure also records where the segment ended in every partition, in `ends`.
@@ -92,7 +94,7 @@ For DELETE only the oldest closed segment can be reclaimed, once a full
 retention has passed. Emptying locks its leaf exclusively with NOWAIT for the first
 ten attempts, then uses a 50 ms lock timeout per acquisition. A queued
 exclusive request can delay later readers. Truncation, removal of the
-segment entry and advancing the oldest number commit together. The
+previous empty entry and advancing the oldest number commit together. The
 increasing numbers distinguish physical reuse. The entry of the
 last emptied segment stays until the next one is emptied. Its `ends` are the
 first retained offsets, which the partitions view shows without reading a log. A failed step rolls back
@@ -122,7 +124,7 @@ between sorted winners encode a byte mask relative to F. A second scan
 streams arrays through the mask directly into the upsert. Aligned
 set-returning functions in the projection let PostgreSQL stream each
 record. Putting those functions in FROM can spool a single expanded row
-to disk at the maximum message setting. The hash index
+to disk at the maximum message setting. The indexed key
 identity is the first 16 bytes of SHA-256. Conflict updates require exact
 key equality. A suppressed update or a second hit on the same target
 aborts the entire pass. RETURNING old.record_offset counts newly inserted
@@ -178,8 +180,8 @@ so it ends after about log2 of the offsets, whatever the times are. What it
 finds is therefore a place where the time passes from older to not older. If
 the clock went back there are several. A message at or after T that lies
 before such a place has a later message older than T in front of the place, so
-the clock went back between them by more than its distance from T. Searching
-for T less the largest step back misses none.
+the clock went back between them by more than its distance from T. Search earlier by a bound on the total backward movement
+over the search window to cover multiple clock corrections.
 
 ## Cleanup scheduling and inspection
 

@@ -5,7 +5,7 @@ Everything here is plain SQL for psql or any other client. Use the
 strings, matched exactly. For numbers over time and alerts see
 [observability](observability.md).
 
-Every message comes back with the same columns: `partition`, `offset`,
+Every message has the columns `partition`, `offset`,
 `time`, `key`, `value`, `key_bytes`, `value_bytes` and `headers`. The text
 columns are null if the bytes are not UTF-8 text or contain NUL, so the byte
 columns decide. Headers are a JSON array of name and value pairs in their
@@ -43,7 +43,7 @@ SELECT * FROM jpgmq.partitions WHERE topic = 'events' AND partition = 2;
 ```
 
 If the message is no longer stored there is no row. The partition explains
-why. An offset at or above `head` was never published. Below `first_offset`
+why. An offset at or above `head` is outside the current history. Below `first_offset`
 it has expired. In between, only on a compacted topic, a newer message with
 the same key replaced it, or it was a delete marker that has been removed.
 
@@ -65,13 +65,14 @@ nothing is that recent. A consumer has the same search as
 [`offsetsForTimes`](consuming.md#starting-at-a-time).
 
 A message gets its time from the database clock when it is appended, slightly
-before its transaction commits. All messages of one stored row, and so of one
-small batch, share it.
+before its transaction commits. All messages in the same physical row share it.
+A batch can span rows and partitions.
 
 If that clock was set back, times do not rise with the offsets any more. Each
 search then still finds a message at or after the time whose predecessor is
 older, but there can be several such places, and an earlier one may be missed.
-Start earlier by the largest step the clock went back and nothing is missed.
+For complete coverage, start earlier by a bound on total backward clock
+movement across the search window.
 `messages_since` returns everything from the place it found, so a few of its
 messages can be older than the time you gave.
 
@@ -83,24 +84,20 @@ SELECT topic, partition, member_id, next_member_id, position, first_offset, head
 FROM jpgmq.consumer_lag WHERE group_id = 'billing' ORDER BY distance DESC;
 ```
 
-- No `member_id`: nobody reads this partition. The group has no open consumer.
-- `lease_until` in the past: the owner stopped polling. Another member takes
-  over at its next poll.
-- `next_member_id`: a handover waits for the owner to finish its batch.
-- `position` below `first_offset`: messages expired before the group read
-  them. Every poll reports this until the application
-  [decides where to go on](consuming.md#handling-failures).
-- `position` stays the same while the lease is renewed: the consumer polls but
-  never acknowledges, or its work fails and rolls back. Read the message it
-  stands at with `message_at`.
+- A missing `member_id` means this partition has no recorded owner.
+- A past `lease_until` permits takeover. Check polling, pool delays and heartbeats.
+- `next_member_id` identifies a pending handover.
+- A `position` below `first_offset` needs an [expiry decision](consuming.md#handling-failures).
+- If the lease advances but the position stalls, check acknowledgements and
+  rolled-back work. Use `message_at` to inspect the saved next offset.
 
 `distance` counts offsets. On a compacted topic fewer messages may be left.
 See [rebuilding](rebuilding.md) for the other columns.
 
 ## Why does the disk fill?
 
-First see whether cleanup is behind and what stops it. An empty answer means
-that it is not.
+First check recorded cleanup deadlines and failures. Size-triggered work
+can take a scan to become visible.
 
 ```sql
 SELECT topic, work, overdue_since, status, blocked_on, last_error
@@ -124,7 +121,7 @@ A compacted topic keeps one message per key, `live_keys`, plus the `pending`
 ones that are not compacted yet.
 
 The size on disk is not in a view because PostgreSQL has to ask the file system
-about every table. For all topics:
+about every table. Sum the log leaves and latest table for each topic.
 
 ```sql
 SELECT t.name, pg_size_pretty(sum(pg_total_relation_size(p.relid))) AS size
@@ -159,27 +156,11 @@ dollar sign and the topic id.
 
 ## What a lookup costs
 
-Pages of 8 kB and time for a topic with four partitions, 60 byte values,
-large batches and everything in memory:
-
-| Lookup | 200,000 messages | 2,000,000 messages | Grows with |
-|---|---|---|---|
-| `message_at` | 35 pages, 1 ms | 52 pages, 1 ms | hardly at all |
-| `latest_messages`, 20 | 43 pages, 1 ms | 58 pages, 1 ms | the number you ask for |
-| `offsets_for_times` | 566 pages, 1 ms | 861 pages, 1 ms | partitions, hardly with messages |
-| `messages_since`, 100 | 618 pages, 2 ms | 916 pages, 2 ms | partitions and the number you ask for |
-| `latest_value` | 287 pages, 1 ms | 1,861 pages, 4 ms | messages since the last one with this key |
-| `messages_for_key` | 332 pages, 1 ms | 2,710 pages, 7 ms | all stored messages |
-| `messages_for_key`, one partition | 94 pages, 1 ms | 628 pages, 2 ms | messages in the partition |
-
-Times differ on your machine, and pages that have to come from a disk cost far
-more. The growth stays the same. Messages published one at a time need more
-index. 200,000 of them cost a key lookup as much as 2,000,000 in large batches.
-With `keyLookup` off a key lookup reads and unpacks every message, 8,099 pages
-and 56 ms for 400,000.
-
-The time search needs one more round each time the messages double, and does
-that in every partition.
+`message_at` probes a single partition index. Limit recent reads by count
+and partition. A time search halves the remaining offset range in each
+partition. A key search may scan an entire partition index. Single-message
+writes create more index entries than large batches for the same number
+of records. Without key fingerprints the search must read the payloads.
 
 ## What a lookup can miss
 

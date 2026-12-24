@@ -1,5 +1,9 @@
 # Consumer protocol
 
+Here K is the saved next offset, C the next delivery and N the exclusive head.
+For compacted partitions F is the fold boundary. F0 and B are the boundary
+and head at the start of the rebuild.
+
 Membership changes lock the group, then the members of the group
 in UUID order, then changed assignments in (topic ID, partition) order. All reads after
 the group lock use fresh READ COMMITTED snapshots. A first join inserts
@@ -97,10 +101,9 @@ Gap and head errors belong to that same handoff. Resetting the cursors
 also discards any staged error. After a rollback, expiry must be checked
 from the saved position, including the previously delivered prefix.
 
-The idle retry delay doubles from 10 ms. Each pause is capped by
-fetchMaxWait (500 ms by default), one third of maxPollInterval and
-the time left. A continuous long poll at the cap costs about 120 reads and four heartbeat statements
-per minute at defaults. Short explicit polls can cost more.
+See [poll and acknowledge](../consuming.md#poll-and-acknowledge) for the
+idle retry schedule. A continuous long poll at the default cap costs
+about 120 reads and four heartbeats per minute. Short polls can cost more.
 
 ## Acknowledging
 
@@ -124,6 +127,7 @@ increment again or undo a newer write. Going away and returning needs at
 least two owner changes. Thus one retained assignment proves the outcome
 of an atomic move, whereas no retained row proves nothing. A compacted seek also checks the saved rebuild status. An unresolved fence blocks further
 delivery. Recovery uses the same request timeout as the original write. It never extends a lease.
+
 ## Effects
 
 The worker starts the transaction. One unlocked validation checks ownership
@@ -192,7 +196,6 @@ The client checks local cursors and the last observed ownership. SQL sees
 saved positions only. On a new assignment invalidate the old deliveries
 and load the stored bounds, qualification and restart count along with K.
 
-
 ## Callback admission
 
 A completed read hands the serial state to the poll caller. Lost owners
@@ -229,7 +232,6 @@ from rollback. Compacted restarts compare each previous count. Time-based
 reads do not carry that count and an end seek never increments it. For
 those statements a fresh UUID in assignments.boundary_seek identifies
 the write after fencing. Neither ordinary polls nor commits send the UUID.
-The pre-release V1 schema requires fresh initialization.
 
 ## Pause and position
 

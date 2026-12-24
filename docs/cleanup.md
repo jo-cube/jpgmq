@@ -1,14 +1,12 @@
 # Cleanup
 
-You do not have to do anything. If all your processes live for only a
-second or two, keep a `Maintenance` worker running in a longer-lived
-process. Short commands can finish before the first automatic check.
+Opening a publisher or subscribing a consumer starts cleanup for every
+topic its database role can clean, including new ones. Keep handles open.
+Short commands may finish before the first check. Run `Maintenance` in a
+long-lived process if needed. Without workers, retention and compaction stop.
 
-Open a Publisher or subscribe a Consumer and jpgmq looks after all
-topics its database role can clean, including new ones.
-Keep the handles open while the application runs. The first automatic
-check waits a random one to five seconds. Idle checks are four to six
-seconds apart, or sooner for the earliest known topic retry or turn.
+Automatic checks start after a random one to five seconds. Idle checks
+are four to six seconds apart, or sooner for a known retry or turn.
 
 One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
@@ -17,21 +15,16 @@ a time per database. Workers that find another pass running or the database
 resting return their loans. Only the worker that ran the last automatic
 pass follows the rest or wakes early for a scheduled check.
 
-Close all handles before closing the pool. The last close interrupts a
-worker waiting to borrow, then joins it. An active pass
-returns its connection first. Use an interruptible pool and finite connect
-and checkout timeouts. A DataSource that ignores interrupts can delay
-close. If close times out, keep the pool open and call close again.
+See [pool sizing and shutdown](production.md) for checkout and close limits.
 
 Set `automaticCleanup = false` in PublisherConfig or ConsumerConfig to
 exclude that handle. To use a separate pool, role or process, disable it
 on **every** foreground handle and keep a Maintenance(pool) open there.
 The oldest open Maintenance on the same pool takes over at the next step.
 Closing it hands control to the next one or resumes automatic scheduling.
-Maintenance starts immediately, runs consecutive steps while busy and
-checks every five seconds when idle. Its interval and requestTimeout
-default to five and thirty seconds. Its passTarget defaults to one quarter
-of requestTimeout, rounded down to whole milliseconds with a minimum of one.
+Maintenance starts immediately and runs consecutive steps while busy.
+Choose its idle interval, cancellation limit and pass target in
+[MaintenanceConfig](production.md#settings).
 
 Maintenance on a separate pool can work alongside automatic cleanup,
 even during its rest. Each pass skips topics another worker is cleaning.
@@ -67,8 +60,6 @@ A physical row, locks, checkout, cancellation or commit can exceed
 the target. Allow extra room for consumer heartbeat renewal and check latency
 on your own network.
 
-Use a writable primary at READ COMMITTED with bounded pool and socket
-waits. Both auto-commit settings work. See [pool sizes and grants](production.md).
 A role with no cleanup rights gets one warning and retries every four to
 six minutes. A refusal on one topic leaves the others runnable. Grant the
 missing rights or move cleanup to another pool. Other connection failures
@@ -123,9 +114,9 @@ visible.
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A
 full time-based ring waits for the oldest segment to age out. Publishing continues
-in the current table. A failed step rolls back and records a database
-error for retry with increasing delays. Check connectivity and worker
-logs if the database cannot record the error. Never truncate a table or
+in the current table. A failed step rolls back and records a SQLSTATE for retry with increasing delays.
+Check the server logs for details. Client warnings omit provider text.
+Check connectivity if the database cannot record the error. Never truncate a table or
 advance a segment by hand. See [storage](internals/storage.md).
 
 ## Keyed topics

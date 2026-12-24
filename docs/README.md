@@ -1,12 +1,14 @@
 # Guides
 
-- [Running in production](production.md)
-- [Publishing](publishing.md)
-- [Consuming](consuming.md) and [the consumer protocol](internals/consuming.md)
-- [Observability](observability.md): metrics, traces and alerts
-- [Looking inside](looking-inside.md): find a message, a time or a blockage
-- [Cleanup](cleanup.md)
-- [Compaction](compaction.md)
-- [Rebuilding a table](rebuilding.md)
-- [Storage](internals/storage.md)
-- [Development and release](development.md)
+Start with [the first message and Kafka comparison](../README.md) or run
+the [Kotlin and Java application](../examples/consumer/README.md).
+
+1. [Publish immediately, in a transaction or in batches](publishing.md)
+2. [Consume, acknowledge and replay](consuming.md)
+3. [Find messages and diagnose lag with SQL](looking-inside.md)
+4. [Choose a retention policy](compaction.md) and [rebuild a map or table](rebuilding.md)
+5. [Set pool limits, tune settings and grant database rights](production.md)
+6. [Monitor cleanup](cleanup.md) and [collect metrics and traces](observability.md)
+
+For contributors, see [development and release](development.md), the
+[consumer protocol](internals/consuming.md) and [storage](internals/storage.md).

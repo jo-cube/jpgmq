@@ -1,9 +1,76 @@
-# Rebuilding a table
+# Rebuilding state from a compacted topic
 
-Use a new group with EARLIEST and an empty table. Keep the same group and
-table across restarts. This example serves a COMPACT topic named prices
-from one PostgreSQL database. Create the table once as its owner and give
-the reader SELECT, INSERT, UPDATE and DELETE on it.
+Choose `COMPACT` when the state must match the last retained value of each
+key. Apply updates in partition order. A null value removes the key.
+`COMPACT_DELETE` can expire a value without sending a deletion, leaving
+extra keys in an application copy.
+
+## State in memory
+
+A saved position cannot restore a lost map. This [example](../examples/consumer/src/main/kotlin/example/Main.kt)
+uses one dedicated group, one reader and one topic with UTF-8 keys and decimal
+prices. It returns a snapshot. Every assignment clears the map and restarts
+**all** partitions this reader owns before delivery. Never return a partial map.
+
+```kotlin
+fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
+    Consumer(pool, ConsumerConfig("initial-prices")).use { reader ->
+        require(prices.config.cleanupPolicy == CleanupPolicy.COMPACT)
+        val table = mutableMapOf<String, Int>()
+        reader.subscribe(prices, object : ConsumerRebalanceListener {
+            override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                table.clear()
+                reader.seekToBeginning(reader.assignment())
+            }
+        })
+        do {
+            val batch = reader.poll(Duration.ZERO)
+            check(reader.assignment().size == prices.config.partitions) { "Use a dedicated group for this snapshot." }
+            for (row in batch) {
+                val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
+                val value = row.value
+                if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
+            }
+            reader.commit(batch)
+        } while (!reader.isCaughtUp())
+        table
+    }
+```
+
+`poll(Duration.ZERO)` waits for one read attempt. Apply the batch before
+committing. A failed seek, gap, lost assignment or other exception aborts
+the snapshot. Discard the map and run the whole function again after fixing
+the cause. A crash can replay any record. Set a deadline for the whole
+rebuild in your application if it cannot wait indefinitely.
+
+For continuous service across processes, keep a map and readiness flag per
+partition. In [assignment callbacks](consuming.md#assignment-callbacks) rewind
+and initialize only the new partitions. Withdraw maps on revocation, loss
+and shutdown. On `ExpiredMessagesException` withdraw the affected map,
+clear it and restart that partition. After each commit check `isCaughtUp(p)`
+again. Synchronize readers with updates. A flag alone cannot protect a map.
+For arbitrary bytes use a key with content equality, such as a hex string.
+
+## What ready means
+
+A partition qualifies once every delivery is acknowledged and the local
+position has reached both the initial head and the last observed compaction
+boundary. A later read can raise that boundary. This proves a snapshot per
+partition. Writes can already be ahead, and an isolated member can miss a
+takeover until its next membership check. Use fenced database writes for
+authoritative decisions.
+
+A latest start, `seek` to an offset or `seekToEnd` forfeits eligibility
+until `seekToBeginning`. That restart requires empty state. A slow reader
+can repeatedly miss deletion markers and never catch up. Size
+[marker retention](compaction.md) for your recovery time.
+
+## Durable state
+
+Use a shared PostgreSQL table when you need fast restarts, several workers
+or durable effects. Start a new group at EARLIEST with an empty table.
+Keep both across restarts. The [tested reader](../src/integrationTest/kotlin/io/github/jocube/jpgmq/PriceTableTest.kt)
+uses one consumer and this table for the `prices` topic.
 
 ```sql
 CREATE TABLE prices_by_key (
@@ -14,89 +81,25 @@ CREATE TABLE prices_by_key (
 );
 ```
 
-Run one copy of this function. The callback can enable serving once every
-partition is ready and disable it again during recovery. Use a dedicated
-group. If any call fails unexpectedly, leave serving disabled, resolve
-the error and reopen with the same table and group. The database keeps
-the results and the saved positions together.
+Grant the reader SELECT, INSERT, UPDATE and DELETE. Apply nonempty batches
+in order in a [commit block](consuming.md#saving-results-with-the-acknowledgement).
+Upsert each non-null value by `(part, k)` and delete the row for a null value.
+On a gap stop serving and clear the affected partition in the same transaction
+that resets its position.
 
 ```kotlin
-import io.github.jocube.jpgmq.*
-import java.time.Duration
-import javax.sql.DataSource
-
-fun servePrices(pool: DataSource, running: () -> Boolean, ready: (Boolean) -> Unit) {
-    ready(false)
-    try {
-        val topic = pool.connection.use { Jpgmq.openTopic(it, "prices") }
-        require(topic.config.cleanupPolicy == CleanupPolicy.COMPACT)
-        val config = ConsumerConfig("price-table") {
-            autoOffsetReset = AutoOffsetReset.EARLIEST
-        }
-        Consumer(pool, config).use { reader ->
-            reader.subscribe(topic)
-            while (running()) {
-                val batch = try {
-                    reader.poll(Duration.ofSeconds(1))
-                } catch (gap: ExpiredMessagesException) {
-                    ready(false)
-                    reader.seekToBeginning(gap.topicPartition) { db ->
-                        db.prepareStatement("DELETE FROM prices_by_key WHERE part=?").use {
-                            it.setInt(1, gap.topicPartition.partition)
-                            it.executeUpdate()
-                        }
-                    }
-                    continue
-                }
-                if (batch.isNotEmpty()) {
-                    reader.commit(batch) { db ->
-                        val put = "INSERT INTO prices_by_key VALUES (?,?,?) " +
-                            "ON CONFLICT (part,k) DO UPDATE SET v=excluded.v"
-                        val remove = "DELETE FROM prices_by_key WHERE part=? AND k=?"
-                        db.prepareStatement(put).use { upsert ->
-                            db.prepareStatement(remove).use { delete ->
-                                for (row in batch) {
-                                    val value = row.value
-                                    val sql = if (value == null) delete else upsert
-                                    sql.setInt(1, row.topicPartition.partition)
-                                    sql.setBytes(2, requireNotNull(row.key))
-                                    if (value != null) sql.setBytes(3, value)
-                                    sql.executeUpdate()
-                                }
-                            }
-                        }
-                    }
-                }
-                ready(reader.assignment().size == topic.config.partitions && reader.isCaughtUp())
-            }
-        }
-    } finally {
-        ready(false)
+reader.seekToBeginning(gap.topicPartition) { db ->
+    db.prepareStatement("DELETE FROM prices_by_key WHERE part=?").use {
+        it.setInt(1, gap.topicPartition.partition)
+        it.executeUpdate()
     }
 }
 ```
 
-A null value removes the key. Apply records in order. The block runs on
-your thread under the same [transaction rules](consuming.md#saving-results-with-the-acknowledgement)
-for both commit and restart. Never clear the table separately from
-resetting the position. A crash between them can leave old keys in a new
-rebuild or empty state behind an advanced position.
-
-## What ready means
-
-For each partition, the consumer must have acknowledged everything it
-delivered, reached the head captured at the start and passed the compacted
-prefix seen by its last read. For COMPACT the table then has exactly the
-state at that position. Later writes can already exist. A poll that sees
-a larger compacted prefix can make readiness false again. Partitions have
-independent snapshots. For COMPACT_DELETE the table contains all retained
-values, but values that aged out may remain indefinitely.
-
-A latest start, seek to an offset or seekToEnd gives up eligibility until
-seekToBeginning. The latter takes new bounds and requires empty state.
-When a reader misses a delete marker, poll repeats the error until a
-decision. A slower reader can have to start over repeatedly or never catch
-up. Check the saved positions with the following query.
+A crash between separate transactions could otherwise leave an empty table
+behind an advanced position. On another failure keep serving disabled.
+Reopen with the same table and group. For several topics include topic ID
+in the primary key, updates and restart delete.
 
 ```sql
 SELECT partition, position, start_target, compacted_to, first_offset,
@@ -105,98 +108,8 @@ FROM jpgmq.consumer_lag
 WHERE group_id='price-table' AND topic='prices';
 ```
 
-The view evaluates the saved checkpoint against current floors. It cannot
-see unacknowledged deliveries or locally skipped empty intervals. After an
-ignored empty batch the saved position can trail a ready reader. On restart,
-an age floor beyond that checkpoint requires another rebuild. Distance measures offsets to the live head.
-Rebuild distance measures offsets to the larger of the original target
-and current compaction boundary. Neither counts retained records.
-
-For several topics include the topic ID in the state key, in each upsert
-and in the restart DELETE. Use `row.topicPartition.topic.id` and
-`row.topicPartition.partition`. The group can own a different set after
-a poll. During handover the old owner stops delivery
-on the announced partition. The successor inherits the saved position,
-initial bounds and restart count. Local readiness covers only the assigned compacted partitions,
-never the whole group or the time-based topics.
-
-## State in memory
-
-Run this function in several processes with the same group name and
-topic. Each member keeps only its own partitions. It rebuilds from
-empty on every assignment, including after a crash, even if the previous
-owner saved an advanced offset. The polling thread owns the maps. It updates only
-changed keys and publishes one readiness flag per partition. Keep reads
-on this thread between batches or synchronize reads and updates together.
-
-```kotlin
-import io.github.jocube.jpgmq.*
-import java.time.Duration
-import java.util.HexFormat
-import javax.sql.DataSource
-
-fun serveLocalPrices(
-    pool: DataSource,
-    running: () -> Boolean,
-    ready: (TopicPartition, Boolean) -> Unit,
-) {
-    val topic = pool.connection.use { Jpgmq.openTopic(it, "prices") }
-    require(topic.config.cleanupPolicy == CleanupPolicy.COMPACT)
-    val state = mutableMapOf<TopicPartition, MutableMap<String, String>>()
-    val hex = HexFormat.of()
-    fun discard(partitions: Collection<TopicPartition>) {
-        for (p in partitions) {
-            ready(p, false)
-            state.remove(p)
-        }
-    }
-    fun restart(reader: Consumer, partitions: Collection<TopicPartition>) {
-        discard(partitions)
-        reader.seekToBeginning(partitions)
-        for (p in partitions) state[p] = mutableMapOf()
-    }
-    try {
-        Consumer(pool, ConsumerConfig("local-prices")).use { reader ->
-            reader.subscribe(topic, object : ConsumerRebalanceListener {
-                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) =
-                    restart(reader, partitions)
-
-                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) =
-                    discard(partitions)
-
-                override fun onPartitionsLost(partitions: Collection<TopicPartition>) =
-                    discard(partitions)
-            })
-            while (running()) {
-                val batch = try {
-                    reader.poll(Duration.ofSeconds(1))
-                } catch (gap: ExpiredMessagesException) {
-                    restart(reader, listOf(gap.topicPartition))
-                    continue
-                }
-                for (row in batch) {
-                    val map = state.getValue(row.topicPartition)
-                    val key = hex.formatHex(requireNotNull(row.key))
-                    val value = row.value
-                    if (value == null) map.remove(key) else map[key] = hex.formatHex(value)
-                }
-                if (batch.isNotEmpty()) reader.commit(batch)
-                for (p in state.keys) ready(p, reader.isCaughtUp(p))
-            }
-        }
-    } finally {
-        discard(state.keys.toList())
-    }
-}
-```
-
-The hexadecimal strings preserve arbitrary binary keys and values.
-Keep ready fast and thread-safe. A flag alone cannot protect concurrent map access. On an unexpected failure, withdraw the
-maps and restart the function. Readiness describes a local snapshot.
-An isolated member can miss a takeover until it checks its lease.
-Use fenced database writes for authoritative decisions.
-
-Prefer the shared table when state is large, restarts must be quick,
-readers need a common durable result or effects must commit atomically
-with the checkpoint. If effects run ahead of the checkpoint, compare
-source offsets on every write and keep delete versions too.
+The view compares **saved** positions with current boundaries. It cannot
+see unsaved deliveries or locally skipped gaps. An ignored empty batch can
+leave the saved position behind a ready reader. `distance` measures offsets
+to the live head. `rebuild_distance` measures offsets to the larger of the
+initial target and current compaction boundary. Neither counts records.

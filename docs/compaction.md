@@ -1,40 +1,32 @@
 # Keeping the latest value per key
 
-Choose the cleanup policy when creating a topic. Reopening checks every
-setting. Both compacted policies support [group consumption](consuming.md).
+Choose `cleanupPolicy` at topic creation. Reopening checks every setting.
 
-```kotlin
-val config = TopicConfig("prices", 8) {
-    cleanupPolicy = CleanupPolicy.COMPACT
-}
-```
-
-| Topic setting | Default | Meaning |
+| Policy | What remains | Use for |
 |---|---|---|
-| cleanupPolicy | DELETE | Keep history for the retention period. COMPACT keeps the latest message per key. COMPACT_DELETE also expires latest messages by age. |
-| retention | 7 days | Applies to DELETE and COMPACT_DELETE. Ignored for COMPACT. |
-| minCompactionLag | zero | Minimum age since append before a log row can be compacted. |
-| maxCompactionLag | 7 days | Open a new segment even for a quiet topic with data. |
-| minCleanableDirtyRatio | 0.5 | Fraction of outstanding messages among those messages and retained keys needed for an early turn. |
-| deleteRetention | 1 day | Keep null-valued delete markers after compaction. |
+| `DELETE` | All records until their segment ages out | Replay within a time window |
+| `COMPACT` | The latest value per key plus recent changes and temporary delete markers | [Rebuilding a map or table](rebuilding.md) |
+| `COMPACT_DELETE` | Compacted values also expire by age | A bounded history where silent age expiry of retained values is acceptable |
+
+`retention` applies only to age expiry. `minCompactionLag` protects recent
+appends. `maxCompactionLag` prompts a segment turn even on quiet topics.
+`deleteRetention` controls how long the cleaner preserves delete markers.
+See [defaults and settings](production.md#settings).
 
 Use whole milliseconds. Retention and maximum lag must be positive.
 Minimum lag and marker retention may be zero. Minimum lag cannot exceed
-maximum lag, or retention for COMPACT_DELETE. The ratio includes both
-endpoints from zero to one. See [publishing](publishing.md#compacted-topics)
+maximum lag, or retention for COMPACT_DELETE. The dirty ratio accepts values
+from zero through one. See [publishing](publishing.md#compacted-topics)
 for key routing and null values.
 
-Run [maintenance](cleanup.md) to fold closed log rows into one latest row per
-key. Each pass covers at most 100,000 messages and 64 MiB of original data
-in one partition. The first whole row always fits. Larger passes can combine
-more changes to a busy key before writing it once, at a cost in working
-memory for distinct keys. A cancelled fold reduces the next pass, down to
-one row. Folds start at 1,000 messages. The cleaner uses elapsed time to
-aim for the [cleanup target](cleanup.md), at most doubling after a pass.
-Expiry starts at 1,000 rows and grows separately to at most 10,000.
+[Cleanup](cleanup.md#sharing-a-busy-pool) folds closed log rows into the
+latest table, combining repeated changes to a key in each pass. A pass
+covers at most 100,000 messages and 64 MiB in one partition. Expiry has
+a separate limit of up to 10,000 rows.
 
 An early turn needs at least 10,000 messages or 64 MiB pending and the
-configured dirty ratio. Lower ratios compact more often and can rewrite
+configured `minCleanableDirtyRatio`. Divide pending messages by the sum of
+pending messages and retained keys. Lower ratios compact more often and can rewrite
 the same key more often. Higher ratios need more pending messages before
 the next early turn. For COMPACT_DELETE the age trigger is the shorter of
 maxCompactionLag and retention / (segments − 2). These are triggers for work.
@@ -54,8 +46,8 @@ JOIN pg_stat_user_tables s ON s.schemaname = 'jpgmq' AND s.relname = 'latest_' |
 WHERE t.name = 'prices';
 ```
 
-If cleanup falls behind, check the topic's blocked_on, blocked_since,
-last_error, next_run and pass_limit. Finish long transactions, check for
+If [cleanup falls behind](cleanup.md#retention-and-monitoring), inspect
+`jpgmq.cleanup` and the topic’s `pass_limit`. Finish long transactions, check for
 clock jumps and leave room for both the log and latest table. A key identity
 collision stops folding that partition and can eventually fill the ring. Preserve the log and investigate before moving
 data to another topic. Never edit the floors or empty a leaf by hand.
@@ -80,9 +72,3 @@ marker expiry). live_keys counts the retained keys including delete markers.
 pending counts log messages from F to the head. Age expiry (D) is first_offset
 in jpgmq.partitions. To find a value, a key or an offset see
 [looking inside](looking-inside.md).
-
-A new group can [rebuild a table](rebuilding.md) from retained values
-and the newer log. Choose deleteRetention long enough for readers to
-catch up after a pause. Forgotten markers can force a fresh rebuild.
-Age expiry has no deletion event, so COMPACT_DELETE may leave extra
-values in a reader's table.

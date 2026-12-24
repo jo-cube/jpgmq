@@ -20,6 +20,10 @@ For focused runs use `just postgres-up`, then
 `just postgres-down`, including on failure. Unit tests need only
 `./gradlew --offline test --warning-mode=fail`.
 
+Quote Kotlin and Java guide blocks verbatim from the standalone example
+or integration tests. `scripts/test_guides.py` allows a change of common
+indentation. Both source sets compile in `just verify`.
+
 The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.
 Never repair or baseline a mismatch. Add migrations after the first release.
@@ -43,8 +47,9 @@ python3 scripts/validate-distribution.py --agent
 ```
 
 Both publish only under `build/local-maven`. The validator checks POM scopes,
-Gradle variants, bytecode, migration bytes, sources and licenses. It compares all five files from two full compilations with the same
-toolchain, bypassing the build cache and incremental Kotlin output. It compiles
+Gradle variants, bytecode, migration bytes, sources and licenses. It compares all
+five files from two full compilations with the same toolchain, bypassing the
+build cache and incremental Kotlin output. It compiles
 the [independent Kotlin and Java application](../examples/consumer/README.md)
 and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
 the POM alone. These JVMs share one ordinary owner's database. Unacknowledged
@@ -74,23 +79,23 @@ after failures. Benchmarks are opt-in and do not run on every PR.
 The release workflow validates an existing tag on manual dispatch **without publishing**.
 A published GitHub release additionally permits the protected `maven-central` job.
 Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.1`.
-The tag must identify the checked-out commit and belong to `main`; its version is
+The tag must identify the checked-out commit and belong to `main`. Its version is
 passed to Gradle without changing source files. Publication checks out that verified
 commit and rechecks the tag before receiving credentials. It compares every
 publication file with the verification job's checksums before Central staging can
 register upload work, using the exact JDK version resolved during verification.
 Changed bytes fail the build before upload. Verified files
 are retained as the immutable `verified-publication` workflow artifact for 90 days.
-Signatures and transport ZIPs can differ between attempts; the five checked
+Signatures and transport ZIPs can differ between attempts. The five checked
 publication files cannot. A failed upload's signed bundle is also retained when created.
 Concurrent runs for the same tag are serialized. The first public version is
-`0.1.0-alpha.1` (`io.github.jo-cube:jpgmq:0.1.0-alpha.1`); normal checkout builds
+`0.1.0-alpha.1` (`io.github.jo-cube:jpgmq:0.1.0-alpha.1`). Normal checkout builds
 remain `0.1.0-SNAPSHOT`. Release versions come only from the tag/property, so no
 source-version edits are needed. Once available, applications use `mavenCentral()`
-and the alpha coordinate; the standalone example selects it with
+and the alpha coordinate. The standalone example selects it with
 `-PjpgmqVersion=0.1.0-alpha.1`.
 
-A local release-shaped check also makes no upload requests:
+Use the following commands to validate the alpha locally without uploading.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -101,21 +106,21 @@ python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.1
 
 With PostgreSQL running, the latter builds and consumes that version from the local
 repository. Normal builds configure no Central upload target. Only the explicit
-`-PpublishRelease=true` path enables the Vanniktech publishing integration and signing;
-it requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
+`-PpublishRelease=true` path enables the Vanniktech publishing integration and signing.
+It requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
 and nonempty publishing/signing properties before configuring upload tasks.
 
 Before enabling remote publication, protect `main` and require `CI / verify`. Create
 the GitHub environment `maven-central` with required reviewers and deployment rules
 restricted to release tags (`v*`). Verify control of `io.github.jo-cube` in Central,
-and configure these **environment secrets**:
+and configure the following **environment secrets**.
 
-- `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`: Publisher Portal token credentials.
-- `SIGNING_KEY`: ASCII-armored private signing key with its public key distributed.
-- `SIGNING_PASSWORD`: the signing key's passphrase.
+- `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD` hold the Publisher Portal token credentials.
+- `SIGNING_KEY` holds the ASCII-armored private signing key. Distribute its public key.
+- `SIGNING_PASSWORD` holds the signing key's passphrase.
 
 These account/environment settings cannot be established by a repository workflow.
-Missing credentials fail publication configuration; Central must still validate
+Missing credentials fail publication configuration. Central must still validate
 namespace ownership and signatures. Consult the
 [artifact requirements](https://central.sonatype.org/publish/requirements/),
 [namespace verification](https://central.sonatype.org/register/namespace/) and
@@ -131,12 +136,12 @@ approving a retry. An uploaded deployment may still be validating or publishing 
 when Actions reports failure. Complete an existing validated deployment in the Portal;
 wait for one already publishing, and do nothing if it is published. Drop a failed
 unpublished deployment only after diagnosing it. The Gradle plugin starts a new
-deployment; it does not resume an existing one. Prefer reusing the retained signed
+deployment. It does not resume an existing one. Prefer reusing the retained signed
 bundle through the Portal if an upload must be repeated. Only when there is no pending or
 published deployment should a retry use **Re-run failed jobs**, retaining the original
 verification outputs. Do not re-run all jobs to replace the verified files: the named
 artifact is not overwritten. The checksum gate rejects a changed rebuild, including
 toolchain-dependent changes. If source or artifact bytes must change, choose a new
-version and tag; if retained evidence has expired, do not reconstruct it blindly.
-Central versions are immutable; never reuse a released version or move its tag.
+version and tag; if retained evidence has expired, choose a new version and tag.
+Central versions are immutable. Never reuse a released version or move its tag.
 Keep credentials out of source control.

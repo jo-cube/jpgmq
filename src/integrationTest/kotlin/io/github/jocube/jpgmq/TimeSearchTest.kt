@@ -77,11 +77,12 @@ internal class TimeSearchTest : CompactFixture() {
         }
         at(start)
         publish(2, 1)
+        val target = start.plusSeconds(3)
         Consumer(source, ConsumerConfig("replay") { automaticCleanup = false }).use { c ->
             c.subscribe(topic, object : ConsumerRebalanceListener {
                 override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
                     val ends = c.endOffsets(partitions)
-                    for ((p, found) in c.offsetsForTimes(partitions.associateWith { start.plusSeconds(3) })) {
+                    for ((p, found) in c.offsetsForTimes(partitions.associateWith { target })) {
                         c.seek(p, found?.offset ?: ends.getValue(p))
                     }
                 }

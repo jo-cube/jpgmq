@@ -1,12 +1,12 @@
 # Observability
 
 jpgmq reports spans and metrics to [OpenTelemetry](https://opentelemetry.io/docs/languages/java/).
-It brings only the API. Without an instance nothing is measured. Telemetry
-never sends SQL, never starts a thread and never changes a result. If the
-instance fails, jpgmq goes on and logs that once per process.
+It brings only the API. Without an instance nothing is measured. jpgmq instrumentation
+issues no extra SQL and creates no exporter threads. Ordinary provider
+failures produce one warning per loaded copy of the library. JVM errors,
+including memory exhaustion, can still fail an operation.
 
-These numbers describe what this process does. The state of the whole
-database is in [views that you query](#the-whole-database).
+These numbers describe what this process does. See [database views](#the-whole-database) for all groups and topics.
 
 ## Switching it on
 
@@ -19,14 +19,8 @@ exists **when it is created**, unless its settings name one.
 - In a framework that builds the instance, such as Spring Boot or Quarkus,
   inject `OpenTelemetry` and pass it on. It is often not the global one.
 
-```kotlin
-val publisher = Publisher(dataSource, PublisherConfig { openTelemetry = instance })
-val consumer = Consumer(dataSource, ConsumerConfig("billing") { openTelemetry = instance })
-```
-
-```java
-var publisher = new Publisher(dataSource, new PublisherConfig(o -> o.setOpenTelemetry(instance)));
-```
+Set `openTelemetry = instance` in a Kotlin settings block or call
+`o.setOpenTelemetry(instance)` in the Java configuration lambda.
 
 Pass the same object everywhere. To switch telemetry off for one handle, pass
 `OpenTelemetry.noop()`. All handles on one DataSource share
@@ -88,20 +82,20 @@ clock keeps running. Other gauge values add up across handles. All end at
 | `messaging.operation.name` | `messaging.operation.type` | Time and count |
 |---|---|---|
 | `publish` | send | The whole call. After an interrupted wait, until the result is known. |
-| `send` | send | One stored batch, from the moment a sender takes it. The wait before that is in `jpgmq.send.buffer.duration`. A call that never entered the buffer is a failed `send` of its own. |
+| `send` | send | One batch attempt, timed from when a sender takes it. The wait before that is in `jpgmq.send.buffer.duration`. A call that never entered the buffer is a failed `send` of its own. |
 | `publish_in_transaction` | send | `publish(connection, …)`. Only your transaction decides whether these messages are stored, so they are **never counted as sent**. The `head` in [`jpgmq.partitions`](#the-whole-database) includes them once you commit. |
-| `poll` | receive | The work, **without the pauses** in which it waits for messages. It includes rebalancing and your rebalance listener. Every poll counts, also an empty one. |
+| `poll` | receive | The work, **without the pauses** in which it waits for messages. It includes rebalancing and your rebalance listener. Empty polls count. Wakeup, interruption and shutdown cancellations are excluded. |
 | `commit` | settle | The whole call. `commit(batch) { … }` **contains your block**. A commit with nothing to save does not count. |
 
 If one consumer reads several topics, one poll covers all of them. Then the
 duration has no topic, but the consumed messages do.
 
-`error.type` is absent after success and otherwise one of these:
+Use `error.type` to classify failures. It is absent on success.
 
 | `error.type` | Meaning |
 |---|---|
 | `not_committed` | Nothing was stored or saved. |
-| `unknown` | The reply was lost, so the messages may be stored. They are not counted as sent. See [publishing](publishing.md). |
+| `unknown` | A publication or commit could not be confirmed. Unconfirmed messages do not count as sent. See [publishing](publishing.md). |
 | `buffer_full` | `send` waited `maxBlock` for space. |
 | `messages_expired`, `data_loss` | The consumer [has to decide where to go on](consuming.md#handling-failures). |
 | `timeout` | PostgreSQL cancelled a statement (57014). |
@@ -139,18 +133,18 @@ texts. The number of time series grows with topics times groups.
 
 | Span | Kind | When |
 |---|---|---|
-| `publish <topic>`, `publish_in_transaction <topic>` | PRODUCER | Once per call. Its context goes into the messages. CLIENT if it does not. |
-| `send <topic>` | CLIENT | Once per stored batch, in a trace of its own with links to the callers. |
+| `publish <topic>`, `publish_in_transaction <topic>` | PRODUCER | Once per call. CLIENT when trace injection is disabled or all records already carry context. Otherwise PRODUCER even if headers do not fit. |
+| `send <topic>` | CLIENT | Once per batch attempt, in a trace of its own with links to the callers. |
 | `poll <topic>` | CLIENT | If messages came back, with links to where they came from. |
 | `commit <topic>` | CLIENT | If there was something to save. |
 
 There is no span per message and none for cleanup. Batches carry
-`messaging.batch.message_count`. A span has at most 128 links. A poll or commit
+`messaging.batch.message_count`. jpgmq adds at most 128 links to each span. A poll or commit
 that covers several topics has no topic in its name.
 
 `publish` stores the context of its own span in the messages, `send` the
-context that is current on the calling thread. They use the propagators of the
-instance, by default W3C with the header `traceparent`. A message that already
+context that is current on the calling thread. They use the configured propagators. The Java agent uses W3C
+`traceparent` by default. A message that already
 carries a valid context keeps it, and the span links to it. With JDBC
 instrumentation, statements for `publish`, `publish_in_transaction`, `send`
 and `commit` run under the corresponding span, including the effects block.
@@ -186,24 +180,17 @@ statements under publishes and commits.
 
 ### Processing a message
 
-Processing belongs to your application, so you start its span. The context of
-the message is in its headers:
+Use your application tracer and the configured propagator. This is the
+start of the [tested processing span](../src/integrationTest/kotlin/io/github/jocube/jpgmq/TelemetryTest.kt).
 
 ```kotlin
 val origin = instance.propagators.textMapPropagator.extract(Context.root(), record.headers, HeaderGetter)
 val span = tracer.spanBuilder("process ${record.topic.config.name}")
     .setSpanKind(SpanKind.CONSUMER).setParent(origin).startSpan()
-try {
-    span.makeCurrent().use { handle(record) }
-} finally {
-    span.end()
-}
 ```
 
-```java
-var origin = instance.getPropagators().getTextMapPropagator()
-    .extract(Context.root(), record.getHeaders(), HeaderGetter.INSTANCE);
-```
+Run the handler inside `span.makeCurrent().use { … }` and end the span in
+`finally`. Java callers pass `HeaderGetter.INSTANCE` to `extract`.
 
 With `setParent` the work appears in the trace of the publisher. For large
 batches or a replay use `addLink(Span.fromContext(origin).spanContext)` instead,
@@ -211,39 +198,21 @@ so that old traces do not grow.
 
 ### What a trace header costs
 
-Only sampled traces are stored, so your sampler decides how many messages have
-one. A `traceparent` takes 75 bytes in the message. Compression removes most
-of it if the messages of a call share a trace, as they do with `publish`. Bytes
-per message with random values of 200 bytes:
-
-| Messages per call | Write-ahead log | Table |
-|---|---|---|
-| 1 | 618, with header 709 | 556, with header 638 |
-| 32, one trace | 255, with header 259 | 382, with header 386 |
-| 500, one trace | 235, with header 235 | 240, with header 242 |
-| 500, a trace for each | 235, with header 289 | 240, with header 296 |
+jpgmq injects context only for sampled traces. Existing headers are preserved.
+One W3C `traceparent` takes 75 bytes in an otherwise empty header list.
+A shared trace compresses better across a batch than a distinct trace per
+record. `tracestate` and baggage add bytes if enabled. **Anyone who can
+read the topic can read baggage.**
 
 Headers travel with the message. Reading `record.headers` decodes them once
 per record. Each record has its own byte arrays. A recording poll span also
 reads headers for links, skipping consecutive copies of the same text.
 `HeaderGetter.keys` lists names in order, including duplicates. The last value
-of a name wins. A local backlog of 200,000 messages with 256-byte values
-and one shared trace per thousand messages read at 554–571 thousand
-messages/s with headers and 601–616 thousand without, with no SDK. With
-all traces sampled these rates were 548–563 and 607–612 thousand/s.
+of a name wins.
 
-`tracestate` and baggage add their own length if your propagators use them.
-Anyone who can read the topic can read baggage.
-
-The header counts for `maxMessageBytes`, the 16 MiB of a call and
-`bufferMemory` like any other. If a message only fits without it, the message
-is stored without it. To store none at all:
-
-```kotlin
-PublisherConfig { traceHeaders = false }
-```
-
-Spans and metrics remain, and the span of a batch still links to its callers.
+Trace bytes count against the message, call and buffer limits. If the new
+header cannot fit within a limit, jpgmq can omit it. Set `traceHeaders = false`
+to disable injection while keeping metrics, spans and links.
 
 ## The whole database
 
@@ -269,16 +238,15 @@ SELECT topic, sum(head) AS head, sum(messages) AS messages
 FROM jpgmq.partitions GROUP BY topic;
 ```
 
-`lost_messages` and `unread` count partitions. Good first alerts are:
+`lost_messages` and `unread` count partitions. Start with these alerts.
 
-- `lost_messages` above zero. Messages expired before the group read them.
+- `lost_messages` above zero. The saved position is below the age floor. Also check forgotten markers during [rebuilds](rebuilding.md).
 - `overdue_seconds` above 300, or `failing`. Tables grow until this is fixed.
 - `distance` that keeps growing over an hour. The size alone says little.
 - `unread` above zero for longer than a deployment takes.
 
 The queries read only the small tables that describe topics and groups, never
-messages. With 50 topics of 8 partitions and 4 groups they took 41, 12 and 12
-pages in memory and 1.2, 0.3 and 0.2 ms. That grows with partitions times
-groups, so once a minute is no burden.
+messages. Their cost grows with groups and partitions. Choose the polling
+interval against your own workload.
 
 [Looking inside](looking-inside.md) helps with the search for the cause.
