@@ -2,142 +2,112 @@ package example
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
-import io.github.jocube.jpgmq.AsyncPublisher
-import io.github.jocube.jpgmq.Consumer
-import io.github.jocube.jpgmq.GroupConfig
-import io.github.jocube.jpgmq.Header
-import io.github.jocube.jpgmq.InitialOffset
-import io.github.jocube.jpgmq.Jpgmq
-import io.github.jocube.jpgmq.OwnershipLostException
-import io.github.jocube.jpgmq.PublishRecord
-import io.github.jocube.jpgmq.Publisher
-import io.github.jocube.jpgmq.Topic
-import io.github.jocube.jpgmq.TopicConfig
-import kotlinx.coroutines.runBlocking
+import io.github.jocube.jpgmq.*
+import io.opentelemetry.api.GlobalOpenTelemetry
+import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.time.Duration
 import javax.sql.DataSource
 
-fun main(args: Array<String>) = runBlocking {
-    val phase = args.singleOrNull()
-    require(phase in setOf("seed", "resume")) { "Use seed on an empty database, then resume in a new JVM." }
-    check(Jpgmq::class.java.protectionDomain.codeSource.location.path.endsWith(".jar"))
-    HikariDataSource(HikariConfig().apply {
-        jdbcUrl = checkNotNull(System.getenv("JPGMQ_JDBC_URL")) { "Set JPGMQ_JDBC_URL." }
-        username = checkNotNull(System.getenv("JPGMQ_DB_USER")) { "Set JPGMQ_DB_USER." }
-        password = checkNotNull(System.getenv("JPGMQ_DB_PASSWORD")) { "Set JPGMQ_DB_PASSWORD." }
-        maximumPoolSize = 8
-        minimumIdle = 0
-        connectionTimeout = 5_000
-        validationTimeout = 1_000
-        addDataSourceProperty("connectTimeout", "5")
-        addDataSourceProperty("socketTimeout", "10")
-    }).use { source ->
-        source.connection.use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname=current_user").use { rows ->
-                    check(rows.next() && (1..3).none(rows::getBoolean)) { "Run this example as an ordinary database owner." }
-                }
-            }
+fun main(args: Array<String>) {
+    val mode = args.single()
+    require(mode == "seed" || mode == "resume")
+    val config = HikariConfig().apply {
+        jdbcUrl = System.getenv("JPGMQ_JDBC_URL")
+        username = System.getenv("JPGMQ_DB_USER")
+        password = System.getenv("JPGMQ_DB_PASSWORD")
+        maximumPoolSize = 5
+    }
+    HikariDataSource(config).use { pool ->
+        Jpgmq.initialize(pool)
+        val isSeed = mode == "seed"
+        if (isSeed) seed(pool)
+        val orders = pool.connection.use { Jpgmq.openTopic(it, "orders") }
+        val billing = ConsumerConfig("billing") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            maxPollRecords = 2
         }
-        if (phase == "seed") Jpgmq.initialize(source) // Optional migration-only startup; start also initializes.
-        Jpgmq.start(source).use {
-            val topic = transaction(source) {
-                Jpgmq.createTopic(it, TopicConfig("events", 2) { retention = Duration.ofDays(7) })
-            }
-            val group = GroupConfig("workers", InitialOffset.EARLIEST)
-            if (phase == "seed") {
-                Publisher(source, topic).publish(listOf(record("one", 0), record("two", 1)))
-                AsyncPublisher(source, topic).use { publisher ->
-                    val receipts = listOf("three", "four", "five").mapIndexed { i, value ->
-                        publisher.submit(record(value, i % 2))
+        Consumer(pool, billing).use { reader ->
+            reader.subscribe(orders)
+            val batch = reader.poll(Duration.ZERO)
+            val states = batch.map { requireNotNull(it.value).decodeToString() }
+            check(states == if (isSeed) listOf("created", "paid") else listOf("shipped"))
+            reader.commit(batch) { db ->
+                db.prepareStatement("INSERT INTO history(state) VALUES (?)").use { insert ->
+                    for (state in states) {
+                        insert.setString(1, state)
+                        insert.executeUpdate()
                     }
-                    publisher.flush()
-                    check(receipts.map { it.await() }.size == 3)
                 }
-                Consumer(source, topic, group).use { consumer ->
-                    check(consumer.poll(wait = Duration.ZERO).records.size == 5)
-                    // Simulate an interrupted processing attempt: leave progress uncommitted.
+            }
+            val next = reader.poll(Duration.ZERO)
+            if (isSeed) check(next.single().value!!.decodeToString() == "shipped") // Leave it for resume.
+            else check(next.isEmpty())
+        }
+        pool.connection.use { db ->
+            db.createStatement().use { statement ->
+                statement.executeQuery("SELECT count(*) FROM history").use { rows ->
+                    check(rows.next() && rows.getInt(1) == if (isSeed) 2 else 3)
                 }
-            } else {
-                Consumer(source, topic, group).use { consumer ->
-                    val batch = consumer.poll(wait = Duration.ZERO)
-                    check(batch.records.map { String(it.value!!) }.toSet() == setOf("one", "two", "three", "four", "five"))
-                    check(batch.records.all { it.headers == listOf(Header("kind", byteArrayOf(0, -1))) })
-                    consumer.commit(batch)
-                    consumer.commit(batch) // An unchanged successful acknowledgement is idempotent.
-                }
-                Consumer(source, topic, group).use { check(it.poll(wait = Duration.ZERO).records.isEmpty()) }
-                fencingRecovery(source, topic, group)
-                val positions = transaction(source) { Jpgmq.resetOffsets(it, group.name, setOf(0, 1), InitialOffset.LATEST) }
-                check(positions.values.sum() == 7L)
-                bootstrap(source)
             }
         }
-        // Library shutdown must leave the caller's pool usable and release all loans.
-        check(!source.isClosed && source.hikariPoolMXBean.activeConnections == 0)
-        source.connection.use { check(it.isValid(1)) }
-    }
-    println("Independent $phase passed: published JAR, PostgreSQL resources, progress and pool ownership.")
-}
-
-private fun fencingRecovery(source: DataSource, topic: Topic, group: GroupConfig) {
-    Publisher(source, topic).publish(listOf(record("fenced-0", 0), record("fenced-1", 1)))
-    Consumer(source, topic, group).use { earlier ->
-        val stale = earlier.poll(wait = Duration.ZERO)
-        check(stale.records.size == 2)
-        Consumer(source, topic, group).use {
-            // Joining transfers one partition. The complete old batch must now fail atomically.
-            try {
-                earlier.commit(stale)
-                error("A revoked batch unexpectedly committed.")
-            } catch (_: OwnershipLostException) {
-                println("Ownership changed during processing; stop and replay uncommitted work safely.")
-            }
-        }
-    }
-    Consumer(source, topic, group).use { recovered ->
-        val batch = recovered.poll(wait = Duration.ZERO)
-        check(batch.records.map { String(it.value!!) }.toSet() == setOf("fenced-0", "fenced-1"))
-        recovered.commit(batch)
+        println("$mode completed")
     }
 }
 
-private fun bootstrap(source: DataSource) {
-    val topic = transaction(source) { Jpgmq.createTopic(it, TopicConfig("state", 2, compacted = true)) }
-    Publisher(source, topic).publish(listOf(
-        PublishRecord("old".toByteArray(), "a".toByteArray(), partition = 0),
-        PublishRecord(null, "a".toByteArray(), partition = 0),
-        PublishRecord("new".toByteArray(), "b".toByteArray(), partition = 1),
-    ))
-    val state = mutableMapOf<Pair<Int, String>, String>() // Fresh bootstrap means explicitly empty application state.
-    Consumer.bootstrap(source, topic, GroupConfig("state-workers")).use { consumer ->
-        for (attempt in 1..20) {
-            val batch = consumer.poll(wait = Duration.ZERO)
-            batch.records.forEach { record ->
-                val key = record.partition to String(record.key!!)
-                if (record.value == null) state.remove(key) else state[key] = String(record.value!!)
-            }
-            consumer.commit(batch) // Includes explicit completion batches even if empty.
-            val progress = consumer.bootstrapProgress()
-            if (progress.size == 2 && progress.values.all { it.complete }) {
-                check(state == mapOf((1 to "b") to "new"))
-                return
-            }
+private fun seed(pool: DataSource) {
+    val (orders, prices) = pool.transaction { db ->
+        db.createStatement().use {
+            it.execute("CREATE TABLE orders(id int PRIMARY KEY)")
+            it.execute("CREATE TABLE history(state text PRIMARY KEY)")
         }
-        error("Bootstrap did not complete within the bounded example.")
+        Jpgmq.createTopic(db, TopicConfig("orders", 1)) to
+            Jpgmq.createTopic(db, TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+    }
+    Publisher(pool).use { publisher ->
+        traced("checkout") {
+            pool.transaction { db ->
+                db.createStatement().use { it.executeUpdate("INSERT INTO orders VALUES (1)") }
+                publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+            }
+            val receipt = publisher.send(PublishRecord(orders, "paid".toByteArray()))
+            LoggerFactory.getLogger("checkout").info("Payment stored at {}", receipt.get())
+        }
+        traced("dispatch") { Dispatch.ship(pool, orders) }
+        publisher.publish(listOf(250, 300).map { PublishRecord(prices, it.toString().toByteArray(), "tea".toByteArray()) })
+    }
+    check(priceTable(pool, prices) == mapOf("tea" to 300))
+}
+
+// One reader, a fresh group and an empty map. Discard them together.
+private fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> {
+    val table = mutableMapOf<String, Int>()
+    Consumer(pool, ConsumerConfig("initial-prices") { autoOffsetReset = AutoOffsetReset.EARLIEST }).use { reader ->
+        reader.subscribe(prices)
+        do {
+            val batch = reader.poll(Duration.ofSeconds(1))
+            for (row in batch) {
+                val key = requireNotNull(row.key).decodeToString()
+                val price = row.value?.decodeToString()?.toInt()
+                if (price == null) table.remove(key) else table[key] = price
+            }
+            reader.commit(batch)
+        } while (!reader.isCaughtUp())
+    }
+    return table
+}
+
+private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
+    db.autoCommit = false
+    try {
+        work(db).also { db.commit() }
+    } catch (failure: Throwable) {
+        db.rollback()
+        throw failure
     }
 }
 
-private fun record(value: String, partition: Int) = PublishRecord(
-    value.toByteArray(), headers = listOf(Header("kind", byteArrayOf(0, -1))), partition = partition,
-)
-
-private fun <T> transaction(source: DataSource, action: (Connection) -> T): T = source.connection.use { connection ->
-    connection.autoCommit = false
-    try { action(connection).also { connection.commit() } }
-    catch (error: Throwable) {
-        try { connection.rollback() } catch (rollback: Throwable) { error.addSuppressed(rollback) }
-        throw error
-    }
+private fun traced(name: String, action: () -> Unit) {
+    val span = GlobalOpenTelemetry.getOrNoop().getTracer("shop").spanBuilder(name).startSpan()
+    try { span.makeCurrent().use { action() } } finally { span.end() }
 }

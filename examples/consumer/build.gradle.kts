@@ -4,14 +4,22 @@ plugins {
 }
 
 repositories {
-    maven {
-        url = uri(providers.gradleProperty("jpgmqRepository").getOrElse("../../build/local-maven"))
-        content { includeModule("io.github.jo-cube", "jpgmq") }
-        if (providers.gradleProperty("pomOnly").isPresent) {
-            metadataSources {
-                mavenPom()
-                ignoreGradleMetadataRedirection()
+    providers.gradleProperty("jpgmqRepository").orNull?.let { local ->
+        exclusiveContent {
+            forRepository {
+                maven {
+                    url = uri(local)
+                    metadataSources {
+                        if (providers.gradleProperty("pomOnly").isPresent) {
+                            mavenPom()
+                            ignoreGradleMetadataRedirection()
+                        } else {
+                            gradleMetadata()
+                        }
+                    }
+                }
             }
+            filter { includeModule("io.github.jo-cube", "jpgmq") }
         }
     }
     mavenCentral()
@@ -20,7 +28,8 @@ repositories {
 dependencies {
     implementation("io.github.jo-cube:jpgmq:${providers.gradleProperty("jpgmqVersion").getOrElse("0.1.0-SNAPSHOT")}")
     implementation("com.zaxxer:HikariCP:7.1.0")
-    runtimeOnly("org.slf4j:slf4j-simple:2.0.20") // The application chooses its logging backend.
+    implementation("org.slf4j:slf4j-api:2.0.20")
+    runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
 }
 
 kotlin {
@@ -29,4 +38,7 @@ kotlin {
 }
 
 application { mainClass = "example.MainKt" }
-tasks.run { maxHeapSize = "256m" }
+tasks.run {
+    maxHeapSize = "256m"
+    jvmArgs("-XX:ActiveProcessorCount=2")
+}
