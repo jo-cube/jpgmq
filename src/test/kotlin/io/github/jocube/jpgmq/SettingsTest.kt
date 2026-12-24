@@ -16,6 +16,17 @@ class SettingsTest {
         }
     }
 
+    @Test fun `telemetry takes a given instance and stores traces unless told otherwise`() {
+        val own = io.opentelemetry.api.OpenTelemetry.noop()
+        assertNull(PublisherConfig().openTelemetry)
+        assertTrue(PublisherConfig().traceHeaders)
+        assertFalse(PublisherConfig { traceHeaders = false }.traceHeaders)
+        assertSame(own, PublisherConfig { openTelemetry = own }.openTelemetry)
+        assertSame(own, ConsumerConfig("g") { openTelemetry = own }.openTelemetry)
+        assertSame(own, MaintenanceConfig { openTelemetry = own }.openTelemetry)
+        assertNull(Telemetry.open(own))
+    }
+
     @Test fun `publishing limits follow the topic and pool`() {
         assertEquals(2, PublisherConfig().maxInFlightRequests)
         assertThrows(IllegalArgumentException::class.java) { PublisherConfig { maxInFlightRequests = 0 } }

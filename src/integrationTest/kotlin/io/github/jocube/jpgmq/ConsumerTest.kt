@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import io.opentelemetry.api.OpenTelemetry
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.sql.Connection
@@ -18,7 +19,9 @@ internal fun StorageFixture.consumer(
     group: String = "workers",
     limit: Int = 500,
     start: AutoOffsetReset = AutoOffsetReset.EARLIEST,
+    telemetry: OpenTelemetry? = null,
 ): Consumer = Consumer(pool, ConsumerConfig(group) {
+    openTelemetry = telemetry
     automaticCleanup = false // Fixtures advance retention and compaction explicitly.
     autoOffsetReset = start
     maxPollRecords = limit

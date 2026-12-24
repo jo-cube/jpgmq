@@ -14,6 +14,26 @@ internal class HeadersTest {
         assertTrue(decodeHeaders(null).isEmpty())
     }
 
+    @Test fun `trace headers join and leave without touching the others`() {
+        val topic = Topic(1, TopicConfig("test", 1) { maxMessageBytes = 100 }, 500)
+        val added = listOf(Header("traceparent", "00-é".toByteArray()), Header("tracestate", "a=b".toByteArray()))
+        val trace = TraceHeaders(encodeHeaders(added, 1000)!!)
+        for (own in listOf(emptyList(), listOf(Header("a", byteArrayOf(-1)), Header("", byteArrayOf())))) {
+            val record = PublishRecord(topic, ByteArray(3), headers = own)
+            val expected = Message(PublishRecord(topic, ByteArray(3), headers = own + added))
+            val message = Message(record)
+            val before = message.headers to message.bytes
+            assertEquals(0, message.attach(trace, expected.bytes - message.bytes - 1))
+            assertEquals(before, message.headers to message.bytes)
+            val cost = message.attach(trace, 1000)
+            assertEquals(expected.headers to expected.bytes, message.headers to message.bytes)
+            message.detach(trace, cost)
+            assertEquals(before, message.headers to message.bytes)
+        }
+        assertEquals("b", HeaderGetter.get(listOf(Header("x", "a".toByteArray()), Header("x", "b".toByteArray())), "x"))
+        assertNull(HeaderGetter.get(emptyList(), "x"))
+    }
+
     @Test fun malformed() {
         for (value in listOf("", "[]", "[", "[[\"x\",null]]", "[[\"x\",\"y\"]]!", "[[\"x\",\"\\u0000\"]]",
             "[[\"x\",\"\\q\"]]", "[[\"x\",\"y\"],]", "[[\"x\",{\"hex\":\"fa1\"}]]", "[[\"x\",{\"hex\":\"Fg\"}]]")) {

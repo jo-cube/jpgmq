@@ -56,7 +56,7 @@ private enum class Gauge(val label: String, val unit: String, val description: S
     PARTITIONS("jpgmq.consumer.partitions", "{partition}", "Partitions assigned to the consumers of this process."),
     WAITING("jpgmq.send.buffer.messages", "{message}", "Messages accepted by send and not stored yet."),
     WAITING_BYTES("jpgmq.send.buffer.size", "By", "What these messages take from bufferMemory."),
-    OVERDUE("jpgmq.cleanup.overdue_topics", "{topic}", "Topics with overdue cleanup in the report of the last five minutes."),
+    OVERDUE("jpgmq.cleanup.overdue_topics", "{topic}", "Topics whose cleanup is overdue or failing, as of the last report."),
 }
 
 private fun errorType(error: Throwable): String = when (error) {
