@@ -40,7 +40,10 @@ def gradle(name, arguments, env=None):
 tasks = ["publishToMavenLocal", f"-Dmaven.repo.local={repository}", "dependencies", "--configuration", "runtimeClasspath"]
 if args.agent:
     tasks.append("stageAgent")
-gradle("publish", tasks)
+# Incremental Kotlin output can differ from a full compile. Compare two full
+# compilations without deleting the test reports or the staged repository.
+rebuild = ["--rerun-tasks", "--no-build-cache", "-Pkotlin.incremental=false"]
+gradle("publish", [*tasks, *rebuild])
 runtime = (output / "publish.log").read_text()
 assert "FAILED" not in runtime
 assert not any(module in runtime for module in ["opentelemetry-sdk", "opentelemetry-javaagent", "opentelemetry-exporter",
@@ -102,7 +105,7 @@ with zipfile.ZipFile(documentation) as jar:
 publication_files = [artifact, sources, documentation, publication / f"jpgmq-{version}.pom", publication / f"jpgmq-{version}.module"]
 before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in publication_files}
 gradle("rebuild", ["jar", "sourcesJar", "javadocJar", "generatePomFileForMavenJavaPublication",
-                   "generateMetadataFileForMavenJavaPublication", "--rerun-tasks"])
+                   "generateMetadataFileForMavenJavaPublication", *rebuild])
 for name, digest in before.items():
     rebuilt = (root / "build/publications/mavenJava" / ("pom-default.xml" if name.endswith(".pom") else "module.json")) \
         if name.endswith((".pom", ".module")) else root / "build/libs" / name

@@ -43,8 +43,8 @@ python3 scripts/validate-distribution.py --agent
 ```
 
 Both publish only under `build/local-maven`. The validator checks POM scopes,
-Gradle variants, bytecode, migration bytes, sources and licenses. It rebuilds
-and compares all five publication files under the same toolchain. It compiles
+Gradle variants, bytecode, migration bytes, sources and licenses. It compares all five files from two full compilations with the same
+toolchain, bypassing the build cache and incremental Kotlin output. It compiles
 the [independent Kotlin and Java application](../examples/consumer/README.md)
 and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
 the POM alone. These JVMs share one ordinary owner's database. Unacknowledged
