@@ -33,8 +33,16 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("assignments", "floors", "flyway_schema_history", "groups", "heads", "members", "segments", "topics"), database.query(
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
+        assertEquals(
+            listOf("assignments", "cleanup_clock", "floors", "flyway_schema_history", "groups",
+                "heads", "members", "segments", "topics"),
+            database.query("SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename"),
+        )
+        assertEquals(listOf("true"), database.query(
+            """
+            SELECT (singleton AND rest_until='-infinity' AND looked_at='-infinity'
+                AND reported_at='-infinity')::text FROM jpgmq.cleanup_clock
+            """.trimIndent(),
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
