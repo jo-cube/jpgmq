@@ -28,8 +28,8 @@ Use JDK 25 and the checked-in Gradle wrapper. PostgreSQL 18+ is required at runt
 
 - `./gradlew assemble` builds without PostgreSQL.
 - `./gradlew test --warning-mode=fail` runs unit tests. Narrow with `--tests '*TopicConfigTest'`.
-- `python3 -m unittest discover -s scripts -p 'test_*.py'` checks release rules.
-- `just verify` starts disposable PostgreSQL, runs the build, integration tests, benchmark compilation and local publication checks, then tears down its databases. Ensure the `jpgmq-test` project and loopback ports 55432 and 55433 are free first. Never point tests at existing application data.
+- `python3 -m unittest discover -s scripts -p 'test_*.py'` checks release rules and synthetic OpenTelemetry exports.
+- `just verify` runs Python tests, a clean build with Dokka, unit and integration tests, benchmark compilation, local publication, the Kotlin/Java application and three agent modes. It owns a tmpfs Compose project and removes it on exit. Reserve `jpgmq-test` and loopback ports 55432 and 55433, or set `COMPOSE_PROJECT_NAME`, `JPGMQ_TEST_PORT` and `JPGMQ_TEST_OLD_PORT` together. Never point tests at existing application data. With dependencies and images cached use `GRADLE_OFFLINE=1 just verify`.
 - For focused database checks, use `just postgres-up`, then `./gradlew integrationTest --warning-mode=fail`. Always run `just postgres-down` for a stack you started, including on failure.
 - Run `git diff --check`. Follow [the benchmark guide](benchmarks/README.md) for material hot-path changes.
 

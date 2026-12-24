@@ -50,7 +50,7 @@ jobs:
         with:
           validate-wrappers: true
           cache-read-only: true
-      - name: Validate release rules
+      - name: Test release and telemetry checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Start PostgreSQL
         run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
@@ -59,7 +59,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           ./gradlew build compileBenchmarkKotlin -PreleaseVersion="$RELEASE_VERSION" --warning-mode=fail
-          python3 scripts/validate-distribution.py --version "$RELEASE_VERSION"
+          python3 scripts/validate-distribution.py --agent --version "$RELEASE_VERSION"
       - name: Record verified publication checksums
         id: artifacts
         run: |
@@ -94,6 +94,7 @@ jobs:
             build/reports/tests/
             build/test-results/
             build/distribution/*.log
+            build/distribution/agent.json
             build/ci/
 
   publish:

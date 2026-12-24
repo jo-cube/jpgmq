@@ -29,14 +29,14 @@ jobs:
         with:
           validate-wrappers: true
           cache-read-only: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
-      - name: Validate release rules
+      - name: Test release and telemetry checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Start PostgreSQL
         run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
       - name: Build and test
         run: ./gradlew build compileBenchmarkKotlin --warning-mode=fail
-      - name: Verify published artifacts and independent application
-        run: python3 scripts/validate-distribution.py
+      - name: Verify Kotlin and Java consumers and OpenTelemetry exports
+        run: python3 scripts/validate-distribution.py --agent
       - name: Collect PostgreSQL failure logs
         if: failure()
         run: |
@@ -56,4 +56,5 @@ jobs:
             build/reports/tests/
             build/test-results/
             build/distribution/*.log
+            build/distribution/agent.json
             build/ci/

@@ -1,24 +1,29 @@
 # Development and contribution
 
-Use JDK 25, the checked-in Gradle wrapper and Docker Compose. Kotlin 2.4.21 targets
-Java 25 throughout production, tests, benchmarks and the independent example.
-Use the offline wrapper for local checks. Start the disposable databases with
-`just postgres-up`, run `./gradlew --offline check compileBenchmarkKotlin --warning-mode=fail`
-and always run `just postgres-down`, including on failure. Reserve project
-`jpgmq-test` and loopback ports 55432 and 55433 exclusively. Tests create
-isolated databases and roles and require PostgreSQL 18 and 17. Never use
-an application database. Both test servers keep their data in memory
-(tmpfs), including during `just verify`. Only [durable benchmarks](../benchmarks/README.md)
-explicitly add the disk-backed Compose override. For unit tests alone, use `./gradlew --offline test`.
+Use JDK 25, the checked-in Gradle wrapper, Python 3, Docker Compose and
+`just`. Kotlin 2.4.21 targets Java 25 throughout. Run **`just verify`**
+for the complete check. It runs the Python tests, starts PostgreSQL 18 and
+17 in memory, runs a clean build with Dokka and all JVM tests, compiles
+benchmarks and checks the local distribution and real Java agent. It removes
+the stack and volumes on exit, including on startup or validation failure.
+With all dependencies and both images cached, use `GRADLE_OFFLINE=1 just verify`.
+This also prevents image pulls.
+
+Reserve Compose project `jpgmq-test` and loopback ports 55432 and 55433.
+To use a different stack, set `COMPOSE_PROJECT_NAME`, `JPGMQ_TEST_PORT` and
+`JPGMQ_TEST_OLD_PORT` together. Tests create isolated databases and roles.
+Never use an application database. Only [durable benchmarks](../benchmarks/README.md)
+add the disk-backed override.
+
+For focused runs use `just postgres-up`, then
+`./gradlew --offline integrationTest --warning-mode=fail` and always run
+`just postgres-down`, including on failure. Unit tests need only
+`./gradlew --offline test --warning-mode=fail`.
 
 The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.
 Never repair or baseline a mismatch. Add migrations after the first release.
 Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
-
-The release procedures below describe the distribution pipeline. Consumer
-examples, distribution verification, agent validation and workflows depending
-on them are unavailable until they are adapted to the current storage.
 
 ## Local distribution
 
@@ -30,27 +35,39 @@ Kotlin stdlib and the OpenTelemetry API are API dependencies. Flyway core, pgJDB
 dependencies. The Flyway PostgreSQL module is a runtime dependency. No SDK, exporter, agent, logging backend,
 pool or test/benchmark dependency is imposed on library applications.
 
+With the disposable stack running, `just publication-check` builds and checks
+the publication without the agent. Add the agent with this command.
+
 ```sh
-./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"
-python3 scripts/validate-distribution.py
+python3 scripts/validate-distribution.py --agent
 ```
 
-The script leaves the user's normal `~/.m2` repository alone. It checks metadata,
-dependency scopes, bytecode, canonical migration bytes, sources/license packaging
-and identical rebuilt JAR hashes under the same toolchain. The independent application
-runs in separate JVMs against one ordinary-owner fixture, using Gradle metadata then
-POM-only resolution. It checks publishing, replay, durable commits, fencing recovery,
-bootstrap and caller-pool ownership. Fixtures are removed in `finally`; logs and
-summaries remain in `build/distribution/`. The five publication files (binary,
-sources, API documentation, POM and module metadata) and `SHA256SUMS` are retained
-under `build/distribution/release/`. Same-toolchain archive equality is not a
-promise across arbitrary compiler versions or environments.
+Both publish only under `build/local-maven`. The validator checks POM scopes,
+Gradle variants, bytecode, migration bytes, sources and licenses. It rebuilds
+and compares all five publication files under the same toolchain. It compiles
+the [independent Kotlin and Java application](../examples/consumer/README.md)
+and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
+the POM alone. These JVMs share one ordinary owner's database. Unacknowledged
+work must reappear and committed effects must survive. Setup and teardown
+use the Compose administrator. The application has no administrator access.
+
+`--agent` also runs the installed example in three fresh databases with
+OpenTelemetry Java agent 2.33.1. Sampled, unsampled and SDK-disabled runs
+check local OTLP JSON exports with JDBC instrumentation on. The SDK and
+agent stay outside the application classpath. [Observability](observability.md)
+explains the extra JDBC traces. `GRADLE_OFFLINE=1` also applies to the
+Python validator.
+
+Logs and summaries are in `build/distribution/`. The binary, sources,
+API documentation, POM, module metadata and `SHA256SUMS` remain in
+`build/distribution/release/`. Reproducibility across arbitrary compiler
+versions or environments is outside this check.
 
 ## CI and releases
 
 GitHub Actions verifies pull requests, pushes to `main` and manual runs. It validates
 the wrapper, runs the full PostgreSQL suite, and checks locally published artifacts
-with the independent application. Action revisions are pinned, pull-request caches
+with the independent application and all three agent modes. Action revisions are pinned, pull-request caches
 are read-only, failure reports expire after seven days, and Compose cleanup runs
 after failures. Benchmarks are opt-in and do not run on every PR.
 
@@ -77,7 +94,7 @@ A local release-shaped check also makes no upload requests:
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-python3 scripts/validate-distribution.py --version 0.1.0-alpha.1
+python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.1
 ./gradlew verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.1 \
   -PreleaseChecksums=build/distribution/release/SHA256SUMS --warning-mode=fail
 ```
