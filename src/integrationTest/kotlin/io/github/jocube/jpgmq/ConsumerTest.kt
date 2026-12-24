@@ -276,9 +276,10 @@ internal open class ConsumerTest : StorageFixture() {
 internal class FetchGate(source: DataSource) : Intercept(source) {
     val entered = CountDownLatch(1)
     val proceed = CountDownLatch(1)
+    @Volatile var armed = true
     override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
         val rows = statement.executeQuery()
-        if ("WITH me AS" in statement.toString()) {
+        if (armed && "WITH me AS" in statement.toString()) {
             entered.countDown()
             proceed.pass()
         }

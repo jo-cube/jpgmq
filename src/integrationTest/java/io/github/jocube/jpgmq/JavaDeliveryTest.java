@@ -1,5 +1,7 @@
 package io.github.jocube.jpgmq;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.context.Context;
 import org.junit.jupiter.api.Test;
 
 import java.sql.SQLException;
@@ -41,6 +43,9 @@ final class JavaDeliveryTest extends StorageFixture {
             assertTrue(assigned.contains(records.getFirst().getTopicPartition()));
             assertSame(topic, records.getFirst().getTopic());
             assertEquals(0, records.getFirst().getPartition());
+            var origin = OpenTelemetry.noop().getPropagators().getTextMapPropagator()
+                .extract(Context.root(), records.getFirst().getHeaders(), HeaderGetter.INSTANCE);
+            assertSame(Context.root(), origin);
             try {
                 consumer.commit(records, connection -> {
                     try (var statement = connection.createStatement()) {

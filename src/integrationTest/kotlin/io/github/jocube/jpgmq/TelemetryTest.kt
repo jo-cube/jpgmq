@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.File
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -229,6 +231,29 @@ internal class TelemetryTest : CompactFixture() {
             own.take(1).text() + listOf(traceparent(span.spanContext)).text()), stored())
         assertEquals(listOf(SpanKind.CLIENT, SpanKind.PRODUCER), seen.spans.filter { it.name == "publish events" }.map { it.kind })
         assertEquals(listOf(remote(5).spanId), span.links.map { it.spanContext.spanId })
+    }
+
+    @Test fun `processing continues the trace of a record as the guide shows`() {
+        val caller = seen.within("request") { caller ->
+            publisher().use { it.send(message()).get(5, SECONDS) }
+            caller
+        }
+        val instance: OpenTelemetry = seen.api
+        val tracer = instance.getTracer("application")
+        consumer().use { c ->
+            for (record in c.poll(ZERO)) {
+                val origin = instance.propagators.textMapPropagator.extract(Context.root(), record.headers, HeaderGetter)
+                val span = tracer.spanBuilder("process ${record.topic.config.name}")
+                    .setSpanKind(SpanKind.CONSUMER).setParent(origin).startSpan()
+                try {
+                    span.makeCurrent().use { assertEquals(span, Span.current()) }
+                } finally {
+                    span.end()
+                }
+            }
+        }
+        val process = seen.span("process events")
+        assertEquals(caller.traceId to caller.spanId, process.traceId to process.parentSpanId)
     }
 
     @Test fun `trace headers can be turned off and links remain`() {
@@ -496,6 +521,9 @@ internal class TelemetryTest : CompactFixture() {
         publish(3)
         val pool = FetchGate(source)
         val c = consumer(pool, telemetry = seen.api)
+        pool.armed = false
+        assertEquals(3, c.poll(ZERO).size)
+        pool.armed = true
         val poll = FutureTask { runCatching { c.poll(Duration.ofSeconds(10)) } }
         Thread.startVirtualThread(poll)
         val gate = Gate(source)
@@ -504,10 +532,11 @@ internal class TelemetryTest : CompactFixture() {
             pool.entered.pass()
             p.send(message(10))
             gate.entered.pass()
-            val read = FutureTask { seen.values("jpgmq.send.buffer.size") }
+            val read = FutureTask { listOf("jpgmq.send.buffer.size", "jpgmq.consumer.partitions", "jpgmq.consumer.lag").map(seen::values) }
             Thread.startVirtualThread(read)
-            assertEquals(mapOf("events" to 74L), read.get(3, SECONDS))
+            assertEquals(listOf(mapOf("events" to 74L), mapOf("workers events" to 4L), mapOf("workers events" to 0L)), read.get(3, SECONDS))
             assertThrows(TimeoutException::class.java) { p.close(ZERO) }
+            assertEquals(setOf("jpgmq.consumer.partitions", "jpgmq.consumer.lag"), gauges())
             c.wakeup()
             poll.get(5, SECONDS)
             assertThrows(TimeoutException::class.java) { c.close(ZERO) }
@@ -617,6 +646,26 @@ internal class TelemetryTest : CompactFixture() {
                 maintenance(second.api).use { eventually { second.metrics().containsKey("jpgmq.cleanup.duration") } }
             } finally { handles.forEach { it.close() } }
         }
+    }
+}
+
+internal class MonitoringQueryTest : StorageFixture() {
+    @Test fun `the queries of the guide tell a lost message an absent reader and late cleanup`() {
+        val queries = File("docs/observability.md").readText().substringAfter("```sql\n").substringBefore("```").split(";").map { it.trim() }.filter { it.isNotEmpty() }
+        assertEquals(3, queries.size)
+        publish(5)
+        consumer(limit = 1).use { it.commit(it.poll(ZERO)) }
+        rotate()
+        expire(0)
+        assertEquals(topic.id, maintain(source))
+        publish(2)
+        fun row(sql: String) = scalar("SELECT to_jsonb(q) FROM ($sql) q")
+        assertEquals("""{"topic": "events", "unread": 4, "distance": 6, "group_id": "workers", "lost_messages": 1}""", row(queries[0]))
+        assertTrue(""""failing": false""" in row(queries[1]))
+        assertEquals("""{"head": 7, "topic": "events", "messages": 2}""", row(queries[2]))
+        due()
+        db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '29 days' WHERE first_append IS NOT NULL")
+        assertTrue(scalar("SELECT overdue_seconds>300 FROM (${queries[1]}) q") == "t")
     }
 }
 

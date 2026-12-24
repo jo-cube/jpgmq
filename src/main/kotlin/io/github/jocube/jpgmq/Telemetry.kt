@@ -259,13 +259,20 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
         }
         past(Call.POLL, counts.keys.singleOrNull(), records.size, nanos, null) { span ->
             val links = HashSet<SpanContext>()
+            var previous = emptyList<Header>()
             for (record in records) {
-                val origin = origin(record.headers) ?: continue
+                // Messages of one call often have the same headers. Comparing is much cheaper than parsing.
+                if (same(record.headers, previous)) continue
+                previous = record.headers
+                val origin = origin(previous) ?: continue
                 if (links.add(origin)) span.addLink(origin)
                 if (links.size == MAX_LINKS) break
             }
         }
     }
+
+    private fun same(a: List<Header>, b: List<Header>) =
+        a.size == b.size && a.indices.all { a[it].name == b[it].name && a[it].value.contentEquals(b[it].value) }
 
     fun failed(call: Call, nanos: Long, error: Throwable) = record(call, only, errorType(error), nanos)
 
