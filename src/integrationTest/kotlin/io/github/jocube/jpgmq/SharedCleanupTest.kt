@@ -164,6 +164,24 @@ internal class SharedCleanupTest : CompactFixture() {
             "AND last_error IS NULL AND next_run='-infinity'"))
     }
 
+    @Test fun `a short retry on the last busy topic does not cost a full idle interval`() {
+        publish()
+        due()
+        val plan = CleanupSchedule()
+        plan.run(source, null)
+        assertEquals("1", scalar("SELECT write_segment FROM $catalog"))
+        // Land between the end of the shared rest and the next head retry.
+        db.execute("""
+            UPDATE jpgmq.cleanup_clock SET rest_until=now();
+            UPDATE jpgmq.topics SET next_run=clock_timestamp()+interval '2 seconds' WHERE id=${topic.id}
+        """)
+        assertTrue(plan.run(source, null) in 1..SECONDS.toNanos(2))
+        assertEquals("0", scalar("SELECT max(segment) FROM jpgmq.heads"))
+        wake()
+        plan.run(source, null)
+        assertEquals("1", scalar("SELECT min(segment) FROM jpgmq.heads"))
+    }
+
     @Test fun `a steady stream stays bounded next to a calm topic over an hour of virtual time`() {
         // Use the server's actual control law. At 160 offsets/ms a full
         // pass takes 250 ms plus 2 ms overhead. Alternate eligible topics.

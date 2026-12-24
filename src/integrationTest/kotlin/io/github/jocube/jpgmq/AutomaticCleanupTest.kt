@@ -2,6 +2,8 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -272,7 +274,8 @@ internal class AutomaticCleanupTest : StorageFixture() {
         }
     }
 
-    @Test fun `missing rights back off once until the grant is retried`() {
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `missing rights back off once until the grant is retried`(partial: Boolean) {
         val role = db.name + "_publisher"
         val logs = mutableListOf<String>()
         var clock = 0L
@@ -284,7 +287,14 @@ internal class AutomaticCleanupTest : StorageFixture() {
         }
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
-            db.execute("GRANT USAGE ON SCHEMA jpgmq TO $role")
+            val grants = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
+                .substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
+            if (partial) {
+                db.execute(grants)
+                db.execute("REVOKE TRUNCATE ON jpgmq.log_${topic.id}_1 FROM $role")
+            } else {
+                db.execute("GRANT USAGE ON SCHEMA jpgmq TO $role")
+            }
             publish()
             due()
             val delay = plan.run(app, null)
@@ -295,8 +305,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
             val retry = plan.run(app, null)
             assertEquals(2, app.calls.get())
             assertTrue(logs.single().contains("automaticCleanup=false"))
-            db.execute(java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
-                .substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role))
+            db.execute(grants)
             clock += retry
             plan.run(app, null)
             assertEquals("1", scalar("SELECT write_segment FROM jpgmq.topics"))

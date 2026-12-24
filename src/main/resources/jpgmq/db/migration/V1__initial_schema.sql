@@ -545,6 +545,13 @@ BEGIN
             SELECT FROM jpgmq.topics x WHERE (x.cleanup_policy='DELETE' OR compact_allowed)
                 AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
         );
+        -- Only the last worker on this topic needs to wake early. A
+        -- short head retry or turn can fall just after the shared rest.
+        IF automatic AND NOT denied AND after_id>0 THEN
+            SELECT greatest(1,extract(epoch FROM next_run-clock_timestamp())*1000)
+            INTO rest_ms FROM jpgmq.topics
+            WHERE id=after_id AND next_run>statement_timestamp() AND isfinite(next_run);
+        END IF;
     ELSIF automatic THEN
         -- Recheck the deadline under the lock. Don't even lock this row
         -- on an idle scan: PostgreSQL logs row locks too.

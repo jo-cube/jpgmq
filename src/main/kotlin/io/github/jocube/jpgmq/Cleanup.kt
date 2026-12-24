@@ -177,11 +177,12 @@ internal class CleanupSchedule(
             if (step.denied) return missingRights()
             denied = false
             unavailable = false
-            after = step.id ?: return idle
+            val delay = (step.restMillis * 1_000_000).toLong()
+            after = step.id ?: return if (delay > 0) minOf(idle, delay) else idle
             if (step.failure?.startsWith("42501") == true) {
                 refused[after] = clock() + jitter(240000, 360000)
             }
-            return (step.restMillis * 1_000_000).toLong()
+            return delay
         } catch (error: Exception) {
             if (error is Retired) return idle
             if (error is SQLException && error.sqlState == "42501") return missingRights()
