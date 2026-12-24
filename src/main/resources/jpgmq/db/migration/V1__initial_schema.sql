@@ -708,7 +708,7 @@ $$;
 -- CALL avoids compiling even the outer function scan at jit_above_cost=0.
 CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, refused bigint[],
     OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
-    OUT denied boolean, OUT report boolean, OUT ticket bigint) LANGUAGE plpgsql SET jit = off AS $$
+    OUT denied boolean, OUT report boolean, OUT ticket bigint, OUT done text) LANGUAGE plpgsql SET jit = off AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -741,6 +741,8 @@ DECLARE
     max_rest constant interval := interval '20 seconds';
     compact_allowed boolean;
     candidate bigint;
+    ends bigint[];
+    amount bigint := 0;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
@@ -832,7 +834,7 @@ BEGIN
     <<step>>
     BEGIN
         IF worked IS NULL THEN EXIT step; END IF;
-        SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
+        SELECT s.closed_at, s.ends INTO oldest, ends FROM jpgmq.segments s WHERE topic_id=t.id AND number=t.first_segment;
         IF t.cleanup_policy = 'DELETE' AND
             extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
             action := 'empty';
@@ -890,6 +892,7 @@ BEGIN
                         IF z>a THEN
                             attempted := z-a;
                             PERFORM jpgmq.fold(t,p,a,z);
+                            amount := z-a;
                             action := 'fold';
                         ELSE
                             EXECUTE format('SELECT appended_at FROM jpgmq.log_%s
@@ -912,6 +915,7 @@ BEGIN
                         ELSE
                             attempted := t.expiry_limit;
                             attempted := jpgmq.expire_prefix(t,p,phase=2);
+                            amount := attempted;
                             action := 'expire';
                         END IF;
                     END IF;
@@ -939,8 +943,13 @@ BEGIN
                     CASE WHEN t.attempts < 10 THEN ' NOWAIT' ELSE '' END;
                 EXECUTE 'TRUNCATE TABLE ' || leaf;
                 -- The emptied segment stays until the next one. Its end is
-                -- the first retained offset.
-                DELETE FROM jpgmq.segments WHERE topic_id=t.id AND number<t.first_segment;
+                -- the first retained offset, and the start of what goes now.
+                WITH gone AS (
+                    DELETE FROM jpgmq.segments s WHERE topic_id=t.id AND number<t.first_segment RETURNING number, s.ends
+                )
+                SELECT coalesce(sum(e),0) - coalesce((SELECT sum(b) FROM gone, unnest(gone.ends) b
+                    WHERE number=t.first_segment-1),0)
+                INTO amount FROM unnest(ends) e;
                 UPDATE jpgmq.topics SET first_segment=first_segment+1 WHERE id=t.id;
             EXCEPTION WHEN lock_not_available THEN
                 reason := leaf;
@@ -1091,6 +1100,18 @@ BEGIN
             next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
         WHERE id=t.id;
     END step;
+
+    -- For metrics: the kind of work, its messages and the topic. A failed step
+    -- may not have come to its action. Then the phase tells what it was about.
+    IF worked IS NOT NULL THEN
+        IF failure IS NOT NULL THEN
+            amount := 0;
+            action := coalesce(action, (ARRAY['open','fold','expire','expire','empty'])[phase+1]);
+        END IF;
+        done := concat_ws(' ', CASE WHEN action='open' THEN 'turn' WHEN action='expire' AND phase=2 THEN 'expire_markers'
+                WHEN action='expire' THEN 'expire_age' WHEN action IN ('move','fold','empty') THEN action ELSE 'check' END,
+            CASE WHEN retry THEN 'blocked' ELSE amount::text END, t.name);
+    END IF;
 
     -- Explicit workers never wait for or impose a rest. They too can
     -- publish a heartbeat or win the diagnostic interval when it is due.
