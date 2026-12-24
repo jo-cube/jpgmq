@@ -56,6 +56,8 @@ internal class EnvironmentTest : StorageFixture() {
                         reader.seekToBeginning(TopicPartition(topic, 0)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
                         reader.commit(reader.poll(ZERO))
                         assertTrue(reader.isCaughtUp())
+                        val p = TopicPartition(topic, 0)
+                        assertEquals(1L, reader.offsetsForTimes(mapOf(p to java.time.Instant.EPOCH))[p]?.offset)
                         // A missing tail requires ACCESS SHARE on the whole log.
                         db.execute("UPDATE jpgmq.heads SET next_offset=next_offset+1 WHERE topic_id=${topic.id}")
                         val error = assertThrows(java.sql.SQLException::class.java) { reader.poll(ZERO) }

@@ -4,6 +4,7 @@ import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.Executors
@@ -177,13 +178,27 @@ public class Consumer(
     public fun endOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
         offsets(partitions, Boundary.END)
 
-    private fun offsets(partitions: Collection<TopicPartition>, boundary: Boundary): Map<TopicPartition, Long> =
+    /**
+     * The first retained message stored at or after the given time, or null if there is none.
+     * Times come from the database clock. See the guide for what holds after that clock was set back.
+     */
+    @Throws(SQLException::class)
+    public fun offsetsForTimes(timestampsToSearch: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> {
+        val wanted = timestampsToSearch.toMap()
+        return look(wanted.keys) { searchTimes(it, wanted) }
+    }
+
+    private fun offsets(partitions: Collection<TopicPartition>, boundary: Boundary): Map<TopicPartition, Long> {
+        val selected = partitions.toSet()
+        return look(selected) { boundary.read(it, selected) }
+    }
+
+    private fun <T> look(partitions: Set<TopicPartition>, read: (Connection) -> Map<TopicPartition, T>): Map<TopicPartition, T> =
         exclusive(nested = true) {
             if (partitions.isEmpty()) return@exclusive emptyMap()
-            val selected = partitions.toSet()
-            lateinit var result: Map<TopicPartition, Long>
+            lateinit var result: Map<TopicPartition, T>
             lock.withLock {
-                submit { result = TimedSource(dataSource, config.requestTimeout).borrow { boundary.read(it, selected) } }
+                submit { result = TimedSource(dataSource, config.requestTimeout).borrow(read) }
             }.result()
             result
         }

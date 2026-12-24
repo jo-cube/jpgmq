@@ -276,3 +276,35 @@ query per nonempty collection, even before subscription. Beginning is the
 first retained log offset or head for an empty time-based partition.
 For compacted topics it is the age floor D. End is the next offset to be
 published. Neither lookup moves the consumer or refreshes its local lag.
+
+### Starting at a time
+
+offsetsForTimes(timestampsToSearch) finds the first retained message at or
+after a time for each given partition, or null if there is none. It takes one
+query for all of them, assigned or not, and moves nothing. Seek to the result.
+This goes ten minutes back in every partition this member is assigned:
+
+```kotlin
+consumer.subscribe(topic, object : ConsumerRebalanceListener {
+    override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+        val start = Instant.now() - Duration.ofMinutes(10)
+        val ends = consumer.endOffsets(partitions)
+        for ((partition, found) in consumer.offsetsForTimes(partitions.associateWith { start })) {
+            consumer.seek(partition, found?.offset ?: ends.getValue(partition))
+        }
+    }
+})
+```
+
+Asking for the ends first makes sure that no message arriving in between is
+skipped. The callback runs on every assignment, so a partition that changes
+its owner goes back again. Use it where reading twice is harmless, or remember
+which partitions have started.
+
+Times come from the database clock at the append, not from the publisher. If
+that clock was set back, the message found is still at or after the time and
+the one before it is older, but an even earlier message can be at or after the
+time too. Search for a slightly earlier time, by at least the largest step you
+expect the clock to go back, and skip what is too old. A message is stored
+with its time shortly before its commit, so one from a long transaction
+becomes visible after its time has passed.
