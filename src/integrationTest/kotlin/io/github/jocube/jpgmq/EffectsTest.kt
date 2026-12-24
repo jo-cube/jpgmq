@@ -5,6 +5,9 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import org.postgresql.util.PSQLException
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration.ZERO
@@ -63,12 +66,22 @@ internal open class EffectsTest : StorageFixture() {
         }
     }
 
-    @Test fun `an effects violation preserves the driver cause but omits row detail`() {
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `block failures preserve the original driver exception`(seek: Boolean) {
         consumer().use { c ->
-            val error = assertThrows(SQLException::class.java) { c.commit(c.poll(ZERO)) { it.insert(4711); it.insert(4711) } }
-            assertTrue("4711" in error.cause!!.message!!)
-            assertTrue("effects_pkey" in error.message!! && "23505" in error.message!!)
-            assertFalse("4711" in error.message!!)
+            val batch = c.poll(ZERO)
+            lateinit var duplicate: PSQLException
+            val block = ConsumerEffects { connection ->
+                connection.insert()
+                duplicate = assertThrows(PSQLException::class.java) { connection.insert() }
+                throw duplicate
+            }
+            val error = assertThrows(SQLException::class.java) {
+                if (seek) c.seekToBeginning(TopicPartition(topic, 0), block) else c.commit(batch, block)
+            }
+            assertSame(duplicate, error)
+            assertEquals("effects_pkey", duplicate.serverErrorMessage!!.constraint)
+            assertEquals(0, count())
             assertEquals(0L, position())
         }
     }

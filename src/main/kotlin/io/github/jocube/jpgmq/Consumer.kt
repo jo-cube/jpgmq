@@ -1,6 +1,5 @@
 package io.github.jocube.jpgmq
 
-import org.postgresql.util.PSQLException
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
@@ -520,9 +519,7 @@ public class Consumer(
 // join rethrows a CompletionException verbatim. Always supply our own outer
 // exception so unwrapping it preserves even a user-thrown CompletionException.
 private fun CompletableFuture<*>.fail(error: Throwable) {
-    val failure = if (error is PSQLException && error.serverErrorMessage != null)
-        SQLException(error.diagnostic(), error.sqlState, error) else error
-    completeExceptionally(CompletionException(failure))
+    completeExceptionally(CompletionException(error))
 }
 
 private fun <T> CompletableFuture<T>.result(): T = try {

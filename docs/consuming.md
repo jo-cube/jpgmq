@@ -181,13 +181,12 @@ change transaction boundaries or settings, including through SQL.
 Savepoints inside the block are allowed. Releasing or rolling back your
 own savepoint leaves the rest of the transaction intact.
 
-Block errors roll back the transaction. PostgreSQL server errors reach the
-caller as `SQLException` with the primary message and SQLSTATE. The cause
-retains driver detail, which can quote rows. Other errors pass through
-unchanged. After rollback or lost ownership discard outstanding batches and
-poll again. The library resolves a lost reply like an ordinary commit and
-never retries a block. For `UNKNOWN`, check your durable receipt before
-repeating work. Only changes in this transaction are atomic with progress.
+Block errors roll back the transaction and reach you unchanged. Driver
+exceptions can include row details. After rollback or lost ownership
+discard outstanding batches and poll again. The library resolves a lost
+reply like an ordinary commit and never retries a block. For `UNKNOWN`,
+check your durable receipt before repeating work.
+Only changes in this transaction are atomic with progress.
 An explicit SQL COMMIT can commit effects independently. The consumer
 refuses to acknowledge an ended transaction. Close it outside the block.
 
