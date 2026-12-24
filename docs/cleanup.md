@@ -54,7 +54,8 @@ fold the worker counts outstanding offsets across that topic, including
 new arrivals. Growth shortens its rest in
 steps from 10 to 5, 2, 1, ½ and ¼ times the pass. The shorter rest holds
 until the number left fits the estimated budget of a full pass, even
-when the last partition had fewer messages. The shortest rest among
+when the last partition had fewer messages. With many busy topics about one full
+pass per topic can wait before the rest gets shorter. The shortest rest among
 active, recently folding topics wins. A sleeping, blocked or failing
 topic drops out. If no worker can fold it, its influence expires after
 20 seconds. DELETE needs no offset feedback.

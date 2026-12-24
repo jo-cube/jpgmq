@@ -85,13 +85,17 @@ after that group. At exhaustion the cursor resets so skipped heads
 are retried. A crashed worker commits the cursor and moves together. A separate non-skipping existence check must find
 no head in the draining segment before recording closure. A late publisher
 therefore finishes before closure or sees its head in the new segment.
+Closure also records where the segment ended in every partition, in `ends`.
+Heads move only once per segment, so segment_start still holds that offset.
 
 For DELETE only the oldest closed segment can be reclaimed, once a full
 retention has passed. Emptying locks its leaf exclusively with NOWAIT for the first
 ten attempts, then uses a 50 ms lock timeout per acquisition. A queued
 exclusive request can delay later readers. Truncation, removal of the
 segment entry and advancing the oldest number commit together. The
-increasing numbers distinguish physical reuse. A failed step rolls back
+increasing numbers distinguish physical reuse. The entry of the
+last emptied segment stays until the next one is emptied. Its `ends` are the
+first retained offsets, which the partitions view shows without reading a log. A failed step rolls back
 in a subtransaction under the topic lock. Busy resources retry after
 100 ms. Other step errors back off from one to 256 seconds. Poll cadence
 and available workers determine when the next attempt actually runs.
@@ -135,6 +139,47 @@ or expire with it. D (expired_to) advances through a prefix of all latest
 rows by append age for COMPACT_DELETE. Neither pass skips a young entry.
 Both delete by partition, identity and exact offset and check the number
 removed before advancing the corresponding floor and reducing the count.
+
+## Lookups
+
+TRUNCATE is not transactional for readers with an older snapshot. They find
+the emptied table empty. A lookup in a compacted topic looks in two places, in
+latest below F and in the log from F on. With a snapshot from before a fold it
+has the old F and no folded message in latest, and once the table is emptied
+no message in the log either. It would report a stored message as absent.
+
+PostgreSQL locks all tables that a statement names before it takes the
+snapshot of a READ COMMITTED statement. Emptying needs an exclusive lock on
+the table. So a single statement that reads floors, latest and the log is
+safe. Either it holds its locks before the table is emptied, and the table
+stays. Or it waits, and its snapshot then shows the fold, which committed
+earlier. In a function this holds only if the function is VOLATILE. A STABLE
+one reuses the snapshot of its caller. Reading the floors in a statement
+before breaks it as well. Under REPEATABLE READ no function can take a new
+snapshot, so find_topic refuses compacted topics there. A DELETE topic has one
+place only. An emptied table there held expired messages.
+
+messages_since needs two statements, the search and the reading. The locks of
+the first last until the end of the transaction, so no table is emptied between
+them. A fold in between is seen by the second as a whole.
+
+read_messages finds the wanted range through the primary key. Offsets have no
+gaps from F on and a row holds at most 500 messages, so a range of offsets
+bounds the rows. It cuts the range on the narrow columns and unpacks only the
+rows it returns.
+
+offsets_for_times halves the offsets of all partitions in one recursive
+statement. A row takes its time while its transaction holds the head, so times
+rise with the offsets as long as the clock does. The search keeps two facts.
+The message before low is older than the wanted time, or low is the first
+retained offset. The message at high is at or after it, or high is the head.
+Every round moves one bound to the middle or beyond, also in a gap of latest,
+so it ends after about log2 of the offsets, whatever the times are. What it
+finds is therefore a place where the time passes from older to not older. If
+the clock went back there are several. A message at or after T that lies
+before such a place has a later message older than T in front of the place, so
+the clock went back between them by more than its distance from T. Searching
+for T less the largest step back misses none.
 
 ## Cleanup scheduling and inspection
 

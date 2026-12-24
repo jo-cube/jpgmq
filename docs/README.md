@@ -3,6 +3,7 @@
 - [Running in production](production.md)
 - [Publishing](publishing.md)
 - [Consuming](consuming.md) and [the consumer protocol](internals/consuming.md)
+- [Looking inside](looking-inside.md): find a message, a time or a blockage
 - [Cleanup](cleanup.md)
 - [Compaction](compaction.md)
 - [Rebuilding a table](rebuilding.md)
