@@ -86,7 +86,18 @@ internal class LookupRaceTest : CompactFixture() {
             val before = emptied()
             val call = functions("state", last)[index]
             gated("SELECT pg_advisory_xact_lock(23)") { gate ->
-                val answer = during(gate, { offsets(call) }) { steps(2) }
+                val answer = during(gate, { offsets(call) }) {
+                    steps() // Commit the fold while the lookup is waiting inside find_topic.
+                    gate.createStatement().use { cleaner ->
+                        // An ordinary pass can skip a busy leaf with NOWAIT. Acquire it
+                        // after the lookup reached the gate, then empty it before release.
+                        cleaner.execute("LOCK TABLE ${log}_${before % topic.slots} IN ACCESS EXCLUSIVE MODE")
+                        cleaner.executeQuery(MANUAL_PASS).use { rows ->
+                            assertTrue(rows.next())
+                            assertEquals("empty 2 state", rows.getString(8), call)
+                        }
+                    }
+                }
                 assertEquals(before + 1, emptied())
                 assertComplete(call, last, answer)
             }
