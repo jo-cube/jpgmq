@@ -82,16 +82,32 @@ before shutting down the pool. A consumer can also report a failed leave.
 See [consumer shutdown](consuming.md#assignment-callbacks) and
 [publisher shutdown](publishing.md#gathering-messages).
 
-## Connection proxies
+## PgBouncer transaction pooling
 
-For transaction pooling, keep each transaction on one backend. No runtime
-operation needs session state between transactions. Use pgJDBC
-`prepareThreshold=0` unless your pooler tracks protocol-level named
-prepared statements. When a statement exposes the public pgJDBC
-`PGStatement` interface and the threshold is positive, jpgmq prepares the
-read on first use so later reads can receive binary arrays sooner.
+Keep each transaction on one backend on the writable primary. We tested
+PgBouncer 1.26.2 and pgJDBC 42.7.14 with 15 clients sharing three server
+connections. Apply these settings to your existing pool.
+
+```ini
+[pgbouncer]
+pool_mode = transaction
+max_prepared_statements = 100
+ignore_startup_parameters = extra_float_digits
+```
+
+With tracking enabled, keep the driver's default preparation threshold.
+With `max_prepared_statements = 0`, add `prepareThreshold=0` to the JDBC
+URL. When the statement exposes pgJDBC's `PGStatement` and the threshold
+is positive, jpgmq prepares the read on first use for binary arrays.
 Other wrappers keep their configured threshold.
-This changes only the read statement. Run migrations on a direct connection pool. Verify your pooler configuration before rollout.
+
+Keep application settings transaction-local. Consecutive calls can use
+different backends, and a session-level `SET` can reach another client.
+Check cancellation through your deployment. In both modes a request
+timeout cancelled the blocked write while neighbouring queries finished.
+Run `Jpgmq.initialize` through a direct owner pool for Flyway's session
+state. Fresh migration and validation passed through both configurations
+in isolation, which does not guarantee session affinity under load.
 
 ## Distance and memory
 
