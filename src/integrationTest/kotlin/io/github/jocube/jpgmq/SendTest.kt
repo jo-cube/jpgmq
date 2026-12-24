@@ -250,8 +250,8 @@ internal class SendTest : StorageFixture() {
         val b = p.send(item())
         try {
             assertThrows(TimeoutException::class.java) { p.close(Duration.ZERO) }
-            assertEquals(PublicationOutcome.UNKNOWN, outcome(a))
-            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(b))
+            assertEquals(WriteOutcome.UNKNOWN, outcome(a))
+            assertEquals(WriteOutcome.NOT_COMMITTED, outcome(b))
         } finally {
             gate.proceed.countDown()
             p.close()
@@ -278,8 +278,8 @@ internal class SendTest : StorageFixture() {
                 p.send(item(it))
             }
             p.flush()
-            assertEquals(List(2) { PublicationOutcome.NOT_COMMITTED }, records.take(2).map(::outcome))
-            assertEquals(List(2) { PublicationOutcome.UNKNOWN }, records.drop(2).take(2).map(::outcome))
+            assertEquals(List(2) { WriteOutcome.NOT_COMMITTED }, records.take(2).map(::outcome))
+            assertEquals(List(2) { WriteOutcome.UNKNOWN }, records.drop(2).take(2).map(::outcome))
             assertEquals(listOf(2L, 3L), records.takeLast(2).map { it.get().offset })
             assertEquals(3, probe.calls.get())
         }
@@ -300,7 +300,7 @@ internal class SendTest : StorageFixture() {
         }
     }
 
-    private fun outcome(receipt: SendFuture): PublicationOutcome =
+    private fun outcome(receipt: SendFuture): WriteOutcome =
         (assertThrows(ExecutionException::class.java) { receipt.get(5, SECONDS) }.cause as PublicationException).outcome
 
     @Test fun `single worker backlog gathers by topic and keeps partition order`() {
@@ -381,8 +381,8 @@ internal class SendTest : StorageFixture() {
             val b = p.send(PublishRecord(other, null))
             val c = p.send(item())
             p.flush()
-            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(a))
-            assertEquals(PublicationOutcome.NOT_COMMITTED, outcome(c))
+            assertEquals(WriteOutcome.NOT_COMMITTED, outcome(a))
+            assertEquals(WriteOutcome.NOT_COMMITTED, outcome(c))
             assertEquals(0L, b.get().offset)
             assertEquals(2, probe.calls.get())
         }

@@ -30,7 +30,7 @@ internal open class RestartTest : CompactFixture() {
                 assertEquals(1, calls)
                 if (stored) result.getOrThrow() else {
                     val failure = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
-                    assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                 }
                 assertEquals(if (!stored && advanced) "1" else "0", scalar(
                     "SELECT position FROM jpgmq.consumer_lag WHERE topic='state' AND group_id='restart-$stored'",

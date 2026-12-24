@@ -7,12 +7,18 @@ import java.sql.SQLException
 import java.sql.Types
 import java.time.Instant
 
-/** Identity of a partition within a subscription. */
+/** A zero-based partition. Throws [IllegalArgumentException] outside the topic’s partition range. */
 public data class TopicPartition(public val topic: Topic, public val partition: Int) {
     init { require(partition in 0 until topic.config.partitions) { "Invalid partition $partition for $topic." } }
     override fun toString(): String = "${topic.config.name} partition $partition"
 }
 
+/**
+ * One delivery. The database assigns the append [timestamp] and partition-local [offset].
+ * @property topicPartition Source partition. [topic] and [partition] expose its components.
+ * @property key Original key bytes, possibly null on DELETE topics.
+ * @property value Original bytes. Null on a compacted topic marks a deletion.
+ */
 public class ConsumerRecord internal constructor(
     public val topicPartition: TopicPartition,
     public val offset: Long,
@@ -23,30 +29,27 @@ public class ConsumerRecord internal constructor(
 ) {
     // Even equal wire values need separate arrays. Allocate nothing for an absent header.
     private val decoded = encodedHeaders?.let { lazy { decodeHeaders(it) } }
+    /** Decoded on first access. Duplicate names retain their order. */
     public val headers: List<Header> get() = decoded?.value.orEmpty()
     public val topic: Topic get() = topicPartition.topic
     public val partition: Int get() = topicPartition.partition
 }
 
+/** Retention removed history in [topicPartition] from [from] inclusive to [until] exclusive. Decide where to seek. */
 public class ExpiredMessagesException internal constructor(
     public val groupId: String,
     public val topicPartition: TopicPartition,
     public val from: Long,
     public val until: Long,
-) : SQLException("Group $groupId lost messages in $topicPartition within offsets [$from, $until). Seek explicitly.") {
-    public val topic: Topic get() = topicPartition.topic
-    public val partition: Int get() = topicPartition.partition
-}
+) : SQLException("Group $groupId lost messages in $topicPartition within offsets [$from, $until). Seek explicitly.")
 
+/** The requested [position] exceeds the database [head]. Check the seek target and primary before continuing. */
 public class DataLossException internal constructor(
     public val groupId: String,
     public val topicPartition: TopicPartition,
     public val position: Long,
     public val head: Long,
-) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.") {
-    public val topic: Topic get() = topicPartition.topic
-    public val partition: Int get() = topicPartition.partition
-}
+) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.")
 
 internal data class Cursor(
     var generation: Long,

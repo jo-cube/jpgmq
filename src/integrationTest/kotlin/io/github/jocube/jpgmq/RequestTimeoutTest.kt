@@ -42,7 +42,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                         val failure = if (send) {
                             assertThrows(ExecutionException::class.java) { p.send(record).get(4, SECONDS) }.cause as PublicationException
                         } else assertThrows(PublicationException::class.java) { p.publish(record) }
-                        assertEquals(PublicationOutcome.NOT_COMMITTED, failure.outcome)
+                        assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                         assertEquals("57014", failure.sqlState)
                         checkSession(pool, pid)
                     }
@@ -69,7 +69,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                     repeat(4) {
                         assertEquals(0L, batch.single().offset)
                         val failure = assertThrows(CommitException::class.java) { c.commit(batch) }
-                        assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
+                        assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                         assertEquals("57014", failure.sqlState)
                         checkSession(pool, pid)
                         batch = c.poll(Duration.ZERO)
@@ -119,7 +119,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                     }
                     try {
                         val error = assertThrows(CommitException::class.java) { c.commit(batch) }
-                        assertEquals(CommitOutcome.UNKNOWN, error.outcome)
+                        assertEquals(WriteOutcome.UNKNOWN, error.outcome)
                         assertEquals("57014", error.sqlState)
                     } finally { gate.rollback() }
                 }
@@ -151,7 +151,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                     proxy.dropReplies = true
                     val start = System.nanoTime()
                     val failure = assertThrows(ExecutionException::class.java) { p.send(record).get(4, SECONDS) }
-                    assertEquals(PublicationOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
+                    assertEquals(WriteOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
                     assertTrue(System.nanoTime() - start >= 2 * timeout.toNanos())
                     assertEquals("2", scalar("SELECT count(*) FROM jpgmq.messages_events"))
                 }

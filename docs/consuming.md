@@ -75,8 +75,7 @@ establish a position. After a crash, messages since the last saved position can 
 external operations idempotent. Use topic, partition and offset as identity.
 
 A batch can span topics. Use `record.topicPartition` for state and seeks.
-Records, ExpiredMessagesException and DataLossException also expose
-`topic` and `partition` directly. One acknowledgement advances all affected topics or none, including
+A record also exposes `topic` and `partition` directly. Both gap errors identify the affected `topicPartition`. One acknowledgement advances all affected topics or none, including
 when a block saves application results. Partition order is local to one
 topic and partition. Both fetch limits cover the subscription as a whole.
 
@@ -182,7 +181,7 @@ elsewhere can change hands without invalidating that work.
 - DataLossException means the head went backwards relative to the requested
   position. Check failover and restore the authoritative history. A mistaken
   seek beyond the end can also cause this error.
-- CommitException with NOT_COMMITTED means the move failed. Discard all
+- CommitException with `WriteOutcome.NOT_COMMITTED` means the move failed. Discard all
   outstanding batches and poll again. This includes a confirmed cancellation
   of the offset update. UNKNOWN means the outcome could not
   be proved. Reconcile external work before retrying. Poll settles an

@@ -7,34 +7,58 @@ import java.time.Duration
 import java.util.UUID
 import javax.sql.DataSource
 
+/** First start only. LATEST starts at the head, EARLIEST at the retention floor. Neither skips a later expiry. */
 public enum class AutoOffsetReset { LATEST, EARLIEST }
 
+/**
+ * Reader settings for one group. Group names follow topic naming rules.
+ * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ */
 public class ConsumerConfig @JvmOverloads constructor(
     public val groupId: String,
     configure: Configure<Options> = Configure {},
 ) {
-    public val automaticCleanup: Boolean
-    public val requestTimeout: Duration
+    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
+        /** Participate in the automatic cleaner shared by this pool. */
         public var automaticCleanup: Boolean = true
+        /** Request cancellation per library statement after this many whole milliseconds. Excludes pool checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
+        /** Where to start a partition without a saved position. */
         public var autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST
+        /** Maximum records per poll, from 1 to 8192. */
         public var maxPollRecords: Int = 500
+        /** Lease duration without renewal before takeover. */
         public var sessionTimeout: Duration = Duration.ofSeconds(45)
+        /** Longest pause between polls before another member can take over. */
         public var maxPollInterval: Duration = Duration.ofMinutes(5)
+        /** Soft byte budget across the subscription. One last row can cross it. */
         public var fetchMaxBytes: Int = MIB
+        /** Maximum backoff between empty reads, also capped at one third of the poll interval. */
         public var fetchMaxWait: Duration = Duration.ofMillis(500)
-        /** The instance for spans and metrics. Null takes the global one when the consumer is created. */
+        /** Instance for this handle. Null selects the global instance at construction. */
         public var openTelemetry: OpenTelemetry? = null
     }
 
-    public val autoOffsetReset: AutoOffsetReset
-    public val maxPollRecords: Int
-    public val sessionTimeout: Duration
-    public val maxPollInterval: Duration
-    public val fetchMaxBytes: Int
     internal val heartbeatInterval: Long get() = minOf(sessionTimeout, maxPollInterval).toNanos() / 3
+
+    /** Effective [Options.automaticCleanup]. */
+    public val automaticCleanup: Boolean
+    /** Effective [Options.requestTimeout]. */
+    public val requestTimeout: Duration
+    /** Effective [Options.autoOffsetReset]. */
+    public val autoOffsetReset: AutoOffsetReset
+    /** Effective [Options.maxPollRecords]. */
+    public val maxPollRecords: Int
+    /** Effective [Options.sessionTimeout]. */
+    public val sessionTimeout: Duration
+    /** Effective [Options.maxPollInterval]. */
+    public val maxPollInterval: Duration
+    /** Effective [Options.fetchMaxBytes]. */
+    public val fetchMaxBytes: Int
+    /** Effective [Options.fetchMaxWait]. */
     public val fetchMaxWait: Duration
+    /** Effective [Options.openTelemetry]. */
     public val openTelemetry: OpenTelemetry?
 
     init {

@@ -2,7 +2,7 @@ package io.github.jocube.jpgmq
 
 import java.sql.SQLException
 
-/** Synchronous notifications on the thread calling [Consumer.poll] or [Consumer.close]. */
+/** Synchronous notifications on the thread calling [Consumer.poll] or [Consumer.close]. Errors propagate. Only assignment can be retried. */
 public interface ConsumerRebalanceListener {
     /** Initialize local state before delivery. Seeking and pausing are allowed. */
     @Throws(SQLException::class)

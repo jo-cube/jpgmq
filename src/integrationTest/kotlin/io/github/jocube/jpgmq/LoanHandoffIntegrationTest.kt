@@ -47,7 +47,7 @@ internal class LoanHandoffIntegrationTest : StorageFixture() {
                 assertTrue(closer.join(Duration.ofSeconds(6)))
                 if (lost) {
                     val error = assertThrows(ExecutionException::class.java) { receipt.get() }
-                    assertEquals(PublicationOutcome.UNKNOWN, (error.cause as PublicationException).outcome)
+                    assertEquals(WriteOutcome.UNKNOWN, (error.cause as PublicationException).outcome)
                 } else assertEquals(0L, receipt.get().offset)
             } finally { reply.countDown(); p.close() }
             assertEquals(1, probe.calls.get())
@@ -115,7 +115,7 @@ internal class LoanHandoffIntegrationTest : StorageFixture() {
                     waitForBlocker(gate)
                     assertThrows(TimeoutException::class.java) { p.close(Duration.ZERO) }
                     val error = assertThrows(ExecutionException::class.java) { receipt.get() }
-                    assertEquals(PublicationOutcome.UNKNOWN, (error.cause as PublicationException).outcome)
+                    assertEquals(WriteOutcome.UNKNOWN, (error.cause as PublicationException).outcome)
                     assertEquals(1, pool.hikariPoolMXBean.activeConnections)
                 } finally { gate.rollback(); p.close() }
             }

@@ -335,7 +335,7 @@ internal class TelemetryTest : CompactFixture() {
                 }
                 for (send in listOf(false, true)) {
                     val large = assertThrows(PublicationException::class.java) { if (send) p.send(message(201)) else p.publish(message(201)) }
-                    assertEquals(PublicationOutcome.NOT_COMMITTED, large.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, large.outcome)
                 }
             }
         }
@@ -382,7 +382,7 @@ internal class TelemetryTest : CompactFixture() {
     // Results
 
     @Test fun `only what is known to be stored counts as sent`() {
-        fun fails(p: Publisher, outcome: PublicationOutcome) {
+        fun fails(p: Publisher, outcome: WriteOutcome) {
             assertEquals(outcome, assertThrows(PublicationException::class.java) { p.publish(message()) }.outcome)
             val sent = assertThrows(ExecutionException::class.java) { p.send(message()).get(5, SECONDS) }
             assertEquals(outcome, (sent.cause as PublicationException).outcome)
@@ -392,10 +392,10 @@ internal class TelemetryTest : CompactFixture() {
                 statement.executeQuery().close()
                 throw SQLException("reply lost", "08006")
             }
-        }).use { fails(it, PublicationOutcome.UNKNOWN) }
+        }).use { fails(it, WriteOutcome.UNKNOWN) }
         publisher(object : DataSource by source {
             override fun getConnection(): Connection = throw SQLException("offline")
-        }).use { fails(it, PublicationOutcome.NOT_COMMITTED) }
+        }).use { fails(it, WriteOutcome.NOT_COMMITTED) }
         assertTrue(seen.values("messaging.client.sent.messages").isEmpty())
         assertTrue(seen.spans.all { it.status.statusCode == StatusCode.ERROR })
         publisher(object : Intercept(source) {
@@ -501,7 +501,7 @@ internal class TelemetryTest : CompactFixture() {
         val known = ConcurrentHashMap.newKeySet<String>()
         val failed = ConcurrentHashMap.newKeySet<String>()
         val expected = round(pool, failing(seen.api) { calls.incrementAndGet(); known += it }) { seen.metrics() }
-        assertEquals(listOf<Any?>(listOf(1L, 2L), listOf(3L), 4L, PublicationOutcome.NOT_COMMITTED, 3, 2L, "effect", 2, 0, "0", 3_000_000L,
+        assertEquals(listOf<Any?>(listOf(1L, 2L), listOf(3L), 4L, WriteOutcome.NOT_COMMITTED, 3, 2L, "effect", 2, 0, "0", 3_000_000L,
             Duration.ofSeconds(5).toNanos()), expected)
         val total = calls.get()
         for (n in 1..total) {

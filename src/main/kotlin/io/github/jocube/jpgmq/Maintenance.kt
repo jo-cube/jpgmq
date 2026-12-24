@@ -5,18 +5,30 @@ import java.time.Duration
 import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
 
+/**
+ * Explicit cleanup settings for the shared worker.
+ * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ */
 public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Options> = Configure {}) {
+    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
+        /** Idle delay between explicit cleanup checks, positive and at most a day. */
         public var interval: Duration = Duration.ofSeconds(5)
+        /** Time goal per cleanup pass. Null selects a quarter of requestTimeout rounded down to at least 1 ms. */
         public var passTarget: Duration? = null
+        /** Request cancellation per library statement after this many whole milliseconds. Excludes pool checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
-        /** The instance for metrics. Null takes the global one when the worker is created. */
+        /** Instance for this handle. Null selects the global instance at construction. */
         public var openTelemetry: OpenTelemetry? = null
     }
 
+    /** Effective [Options.interval]. */
     public val interval: Duration
+    /** Effective [Options.passTarget] after choosing the default if omitted. */
     public val passTarget: Duration
+    /** Effective [Options.requestTimeout]. */
     public val requestTimeout: Duration
+    /** Effective [Options.openTelemetry]. */
     public val openTelemetry: OpenTelemetry?
 
     init {
@@ -30,7 +42,7 @@ public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Op
     }
 }
 
-/** Starts a cleanup worker. The caller retains ownership of the pool. */
+/** Join or start the shared virtual cleanup thread for this pool. The caller retains ownership of the pool. */
 public class Maintenance @JvmOverloads constructor(
     dataSource: DataSource,
     config: MaintenanceConfig = MaintenanceConfig(),
@@ -38,9 +50,11 @@ public class Maintenance @JvmOverloads constructor(
     private val telemetry = Telemetry.open(config.openTelemetry)
     private val handle = cleanup.register(dataSource, config, telemetry)
 
+    /** Stop with the default 30-second wait. */
     @Throws(TimeoutException::class, InterruptedException::class)
     override fun close(): Unit = close(Duration.ofSeconds(30))
 
+    /** Leave cleanup. The last handle waits for the worker. Retry close after [TimeoutException] or [InterruptedException]. */
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative)

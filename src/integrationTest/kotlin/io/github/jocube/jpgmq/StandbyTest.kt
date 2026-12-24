@@ -43,7 +43,7 @@ internal class StandbyTest : StorageFixture() {
                 val failure = if (send) {
                     assertThrows(ExecutionException::class.java) { p.send(record).get(5, SECONDS) }.cause as PublicationException
                 } else assertThrows(PublicationException::class.java) { p.publish(record) }
-                assertEquals(PublicationOutcome.UNKNOWN, failure.outcome)
+                assertEquals(WriteOutcome.UNKNOWN, failure.outcome)
                 assertTrue(failure.message!!.contains("standby"))
             }
         }
@@ -68,7 +68,7 @@ internal class StandbyTest : StorageFixture() {
         }
         Publisher(pool).use { p ->
             val failure = assertThrows(PublicationException::class.java) { p.publish(record) }
-            assertEquals(PublicationOutcome.UNKNOWN, failure.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, failure.outcome)
         }
     }
 
@@ -95,7 +95,7 @@ internal class StandbyTest : StorageFixture() {
             missingStandby {
                 cancelWait {
                     val error = assertThrows(PublicationException::class.java) { p.publish(record) }
-                    assertEquals(PublicationOutcome.UNKNOWN, error.outcome)
+                    assertEquals(WriteOutcome.UNKNOWN, error.outcome)
                 }
             }
         }

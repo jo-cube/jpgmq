@@ -40,14 +40,14 @@ internal class CancelTest : StorageFixture() {
                 eventually { pool.hikariPoolMXBean.idleConnections == size }
                 // Just opening 16 serial cancel connections would take over two seconds.
                 proxy.delayMillis = 140
-                val results = mutableListOf<PublicationOutcome>()
+                val results = mutableListOf<WriteOutcome>()
                 val sessions = mutableListOf<Int>()
                 Publisher(pool, config).use { p ->
                     blocked {
                         Executors.newVirtualThreadPerTaskExecutor().use { workers ->
                             repeat(2) {
                                 val wave = List(size) {
-                                    workers.submit<PublicationOutcome> {
+                                    workers.submit<WriteOutcome> {
                                         assertThrows(PublicationException::class.java) { p.publish(record) }.outcome
                                     }
                                 }
@@ -63,7 +63,7 @@ internal class CancelTest : StorageFixture() {
                 val stored = scalar("SELECT count(*) FROM jpgmq.messages_events")
                 println("Peak sessions ${sessions.max()}, ${results.groupingBy { it }.eachCount()}, stored $stored")
                 assertEquals(size, sessions.max())
-                assertEquals(setOf(PublicationOutcome.NOT_COMMITTED), results.toSet())
+                assertEquals(setOf(WriteOutcome.NOT_COMMITTED), results.toSet())
                 assertEquals("0", stored)
             }
         }
@@ -88,7 +88,7 @@ internal class CancelTest : StorageFixture() {
                         }
                     } finally { proxy.resume.countDown() }
                     val failure = assertThrows(ExecutionException::class.java) { pending.get(4, SECONDS) }
-                    assertEquals(PublicationOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
+                    assertEquals(WriteOutcome.UNKNOWN, (failure.cause as PublicationException).outcome)
                 }
             }
         }

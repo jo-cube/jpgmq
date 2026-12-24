@@ -9,31 +9,52 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
+/**
+ * Publisher settings. Buffer limits apply only to send.
+ * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ */
 public class PublisherConfig @JvmOverloads constructor(
     configure: Configure<Options> = Configure {},
 ) {
-    public val automaticCleanup: Boolean
-    public val requestTimeout: Duration
-    public val openTelemetry: OpenTelemetry?
-    public val traceHeaders: Boolean
+    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
-        /** The instance for spans and metrics. Null takes the global one when the publisher is created. */
+        /** Instance for this handle. Null selects the global instance at construction. */
         public var openTelemetry: OpenTelemetry? = null
-        /** Store the trace of a sampled call in the headers of its messages. */
+        /** Try to add sampled trace context to messages without one. */
         public var traceHeaders: Boolean = true
+        /** Participate in the automatic cleaner shared by this pool. */
         public var automaticCleanup: Boolean = true
+        /** Request cancellation per library statement after this many whole milliseconds. Excludes pool checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
+        /** How long the oldest send can gather peers before its batch becomes ready. */
         public var linger: Duration = Duration.ofMillis(5)
+        /** Total charged bytes for queued and in-flight sends, including 64 bytes per record. */
         public var bufferMemory: Long = 32L * MIB
+        /** Maximum admission wait for buffer space. */
         public var maxBlock: Duration = Duration.ofMinutes(1)
+        /** Maximum concurrent send statements across distinct topics. */
         public var maxInFlightRequests: Int = 2
+        /** Charged byte target to wake an idle sender. Batches can grow until sealed. */
         public var batchSize: Int = 16 * 1024
     }
 
+    /** Effective [Options.automaticCleanup]. */
+    public val automaticCleanup: Boolean
+    /** Effective [Options.requestTimeout]. */
+    public val requestTimeout: Duration
+    /** Effective [Options.openTelemetry]. */
+    public val openTelemetry: OpenTelemetry?
+    /** Effective [Options.traceHeaders]. */
+    public val traceHeaders: Boolean
+    /** Effective [Options.linger]. */
     public val linger: Duration
+    /** Effective [Options.bufferMemory]. */
     public val bufferMemory: Long
+    /** Effective [Options.maxBlock]. */
     public val maxBlock: Duration
+    /** Effective [Options.maxInFlightRequests]. */
     public val maxInFlightRequests: Int
+    /** Effective [Options.batchSize]. */
     public val batchSize: Int
 
     init {
@@ -59,17 +80,20 @@ public class SendFuture internal constructor(
     private val result: CompletableFuture<List<PublishedRecord>>,
     private val index: Int,
 ) : Future<PublishedRecord> {
+    /** Always false. A caller cannot cancel other records in the batch. */
     public override fun cancel(mayInterruptIfRunning: Boolean): Boolean = false
     public override fun isCancelled(): Boolean = false
     public override fun isDone(): Boolean = result.isDone
 
+    /** Wait without a deadline. Interruption leaves the write running. [ExecutionException] wraps storage failures. */
     @Throws(ExecutionException::class, InterruptedException::class)
     public override fun get(): PublishedRecord = result.get()[index]
 
+    /** As for [get], but throws [TimeoutException] if the wait expires. The receipt remains valid. */
     @Throws(ExecutionException::class, InterruptedException::class, TimeoutException::class)
     public override fun get(timeout: Long, unit: TimeUnit): PublishedRecord = result.get(timeout, unit)[index]
 
-    /** Each observer gets an independent stage. Even a blocking inline continuation cannot hold up another observer. */
+    /** Observe on an independent virtual thread. Cancelling this stage leaves the write and other observers alone. */
     public fun toCompletableFuture(): CompletableFuture<PublishedRecord> {
         val observer = CompletableFuture<PublishedRecord>()
         result.whenComplete { records, failure ->

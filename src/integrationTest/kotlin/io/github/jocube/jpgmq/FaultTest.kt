@@ -43,7 +43,7 @@ internal class FaultTest : StorageFixture() {
         }
         Publisher(fault).use { p ->
             val failure = assertThrows(PublicationException::class.java) { p.publish(item) }
-            assertEquals(PublicationOutcome.UNKNOWN, failure.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, failure.outcome)
         }
         assertEquals(1, fault.calls.get())
         assertEquals(if (commit) 1 else 0, count())
@@ -59,7 +59,7 @@ internal class FaultTest : StorageFixture() {
         """)
         Publisher(source).use { p ->
             val error = assertThrows(PublicationException::class.java) { p.publish(item) }
-            assertEquals(PublicationOutcome.NOT_COMMITTED, error.outcome)
+            assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome)
         }
         assertEquals(0, count())
     }
@@ -93,7 +93,7 @@ internal class FaultTest : StorageFixture() {
                         kill()
                     }
                     val error = assertThrows(ExecutionException::class.java) { receipt.get(6, SECONDS) }
-                    assertEquals(if (before) PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN,
+                    assertEquals(if (before) WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN,
                         (error.cause as PublicationException).outcome)
                 } finally { gate.rollback() }
             }
@@ -114,7 +114,7 @@ internal class FaultTest : StorageFixture() {
                 val initial = settings()
                 Publisher(pool).use { p ->
                     val failure = assertThrows(PublicationException::class.java) { p.publish(item) }
-                    assertEquals(PublicationOutcome.NOT_COMMITTED, failure.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                     assertTrue(failure.message!!.contains(mode), failure.message)
                 }
                 assertEquals(initial, settings())
@@ -135,7 +135,7 @@ internal class FaultTest : StorageFixture() {
                 pool.connection.use {
                     repeat(2) {
                         val error = assertThrows(ExecutionException::class.java) { p.send(item).get(5, SECONDS) }
-                        assertEquals(PublicationOutcome.NOT_COMMITTED, (error.cause as PublicationException).outcome)
+                        assertEquals(WriteOutcome.NOT_COMMITTED, (error.cause as PublicationException).outcome)
                     }
                 }
                 assertEquals(0L, p.publish(item).offset)
@@ -161,7 +161,7 @@ internal class FaultTest : StorageFixture() {
             if (reject) {
                 val failure = assertThrows(PublicationException::class.java) { p.publish(item) }
                 assertEquals("23514", failure.sqlState)
-                assertEquals(PublicationOutcome.NOT_COMMITTED, failure.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
             } else assertEquals(0L, p.publish(item).offset)
         }
         assertEquals(2, closes.get())
@@ -179,7 +179,7 @@ internal class FaultTest : StorageFixture() {
                     assertEquals(0, count())
                     gate.rollback()
                     assertEquals(0L, p.publish(item).offset)
-                    assertEquals(PublicationOutcome.NOT_COMMITTED, error.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome)
                 }
             }
         }
@@ -198,14 +198,14 @@ internal class FaultTest : StorageFixture() {
             val error = assertThrows(PublicationException::class.java) { p.publish(item) }
             assertEquals(1, count())
             assertEquals("22003", error.sqlState)
-            assertEquals(PublicationOutcome.UNKNOWN, error.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, error.outcome)
         }
     }
 
     @Test fun `resource rejection differs from uncertain completion`() {
         for (state in listOf("40003", "08007", "57P01", "25P04", "ZZ999", null, "53100")) {
             val e = executionFailure(SQLException("injected", state))
-            assertEquals(if (state == "53100") PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN, e.outcome, state)
+            assertEquals(if (state == "53100") WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN, e.outcome, state)
         }
     }
 }

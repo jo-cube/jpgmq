@@ -5,8 +5,19 @@ import java.sql.SQLException
 import java.util.HexFormat
 import java.util.concurrent.Future
 
+/** One ordered header. Names can repeat. Values are binary. The publisher copies them at admission. */
 public class Header(public val name: String, public val value: ByteArray)
 
+/**
+ * Input for [Publisher.publish] or [Publisher.send]. Keep the arrays and list stable during the call.
+ * A null value deletes a compacted key. Compacted topics require a key and forbid an explicit partition.
+ * Validation occurs on publication. A rejected record fails the entire call.
+ * @property topic Destination on the same primary.
+ * @property value Message body, possibly null.
+ * @property key Routing bytes. Null keys share one partition per batch unless explicitly routed.
+ * @property headers Ordered metadata. Repeated names are allowed.
+ * @property partition Optional zero-based override on DELETE topics.
+ */
 public class PublishRecord @JvmOverloads constructor(
     public val topic: Topic,
     public val value: ByteArray?,
@@ -15,7 +26,8 @@ public class PublishRecord @JvmOverloads constructor(
     public val partition: Int? = null,
 )
 
-public class PublishedRecord(public val topic: Topic, public val partition: Int, public val offset: Long) {
+/** Location of a stored message. A caller-owned transaction must commit before this becomes durable. */
+public class PublishedRecord internal constructor(public val topic: Topic, public val partition: Int, public val offset: Long) {
     override fun equals(other: Any?): Boolean = other is PublishedRecord &&
         topic == other.topic && partition == other.partition && offset == other.offset
 
@@ -23,15 +35,24 @@ public class PublishedRecord(public val topic: Topic, public val partition: Int,
     override fun toString(): String = "PublishedRecord(${topic.config.name}, partition=$partition, offset=$offset)"
 }
 
-public enum class PublicationOutcome { NOT_COMMITTED, UNKNOWN }
+/** What a failed publication or position write can prove. Neither result authorizes an automatic retry. */
+public enum class WriteOutcome {
+    /** No commit by this operation. Correct the cause before retrying. Roll back caller transactions. */
+    NOT_COMMITTED,
+    /** A commit is possible. Check durable application state before repeating work. */
+    UNKNOWN,
+}
 
+/** Publication failed. Inspect [outcome] before retrying and [cause] for the underlying failure. */
 public class PublicationException internal constructor(
-    public val outcome: PublicationOutcome,
+    /** What the publisher could establish about storage. */
+    public val outcome: WriteOutcome,
     cause: Throwable,
 ) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
 
-/** A null pending result means admission was interrupted before any work was accepted. */
+/** The calling thread was interrupted during admission or while awaiting an immediate publication. */
 public class PublishInterruptedException internal constructor(
+    /** Eventual result if accepted. Null means no work was admitted. Cancellation cannot stop the write. */
     public val pending: Future<List<PublishedRecord>>?,
 ) : InterruptedException(if (pending == null) "NOT_COMMITTED. Admission interrupted." else "Publication still pending.")
 

@@ -192,9 +192,9 @@ internal open class ConsumerTest : StorageFixture() {
                 db.execute("UPDATE jpgmq.assignments SET member_id=next_member_id,next_member_id=NULL," +
                     "generation=generation+1 WHERE next_member_id IS NOT NULL")
                 assertEquals(2, b.poll(ZERO).size)
-                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit(all) }.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit(all) }.outcome)
                 repeat(2) {
-                    assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit() }.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { a.commit() }.outcome)
                 }
                 assertEquals("0", scalar("SELECT sum(position) FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
                 assertEquals(2, a.poll(ZERO).size)

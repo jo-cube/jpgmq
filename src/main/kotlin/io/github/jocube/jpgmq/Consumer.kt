@@ -14,14 +14,22 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
+/** A call to [Consumer.wakeup] interrupted a poll. The consumer can poll again. */
 public class WakeupException internal constructor() : RuntimeException("Consumer woken up.")
 
 /** Synchronous application work inside the consumer's acknowledgement transaction. */
 public fun interface ConsumerEffects {
+    /** Use this connection synchronously on the caller thread. Throw to roll back. Do not close, retain or commit it. */
     @Throws(SQLException::class)
     public fun apply(connection: Connection)
 }
 
+/**
+ * One caller at a time except for [wakeup] and [close]. Calls that overlap or use a closed handle throw
+ * [IllegalStateException]. Database work runs on a serial virtual thread, with independent heartbeats. Listener
+ * and effects callbacks run on the calling thread and can propagate their own errors. Set finite pool and driver
+ * timeouts. Inspecting a position or lag for an unassigned partition throws [IllegalArgumentException].
+ */
 public class Consumer(
     private val dataSource: DataSource,
     private val config: ConsumerConfig,
@@ -44,10 +52,16 @@ public class Consumer(
     private val initialPause = minOf(10_000_000L, maxPause)
     private var backoff = initialPause
 
+    /** Subscribe once. The first poll joins the group. */
     public fun subscribe(topic: Topic): Unit = subscribe(listOf(topic))
 
+    /** Subscribe with synchronous assignment callbacks on poll and close. */
     public fun subscribe(topic: Topic, listener: ConsumerRebalanceListener): Unit = subscribe(listOf(topic), listener)
 
+    /**
+     * Copy a nonempty set of distinct topics or throw [IllegalArgumentException]. A second subscription throws
+     * [IllegalStateException]. Joining waits for poll.
+     */
     @JvmOverloads
     public fun subscribe(topics: Collection<Topic>, listener: ConsumerRebalanceListener? = null): Unit = exclusive {
         val ordered = topics.sortedBy { it.id }
@@ -75,7 +89,12 @@ public class Consumer(
         }
     }
 
-    /** Zero performs one immediate attempt. Waiting between attempts holds no connection. */
+    /**
+     * Deliver up to [ConsumerConfig.maxPollRecords] in partition order. Zero waits for one attempt, a positive
+     * timeout may leave a read running. Throws [InterruptedException] or [WakeupException] on cancellation,
+     * [SQLException] on database errors including [ExpiredMessagesException] and [DataLossException]. Subscribe
+     * first.
+     */
     @Throws(InterruptedException::class, SQLException::class)
     public fun poll(timeout: Duration): ConsumerBatch = exclusive {
         require(!timeout.isNegative)
@@ -177,29 +196,31 @@ public class Consumer(
         }
     }
 
-    /** Local ownership as of the last completed assignment check. */
+    /** Last observed assignment, empty before joining. Inspection is local and does not prove continued ownership. */
     public fun assignment(): Set<TopicPartition> = inspect { assignment() }
 
-    /** Next delivery position at the last handoff. */
+    /** Local next delivery offset for an assigned partition. */
     public fun position(partition: TopicPartition): Long = inspect { progress(partition).position }
 
-    /** Last known durable position. */
+    /** Last observed durable next offset for an assigned partition. */
     public fun committed(partition: TopicPartition): Long = inspect { progress(partition).saved }
 
-    /** Last observed head minus local position, in offsets. */
+    /** Last observed head minus local position for an assigned partition. May include gaps or be negative after a seek. */
     public fun currentLag(partition: TopicPartition): Long = inspect { progress(partition).lag }
 
+    /** Query retained starting offsets without joining or moving. Throws [SQLException] on database failure. */
     @Throws(SQLException::class)
     public fun beginningOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
         offsets(partitions, Boundary.BEGINNING)
 
+    /** Query exclusive heads without joining or moving. Throws [SQLException] on database failure. */
     @Throws(SQLException::class)
     public fun endOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
         offsets(partitions, Boundary.END)
 
     /**
      * The first retained message stored at or after the given time, or null if there is none.
-     * Times come from the database clock. See the guide for what holds after that clock was set back.
+     * Uses the database clock. Clock rollback can hide earlier matches. Throws [SQLException] on query failure.
      */
     @Throws(SQLException::class)
     public fun offsetsForTimes(timestampsToSearch: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> {
@@ -222,8 +243,11 @@ public class Consumer(
             result
         }
 
+    /** Suspend local delivery without giving up ownership. An unassigned partition throws [IllegalArgumentException]. */
     public fun pause(partitions: Collection<TopicPartition>): Unit = changePause(partitions, true)
+    /** Resume local delivery. An unassigned partition throws [IllegalArgumentException]. */
     public fun resume(partitions: Collection<TopicPartition>): Unit = changePause(partitions, false)
+    /** Snapshot of paused partitions. No database access. */
     public fun paused(): Set<TopicPartition> = inspect { paused() }
 
     private fun changePause(partitions: Collection<TopicPartition>, pause: Boolean): Unit = exclusive(nested = true) {
@@ -236,24 +260,33 @@ public class Consumer(
         }
     }
 
-    /** Acknowledged through both the initial target and the last observed compaction boundary. */
+    /**
+     * True for an assigned compacted partition acknowledged through its initial target and last observed fold.
+     * Requires a subscription including a compacted topic.
+     */
     public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { caughtUp(partition) }
 
-    /** True for a nonempty assignment when every partition is caught up. */
+    /**
+     * True when at least one compacted partition is assigned and all assigned compacted partitions are caught up.
+     * Requires a subscription including a compacted topic.
+     */
     public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
 
     private fun <T> inspect(action: Consumption.() -> T): T = exclusive(nested = true) {
         subscribed().action()
     }
 
+    /** Interrupt the current or next poll from any thread. Leaves outstanding database work running. */
     public fun wakeup(): Unit = lock.withLock {
         wake = true
         changed.signalAll()
     }
 
+    /** Save through all deliveries. A failed or invalidated acknowledgement throws [CommitException]. */
     @Throws(CommitException::class)
     public fun commit(): Unit = save(null)
 
+    /** Save through this batch including earlier deliveries. [CommitException] reports rejection or uncertainty. */
     @Throws(CommitException::class)
     public fun commit(batch: ConsumerBatch): Unit = save(batch)
 
@@ -272,19 +305,27 @@ public class Consumer(
         if (saved) operation?.finish(null)
     }
 
-    /** Run effects on this thread. The worker owns the connection outside the block. */
+    /**
+     * Run effects on this thread and save progress atomically. Use each nonempty batch in order. Block failures roll
+     * back and propagate. Database failures throw [SQLException], including [CommitException] for a failed or
+     * uncertain move.
+     */
     @Throws(SQLException::class)
     public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
         operation?.start().during { withEffects(block) { action -> effects(batch, action) } }
         true
     }
 
-    /** Clear application state and restart this partition in one transaction. */
+    /** Clear state on this thread and restart atomically. Same error and ownership rules as the collection overload. */
     @Throws(SQLException::class)
     public fun seekToBeginning(partition: TopicPartition, block: ConsumerEffects): Unit =
         seekToBeginning(listOf(partition), block)
 
-    /** Clear state and restart all selected partitions in the same transaction. */
+    /**
+     * Clear state on this thread and durably restart assigned partitions in one transaction. Retires outstanding
+     * batches. Block errors roll back and propagate. Throws [SQLException] on failure and [IllegalArgumentException]
+     * for empty or unassigned selections.
+     */
     @Throws(SQLException::class)
     public fun seekToBeginning(partitions: Collection<TopicPartition>, block: ConsumerEffects): Unit =
         withEffects(block) { action -> seek(partitions, Boundary.BEGINNING, action = action) }
@@ -314,18 +355,32 @@ public class Consumer(
         task.result()
     }
 
+    /**
+     * Save a new next offset immediately and retire all batches. Throws [IllegalArgumentException] for negative
+     * offsets or unassigned partitions and [SQLException] on write failure.
+     */
     @Throws(SQLException::class)
     public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(listOf(partition), null, offset) }
 
+    /** Restart one assigned partition at the retention floor. As for [seek], the change is durable. */
     @Throws(SQLException::class)
     public fun seekToBeginning(partition: TopicPartition): Unit = seekToBeginning(listOf(partition))
 
+    /**
+     * Atomically restart at the retention floors. Retires all batches. Throws [IllegalArgumentException] for empty or
+     * unassigned selections and [SQLException] on failure.
+     */
     @Throws(SQLException::class)
     public fun seekToBeginning(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.BEGINNING) }
 
+    /** Skip to the current head of an assigned partition. As for [seek], the change is durable. */
     @Throws(SQLException::class)
     public fun seekToEnd(partition: TopicPartition): Unit = seekToEnd(listOf(partition))
 
+    /**
+     * Atomically skip to the current heads. Retires all batches. Throws [IllegalArgumentException] for empty or
+     * unassigned selections and [SQLException] on failure.
+     */
     @Throws(SQLException::class)
     public fun seekToEnd(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.END) }
 
@@ -375,9 +430,15 @@ public class Consumer(
         return future
     }
 
+    /** Leave without acknowledging unsaved work. Default wait is 30 seconds. */
     @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     override fun close(): Unit = close(Duration.ofSeconds(30))
 
+    /**
+     * Stop polling, run remaining callbacks on this thread and leave without auto-commit. A deadline cannot preempt
+     * callbacks. Retry close after [TimeoutException] or [InterruptedException]. Leave failures can throw
+     * [SQLException].
+     */
     @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative)

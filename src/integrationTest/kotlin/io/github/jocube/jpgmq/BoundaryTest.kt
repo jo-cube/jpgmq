@@ -33,7 +33,7 @@ internal class BoundaryTest : StorageFixture() {
                 }
             }
             if (store) result.getOrThrow()
-            else assertEquals(CommitOutcome.NOT_COMMITTED, assertInstanceOf(CommitException::class.java, result.exceptionOrNull()).outcome)
+            else assertEquals(WriteOutcome.NOT_COMMITTED, assertInstanceOf(CommitException::class.java, result.exceptionOrNull()).outcome)
             assertEquals(1, calls)
             assertEquals(if (store) listOf("3", "1", "1", "1") else listOf("2", "0", "0", "0"), counters())
             assertEquals(if (store) "1" else "0", scalar("SELECT count(*) FROM cleared"))

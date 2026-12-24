@@ -19,7 +19,7 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
-private fun failed(cause: Throwable) = PublicationException(PublicationOutcome.NOT_COMMITTED, cause)
+private fun failed(cause: Throwable) = PublicationException(WriteOutcome.NOT_COMMITTED, cause)
 
 internal fun executionFailure(cause: SQLException): PublicationException {
     // Only a positive rejection proves rollback after auto-commit execution starts.
@@ -31,7 +31,7 @@ internal fun executionFailure(cause: SQLException): PublicationException {
         "57" -> state == "57014" // query cancelled, never infer rollback from server termination
         else -> false
     }
-    val outcome = if (rejected) PublicationOutcome.NOT_COMMITTED else PublicationOutcome.UNKNOWN
+    val outcome = if (rejected) WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN
     return PublicationException(outcome, cause)
 }
 
@@ -74,11 +74,15 @@ internal class Work {
         result.completeExceptionally(when {
             !dispatched -> failed(error)
             error is PublicationException -> error
-            else -> PublicationException(PublicationOutcome.UNKNOWN, error)
+            else -> PublicationException(WriteOutcome.UNKNOWN, error)
         })
     }
 }
 
+/**
+ * Thread-safe publisher. The caller owns the pool and its checkout limit. Bound concurrent immediate calls separately.
+ * Publication errors carry a [WriteOutcome]. Waiting threads can receive [PublishInterruptedException].
+ */
 public class Publisher @JvmOverloads constructor(
     dataSource: DataSource,
     private val config: PublisherConfig = PublisherConfig(),
@@ -115,9 +119,11 @@ public class Publisher @JvmOverloads constructor(
         throw failed(error)
     }
 
+    /** Wait for one auto-commit write on a virtual thread. Throws [PublicationException] on rejection or uncertain storage. */
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record), single = true).single()
 
+    /** Wait for one atomic, single-topic write on a virtual thread. Returns input order or throws [PublicationException]. */
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(records: List<PublishRecord>): List<PublishedRecord> = publish(records, single = false)
 
@@ -169,7 +175,10 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    /** The returned offsets remain provisional until the caller commits. */
+    /**
+     * Write one topic on this thread in the supplied transaction with auto-commit disabled.
+     * Roll back on [PublicationException]. Offsets are provisional until you commit. Your connection limits apply.
+     */
     @Throws(PublicationException::class)
     public fun publish(connection: Connection, records: List<PublishRecord>): List<PublishedRecord> {
         val operation = telemetry?.publishing(Call.PUBLISH_IN_TRANSACTION, records, single = false, config.traceHeaders)
@@ -242,6 +251,11 @@ public class Publisher @JvmOverloads constructor(
     private val senders = mutableListOf<Thread>()
     private val executing = mutableMapOf<Topic, Batch>()
 
+    /**
+     * Snapshot a record and wait at most [PublisherConfig.maxBlock] for buffer space. Admission can throw
+     * [PublicationException] or [PublishInterruptedException]. A sender stores the batch. Check the receipt.
+     * The optional callback runs on an independent virtual thread, outside flush and close.
+     */
     @JvmOverloads
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
@@ -359,7 +373,10 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    /** Waits for the admitted prefix. Individual storage outcomes belong to the receipts. */
+    /**
+     * Seal pending sends and wait for the admitted prefix, by default for 30 seconds.
+     * [TimeoutException] and [InterruptedException] stop the wait. Individual outcomes belong to receipts.
+     */
     @JvmOverloads
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
@@ -380,9 +397,14 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
+    /** Drain and close with the default 30-second wait. */
     @Throws(TimeoutException::class, InterruptedException::class)
     public override fun close(): Unit = close(Duration.ofSeconds(30))
 
+    /**
+     * Refuse new work, drain sends and wait for workers and caller transactions to leave this handle.
+     * Timeout fails unresolved receipts. After [TimeoutException] or [InterruptedException] call close again before closing the pool.
+     */
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         var left = timeout.toNanos()

@@ -62,7 +62,7 @@ you want and set a finite checkout timeout. `maxBlock` applies only to
 waiting for space in the send buffer. Closure before admission means
 `NOT_COMMITTED`. An interrupted admission leaves no pending result.
 
-`PublicationException.outcome` distinguishes `NOT_COMMITTED` from `UNKNOWN`.
+`PublicationException.outcome` distinguishes `WriteOutcome.NOT_COMMITTED` from `WriteOutcome.UNKNOWN`.
 A PostgreSQL rejection such as a confirmed query cancellation (`57014`),
 a lock timeout or full disk is
 `NOT_COMMITTED`. A lost reply, server termination (including transaction

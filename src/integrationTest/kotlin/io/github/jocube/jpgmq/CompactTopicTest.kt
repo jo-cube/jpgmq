@@ -47,7 +47,7 @@ internal class CompactTopicTest : StorageFixture() {
                         PublishRecord(topic, k, partition = 0))) {
                         fun refused(call: () -> Unit) {
                             val failure = assertThrows(PublicationException::class.java, call)
-                            assertEquals(PublicationOutcome.NOT_COMMITTED, failure.outcome)
+                            assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                         }
                         refused { publisher.publish(listOf(valid, bad)) }
                         refused { publisher.publish(c, listOf(valid, bad)) }

@@ -6,8 +6,13 @@ import java.sql.SQLException
 import java.time.Duration
 import javax.sql.DataSource
 
+/** Synchronous schema and topic operations on the calling thread. JDBC errors propagate as [SQLException]. */
 public object Jpgmq {
-    /** Initializes jpgmq using borrowed connections; the caller retains ownership of [dataSource]. */
+    /**
+     * Check PostgreSQL 18+ and migrate the jpgmq schema using borrowed connections. Allow Flyway several loans.
+     * [requestTimeout] defaults to 30 seconds per timed statement. Bound checkout separately.
+     * Throws [IllegalStateException] for an unsupported server. Flyway validation and migration failures propagate.
+     */
     @JvmStatic
     @Throws(SQLException::class)
     @JvmOverloads
@@ -41,7 +46,10 @@ public object Jpgmq {
             .migrate()
     }
 
-    /** Creates storage in the caller's transaction or verifies an existing definition. */
+    /**
+     * Create storage or verify an identical definition in the caller’s READ COMMITTED transaction.
+     * Throws [IllegalArgumentException] for auto-commit or a conflicting definition. Commit before sharing the topic.
+     */
     @JvmStatic
     @Throws(SQLException::class)
     public fun createTopic(connection: Connection, config: TopicConfig): Topic {
@@ -86,7 +94,7 @@ public object Jpgmq {
         "cleanup_policy, min_compaction_lag_millis, max_compaction_lag_millis, min_cleanable_dirty_ratio, delete_retention_millis"
     private const val result = "id, current_setting('block_size')::int"
 
-    /** Read the stored definition without migration or creation privileges. */
+    /** Read a definition on the supplied connection. Throws [IllegalStateException] if no such topic is visible. */
     @JvmStatic
     @Throws(SQLException::class)
     public fun openTopic(connection: Connection, name: String): Topic =

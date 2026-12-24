@@ -6,10 +6,10 @@ import java.sql.SQLException
 import java.sql.Types
 import java.util.UUID
 
-public enum class CommitOutcome { NOT_COMMITTED, UNKNOWN }
-
+/** Position write failed. Discard outstanding batches and poll again. Reconcile effects first if [outcome] is unknown. */
 public class CommitException internal constructor(
-    public val outcome: CommitOutcome,
+    /** What the consumer could establish about the transaction. */
+    public val outcome: WriteOutcome,
     cause: Throwable,
 ) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
 
@@ -125,7 +125,7 @@ internal class Change(
         // Only a rejection during execution proves the auto-commit write failed.
         // A later failure decoding the reply or recycling the loan still needs a fence.
         val result = try { s.executeQuery() } catch (error: SQLException) {
-            if (transaction == null && error.sqlState == "57014") throw CommitException(CommitOutcome.NOT_COMMITTED, error)
+            if (transaction == null && error.sqlState == "57014") throw CommitException(WriteOutcome.NOT_COMMITTED, error)
             throw error
         }
         result.use { r ->

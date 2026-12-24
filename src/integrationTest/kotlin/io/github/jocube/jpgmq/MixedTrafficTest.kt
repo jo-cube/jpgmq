@@ -82,7 +82,7 @@ internal class MixedTrafficTest : StorageFixture() {
                     consumer().use { replacement -> assertTrue(consume(replacement)) }
                 }
             } catch (e: CommitException) {
-                assertEquals(CommitOutcome.NOT_COMMITTED, e.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, e.outcome)
                 later.forEach { assertThrows(CommitException::class.java) { old.commit(it) } }
             }
         }
@@ -192,7 +192,7 @@ internal class MixedTrafficTest : StorageFixture() {
             try {
                 reader.seek(gap.topicPartition, gap.until)
             } catch (e: CommitException) {
-                if (e.outcome != CommitOutcome.UNKNOWN) throw e
+                if (e.outcome != WriteOutcome.UNKNOWN) throw e
                 // The range was reported even if the seek reply never arrived.
             }
             for (n in gap.from until gap.until) missing.add(Offset(gap.topicPartition.partition, n))

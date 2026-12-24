@@ -43,11 +43,11 @@ internal open class RecoveryTest : StorageFixture() {
             val a = c.poll(ZERO)
             faults.loseWrite = true
             faults.recoveries = 2
-            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
             assertEquals("2/1", state())
-            assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
+            assertEquals(WriteOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
             assertThrows(IllegalStateException::class.java) { c.seek(TopicPartition(topic, 0), 0) }
-            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
             assertEquals(1L, c.poll(ZERO).single().offset)
             c.commit()
             assertEquals("2/2", state())
@@ -62,10 +62,10 @@ internal open class RecoveryTest : StorageFixture() {
             val batch = c.poll(ZERO)
             faults.loseWrite = true
             faults.recoveries = 10
-            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(batch) }.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(batch) }.outcome)
             repeat(8) {
-                assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
-                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
+                assertEquals(WriteOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.poll(ZERO) }.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
                 assertThrows(IllegalStateException::class.java) { c.seekToEnd(TopicPartition(topic, 0)) }
             }
         }
@@ -84,7 +84,7 @@ internal open class RecoveryTest : StorageFixture() {
                 // Force a round trip for the particular partition, too.
                 db.execute("UPDATE jpgmq.assignments SET generation=generation+2 WHERE partition_id=0")
             }
-            assertEquals(CommitOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
+            assertEquals(WriteOutcome.UNKNOWN, assertThrows(CommitException::class.java) { c.commit(a) }.outcome)
             assertTrue(c.poll(ZERO).isEmpty())
         }
     }
@@ -117,7 +117,7 @@ internal open class RecoveryTest : StorageFixture() {
                 val a = c.poll(ZERO)
                 faults.delay = "SET position=h.target"
                 val failure = delayed(faults) { if (seek) c.seek(TopicPartition(topic, 0), 3) else c.commit(a) }
-                assertEquals(CommitOutcome.NOT_COMMITTED, failure.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                 assertThrows(CommitException::class.java) { c.commit(a) }
                 assertEquals(0L, c.poll(ZERO).single().offset)
                 c.commit()

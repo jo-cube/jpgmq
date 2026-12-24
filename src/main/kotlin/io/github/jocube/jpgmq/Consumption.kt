@@ -5,6 +5,7 @@ import javax.sql.DataSource
 
 internal class Delivery(val cursor: Cursor, val end: Long)
 
+/** Read-only poll result in delivery order. Keep the original batch as the acknowledgement token for its consumer. */
 public class ConsumerBatch internal constructor(
     private val records: List<ConsumerRecord>,
     internal val epoch: Any,
@@ -537,7 +538,7 @@ internal class Consumption(
 
     private fun reject(reason: String): Nothing {
         reset()
-        throw CommitException(CommitOutcome.NOT_COMMITTED, IllegalStateException(reason))
+        throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason))
     }
 
     private fun resolve(change: Change, failure: Throwable?) {
@@ -547,7 +548,7 @@ internal class Consumption(
             pending = change
             reset()
             if (failure != null && failure !== error) error.addSuppressed(failure)
-            throw CommitException(CommitOutcome.UNKNOWN, error)
+            throw CommitException(WriteOutcome.UNKNOWN, error)
         }
         pending = null
         for (move in change.moves) {
@@ -566,7 +567,7 @@ internal class Consumption(
         if (failure == null || !stored || saved.size != change.moves.size) reset()
         if (failure != null && !stored) {
             val unchanged = retained.isNotEmpty() && retained.all { saved.getValue(it.partition).position == it.saved }
-            throw CommitException(if (unchanged) CommitOutcome.NOT_COMMITTED else CommitOutcome.UNKNOWN, failure)
+            throw CommitException(if (unchanged) WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN, failure)
         }
     }
 }

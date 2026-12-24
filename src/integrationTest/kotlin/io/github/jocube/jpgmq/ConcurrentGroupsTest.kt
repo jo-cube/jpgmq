@@ -167,7 +167,7 @@ internal class ConcurrentGroupsTest : StorageFixture() {
                             val result = runCatching { c.commit(batch) { tx -> apply(tx, g, batch) } }
                             if (store) result.getOrThrow() else {
                                 val e = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
-                                assertEquals(CommitOutcome.NOT_COMMITTED, e.outcome)
+                                assertEquals(WriteOutcome.NOT_COMMITTED, e.outcome)
                             }
                             if (lose) {
                                 assertNull(fault.commit)

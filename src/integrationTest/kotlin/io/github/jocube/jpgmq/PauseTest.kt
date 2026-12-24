@@ -134,8 +134,8 @@ internal class PauseTest : CompactFixture() {
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(3L, gap.until)
             assertEquals(first, gap.topicPartition)
-            assertSame(topic, gap.topic)
-            assertEquals(0, gap.partition)
+            assertSame(topic, gap.topicPartition.topic)
+            assertEquals(0, gap.topicPartition.partition)
             c.seekToBeginning(first)
             assertEquals("b", c.poll(ZERO).single().key!!.decodeToString())
         }

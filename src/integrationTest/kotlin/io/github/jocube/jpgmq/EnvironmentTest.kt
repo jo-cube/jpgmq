@@ -161,7 +161,7 @@ internal class EnvironmentTest : StorageFixture() {
         }
         Publisher(broken).use { p ->
             val e = assertThrows(PublicationException::class.java) { p.publish(PublishRecord(topic, null)) }
-            assertEquals(PublicationOutcome.NOT_COMMITTED, e.outcome)
+            assertEquals(WriteOutcome.NOT_COMMITTED, e.outcome)
             assertSame(rejection, e.cause)
             assertEquals("recycle failed", e.suppressed.single().message)
         }

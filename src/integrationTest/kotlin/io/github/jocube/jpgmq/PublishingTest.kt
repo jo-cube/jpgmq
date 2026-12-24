@@ -16,7 +16,7 @@ internal class PublishingTest : StorageFixture() {
     private fun head() = scalar("SELECT sum(next_offset) FROM jpgmq.heads")
     private fun rejected(action: () -> Unit) {
         val error = assertThrows(PublicationException::class.java, action)
-        assertEquals(PublicationOutcome.NOT_COMMITTED, error.outcome, error.message)
+        assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome, error.message)
     }
 
     @Test fun `splits by count and bytes and preserves input order`() {

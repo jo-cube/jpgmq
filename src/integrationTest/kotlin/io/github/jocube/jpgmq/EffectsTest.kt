@@ -71,7 +71,7 @@ internal open class EffectsTest : StorageFixture() {
                 assertSame(error, runCatching { c.commit(batch) { it.insert(); throw error } }.exceptionOrNull())
                 assertEquals(0, count())
                 assertEquals(0L, position())
-                assertEquals(CommitOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
+                assertEquals(WriteOutcome.NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit() }.outcome)
             }
         }
     }
@@ -174,7 +174,7 @@ internal open class EffectsTest : StorageFixture() {
                     assertTrue(c.poll(ZERO).isEmpty())
                 } else {
                     val error = assertInstanceOf(CommitException::class.java, result.exceptionOrNull())
-                    assertEquals(CommitOutcome.NOT_COMMITTED, error.outcome)
+                    assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome)
                     assertEquals(0, count())
                     assertEquals(2, c.poll(ZERO).size)
                 }
