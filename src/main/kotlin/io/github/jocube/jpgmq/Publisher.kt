@@ -93,7 +93,8 @@ public class Publisher @JvmOverloads constructor(
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
     private val running = mutableMapOf<TopicPartition, Immediate>()
-    private val waiting = ArrayDeque<Immediate>()
+    private val waiting = linkedMapOf<Immediate, MutableSet<Immediate>?>()
+    private val reserved = mutableSetOf<TopicPartition>()
     private var callers = 0
     private var closing = false
     private val next = AtomicInteger()
@@ -156,13 +157,17 @@ public class Publisher @JvmOverloads constructor(
     // Under lock: a call waits in one batch, runs as the owner of all its
     // partitions, and is done when work.result settles (even during recycling).
     private fun admit(call: Immediate): Receipt {
-        val busy = call.partitions.any { it in running }
+        val busy = call.partitions.any { it in running || it in reserved }
         if (busy) {
-            val tail = waiting.lastOrNull { it.partitions == call.partitions }
+            val tail = waiting.keys.lastOrNull { it.partitions == call.partitions }
             if (tail != null && tail.canJoin(call)) return tail.join(call)
         }
         val receipt = Receipt(call.work, 0, call.messages.size)
-        if (busy) waiting.addLast(call) else start(call)
+        if (busy) {
+            // Only a multi-partition call can miss its turn on one head
+            // while waiting for another. Remember the writers it met.
+            waiting[call] = if (call.partitions.size == 1) null else call.partitions.mapNotNullTo(mutableSetOf(), running::get)
+        } else start(call)
         return receipt
     }
 
@@ -180,13 +185,19 @@ public class Publisher @JvmOverloads constructor(
 
     private fun finished(batch: Immediate) = lock.withLock {
         for (partition in batch.partitions) running.remove(partition)
-        // A call waiting on two partitions must not tie up the free one.
+        reserved.clear()
         val iterator = waiting.iterator()
         while (iterator.hasNext()) {
-            val candidate = iterator.next()
+            val (candidate, predecessors) = iterator.next()
+            predecessors?.remove(batch)
+            if (candidate.partitions.any { it in reserved }) continue
             if (candidate.partitions.none { it in running }) {
                 iterator.remove()
                 start(candidate)
+            } else if (predecessors != null && predecessors.isEmpty()) {
+                // A fresh writer slipped in while a different head was busy.
+                // Let it finish but prevent endless alternating refills.
+                reserved.addAll(candidate.partitions)
             }
         }
         if (closing && running.isEmpty()) changed.signalAll()
@@ -438,7 +449,8 @@ public class Publisher @JvmOverloads constructor(
                 if (left <= 0) {
                     val error = TimeoutException("Publisher still closing. Call close again to join remaining work.")
                     running.values.forEach { it.work.reject(error) }
-                    waiting.forEach { it.work.reject(error) }
+                    waiting.keys.forEach { it.work.reject(error) }
+                    reserved.clear()
                     waiting.clear()
                     executing.values.forEach { it.work.reject(error) }
                     queue.forEach { it.work.reject(error) }

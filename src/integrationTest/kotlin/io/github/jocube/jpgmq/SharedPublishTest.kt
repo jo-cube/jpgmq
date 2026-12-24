@@ -9,6 +9,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
@@ -55,6 +56,60 @@ internal class SharedPublishTest : StorageFixture() {
                 assertEquals(listOf(at(1, 1), at(0, 1), at(1, 2)), a.get(5, SECONDS))
                 assertEquals(listOf(at(0, 2), at(1, 3)), b.get(5, SECONDS))
             }
+        }
+        assertEquals(3, probe.calls.get())
+    }
+
+    @Test fun `alternating refills cannot starve a call needing both partitions`() {
+        val gates = List(3) { Gate(source) }
+        val probe = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet =
+                gates.getOrNull(calls.get() - 1)?.execute(connection, statement) ?: statement.executeQuery()
+        }
+        Publisher(probe).use { p ->
+            try {
+                val owners = List(2) { partition ->
+                    pendingPublish { p.publish(item(partition)) }.also { gates[partition].entered.pass() }
+                }
+                val both = pendingPublish { p.publish(listOf(item(), item(1))) }
+                val refills = List(2) { partition -> pendingPublish { p.publish(item(partition)) } }
+                gates[0].proceed.countDown()
+                gates[2].entered.pass() // Zero keeps moving while the first writer on one is stuck.
+                gates[1].proceed.countDown()
+                owners.forEach { it.get(5, SECONDS) }
+                gates[2].proceed.countDown()
+                assertEquals(listOf(2L, 1L), both.get(5, SECONDS).map { it.offset })
+                assertEquals(listOf(1L, 2L), refills.map { it.get(5, SECONDS).single().offset })
+            } finally { gates.forEach { it.proceed.countDown() } }
+        }
+    }
+
+    @Test fun `request timeout cancels one shared statement and leaves the next offset free`() {
+        val recycled = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val probe = object : Intercept(source) {
+            override fun release(connection: Connection) {
+                connection.close()
+                if (calls.get() == 1) {
+                    recycled.countDown()
+                    proceed.pass()
+                }
+            }
+        }
+        Publisher(probe, PublisherConfig { requestTimeout = Duration.ofMillis(500); automaticCleanup = false }).use { p ->
+            assertEquals(0L, p.publish(item()).offset)
+            recycled.pass()
+            source.connection.use { c ->
+                c.autoCommit = false
+                try {
+                    p.publish(c, listOf(item()))
+                    val receipts = List(2) { pendingPublish { p.publish(item()) } }
+                    proceed.countDown()
+                    waitForBlocker(c)
+                    receipts.forEach { assertEquals("57014", it.failure(WriteOutcome.NOT_COMMITTED).sqlState) }
+                } finally { proceed.countDown(); c.rollback() }
+            }
+            assertEquals(1L, p.publish(item()).offset)
         }
         assertEquals(3, probe.calls.get())
     }
