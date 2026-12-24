@@ -25,6 +25,8 @@ internal class Consumption(
     private val telemetry: Telemetry? = null,
     private val clock: () -> Long = System::nanoTime,
 ) {
+    init { telemetry?.subscribed(topics, config.maxPollInterval.toNanos(), clock) }
+
     val notices = listener?.let(::Notifications)
     private val compacted = topics.any { it.compacted }
     private val group = Membership(source, config, topics)
@@ -233,6 +235,7 @@ internal class Consumption(
         val now = System.nanoTime()
         if (now - checkedAt >= config.heartbeatInterval) return false
         lastPoll = now
+        telemetry?.polling()
         return true
     }
 
@@ -291,7 +294,10 @@ internal class Consumption(
             leave()
             if (notices != null) return
         }
-        if (!continuation || member == null) lastPoll = System.nanoTime()
+        if (!continuation || member == null) {
+            lastPoll = System.nanoTime()
+            telemetry?.polling()
+        }
         var balanced = false
         repeat(7) {
             val current = member ?: group.join().also { member = it }

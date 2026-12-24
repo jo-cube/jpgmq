@@ -57,7 +57,6 @@ public class Consumer(
         lock.withLock {
             check(!closing) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
-            telemetry?.subscribed(ordered)
             val state = Consumption(dataSource, config, ordered, listener, telemetry = telemetry)
             subscription = state
             val interval = config.heartbeatInterval

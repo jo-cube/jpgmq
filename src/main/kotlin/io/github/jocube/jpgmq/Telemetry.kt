@@ -8,6 +8,7 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.Meter
+import io.opentelemetry.api.metrics.ObservableDoubleMeasurement
 import io.opentelemetry.api.metrics.ObservableLongMeasurement
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -231,13 +232,26 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
     // Consuming
 
     private class Assigned(val attributes: Attributes, val partitions: Int, val lag: Long)
-    @Volatile private var assigned = emptyList<Assigned>()
+    private class Poll(val at: Long, val assigned: List<Assigned>)
+    @Volatile private var poll: Poll? = null
+    private lateinit var clock: () -> Long
+    private var interval = 0L
     private var topics = emptyMap<Topic, Attributes>()
     private var only: Topic? = null
 
-    fun subscribed(to: List<Topic>) {
+    fun subscribed(to: List<Topic>, interval: Long, clock: () -> Long) {
+        this.clock = clock
+        this.interval = interval
         topics = to.associateWith { labels(DESTINATION to it.config.name, GROUP to group) }
         only = to.singleOrNull()
+    }
+
+    // Follow the same attempts as the heartbeat deadline, including local drains.
+    // A new attempt must not revive a lost assignment while the database blocks.
+    fun polling() {
+        val now = clock()
+        val previous = poll
+        poll = Poll(now, if (previous != null && now - previous.at < interval) previous.assigned else emptyList())
     }
 
     /** A picture for the metric reader, which must never wait for a poll. */
@@ -248,7 +262,8 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
             partitions.merge(p.topic, 1, Int::plus)
             lags.merge(p.topic, maxOf(0, cursor.head - cursor.delivered), Long::plus)
         }
-        assigned = topics.map { (topic, attributes) -> Assigned(attributes, partitions[topic] ?: 0, lags[topic] ?: 0) }
+        val at = poll?.at ?: return
+        poll = Poll(at, topics.map { (topic, attributes) -> Assigned(attributes, partitions[topic] ?: 0, lags[topic] ?: 0) })
     }
 
     fun polled(records: List<ConsumerRecord>, nanos: Long) {
@@ -348,10 +363,14 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
     private fun attributes(call: Call, topic: Topic?, error: String?) = labels(SYSTEM to SCOPE, OPERATION to call.label,
         TYPE to call.type, DESTINATION to topic?.config?.name, GROUP to group, ERROR to error)
 
-    private fun read(add: (Gauge, Attributes, Long) -> Unit) {
-        for (topic in assigned) {
-            add(Gauge.PARTITIONS, topic.attributes, topic.partitions.toLong())
-            if (topic.partitions > 0) add(Gauge.LAG, topic.attributes, topic.lag)
+    private fun read(ages: MutableMap<Attributes, Long>, add: (Gauge, Attributes, Long) -> Unit) {
+        poll?.let { last ->
+            val age = clock() - last.at
+            for (attributes in topics.values) ages.merge(attributes, age, ::maxOf)
+            if (age < interval) for (topic in last.assigned) {
+                add(Gauge.PARTITIONS, topic.attributes, topic.partitions.toLong())
+                if (topic.partitions > 0) add(Gauge.LAG, topic.attributes, topic.lag)
+            }
         }
         for (topic in buffers.values) {
             add(Gauge.WAITING, topic.attributes, topic.messages)
@@ -384,7 +403,9 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
                 val observers = Gauge.entries.map {
                     meter!!.gaugeBuilder(it.label).ofLongs().setUnit(it.unit).setDescription(it.description).buildObserver()
                 }
-                meter!!.batchCallback({ guarded { observe(observers) } }, observers.first(), *observers.drop(1).toTypedArray())
+                val age = meter!!.gaugeBuilder("jpgmq.consumer.last_poll").setUnit("s")
+                    .setDescription("Longest time since a consumer last polled.").buildObserver()
+                meter.batchCallback({ guarded { observe(observers, age) } }, age, *observers.toTypedArray())
             }
         }
 
@@ -396,11 +417,13 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
             }
         }
 
-        private fun observe(observers: List<ObservableLongMeasurement>) {
+        private fun observe(observers: List<ObservableLongMeasurement>, age: ObservableDoubleMeasurement) {
+            val ages = LinkedHashMap<Attributes, Long>()
             val sums = LinkedHashMap<Pair<Gauge, Attributes>, Long>()
-            for (handle in handles) handle.get()?.read { gauge, attributes, value ->
+            for (handle in handles) handle.get()?.read(ages) { gauge, attributes, value ->
                 sums.merge(gauge to attributes, value, Long::plus)
             }
+            for ((attributes, nanos) in ages) guarded { age.record(nanos / 1e9, attributes) }
             for ((key, value) in sums) guarded { observers[key.first.ordinal].record(value, key.second) }
         }
     }

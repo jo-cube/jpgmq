@@ -46,6 +46,7 @@ which are still in development, so they can change with a later version.
 | `messaging.client.operation.duration` | s | operation, topic, group, error | How long a call took, as a histogram. |
 | `messaging.client.sent.messages` | {message} | operation, topic | Messages known to be stored. |
 | `messaging.client.consumed.messages` | {message} | topic, group | Messages that `poll` returned, also repeated ones. |
+| `jpgmq.consumer.last_poll` | s | topic, group | Time since the last poll attempt, including an attempt that is still blocked. |
 | `jpgmq.consumer.lag` | {message} | topic, group | Offsets between the next message for the application and the head at the last read. |
 | `jpgmq.consumer.partitions` | {partition} | topic, group | Partitions that the consumers of this process own. |
 | `jpgmq.send.buffer.messages` | {message} | topic | Messages accepted by `send` and not finished yet. |
@@ -55,12 +56,17 @@ which are still in development, so they can change with a later version.
 | `jpgmq.cleanup.messages` | {message} | cleanup operation, topic | Messages that were folded, expired or emptied. |
 | `jpgmq.cleanup.overdue_topics` | {topic} | | Topics whose cleanup is overdue by five minutes or failed, as of the last report. |
 
-Lag, partitions, buffer and overdue topics are gauges. Handles of one process
-with the same topic and group are added up. They end when `close` is called,
-even if it runs out of time.
+Last poll, partitions, lag, buffer messages and bytes, and overdue topics are
+gauges. For each topic and group, `last_poll` shows the **largest** elapsed
+time in this process. It starts on the first attempt. Further attempts during
+a long poll and deliveries from the local buffer restart the clock. At
+`maxPollInterval` that handle stops contributing partitions and lag. Its
+clock keeps running. Other gauge values add up across handles. All end at
+`close`, even if it runs out of time.
 
 | When this rises | Look at |
 |---|---|
+| `jpgmq.consumer.last_poll` approaching `maxPollInterval` | A stuck poll or slow processing. Check the pool, database waits and work between calls before partitions change hands. |
 | Duration of `publish` or `send` | Locks and disk of the database, the pool, a slow commit on a standby. |
 | Any `error.type` | The table below. |
 | Lag | More consumers up to the number of partitions, a larger poll, or the work between polls. A gauge that stands still can mean that nobody polls. |

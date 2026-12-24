@@ -32,7 +32,8 @@ import javax.sql.DataSource
 private val spanKeys = setOf("messaging.system.name", "messaging.operation.name", "messaging.operation.type",
     "messaging.destination.name", "messaging.consumer.group.name", "messaging.batch.message_count", "error.type")
 private val metricKeys = spanKeys - "messaging.batch.message_count" + "jpgmq.cleanup.operation"
-private val gauges = setOf("jpgmq.consumer.lag", "jpgmq.consumer.partitions", "jpgmq.send.buffer.messages",
+private const val LAST_POLL = "jpgmq.consumer.last_poll"
+private val gauges = setOf(LAST_POLL, "jpgmq.consumer.lag", "jpgmq.consumer.partitions", "jpgmq.send.buffer.messages",
     "jpgmq.send.buffer.size", "jpgmq.cleanup.overdue_topics")
 
 internal class TelemetryTest : CompactFixture() {
@@ -507,6 +508,64 @@ internal class TelemetryTest : CompactFixture() {
 
     private fun gauges() = seen.metrics().keys.filterTo(HashSet()) { it in gauges }
 
+    @Test fun `a stalled poll loses its partitions but remains the oldest until close`() {
+        var now = 0L
+        val config = ConsumerConfig("workers") { maxPollInterval = Duration.ofSeconds(2) }
+        fun age() = seen.metrics().getValue(LAST_POLL).doubleGaugeData.points.single().value
+        fun handle() = checkNotNull(Telemetry.open(seen.api, config.groupId)).also {
+            it.subscribed(listOf(topic), config.maxPollInterval.toNanos()) { now }
+        }
+        val positions = (0..3).associate { TopicPartition(topic, it) to Cursor(1, 0, head = 2) }
+        val stalled = handle()
+        val active = handle()
+        assertTrue(gauges().isEmpty())
+        stalled.polling()
+        stalled.positions(positions)
+        now = 1_999_999_999
+        assertEquals(1.999999999, age())
+        assertEquals(4L, seen.values("jpgmq.consumer.partitions").values.single())
+        assertEquals(8L, seen.values("jpgmq.consumer.lag").values.single())
+        now++
+        assertEquals(setOf(LAST_POLL), gauges())
+        active.polling()
+        active.positions(positions)
+        now += 250_000_000
+        assertEquals(2.25, age())
+        assertEquals(4L, seen.values("jpgmq.consumer.partitions").values.single())
+        assertEquals(8L, seen.values("jpgmq.consumer.lag").values.single())
+        stalled.close()
+        assertEquals(0.25, age())
+        active.close()
+        assertTrue(gauges().isEmpty())
+    }
+
+    @Test fun `a blocked fetch ages without another handoff`() {
+        var now = 0L
+        val gate = FetchGate(source)
+        gate.armed = false
+        val config = ConsumerConfig("workers")
+        checkNotNull(Telemetry.open(seen.api, config.groupId)).use { telemetry ->
+            val state = Consumption(gate, config, listOf(topic), telemetry = telemetry) { now }
+            state.fetch()
+            state.snapshot()
+            gate.armed = true
+            now = 1_000_000_000
+            val task = FutureTask { state.fetch() }
+            Thread.startVirtualThread(task)
+            try {
+                gate.entered.pass()
+                assertEquals(0.0, seen.metrics().getValue(LAST_POLL).doubleGaugeData.points.single().value)
+                assertEquals(4L, seen.values("jpgmq.consumer.partitions").values.single())
+                now += config.maxPollInterval.toNanos() + 1
+                assertEquals(setOf(LAST_POLL), gauges())
+            } finally {
+                gate.proceed.countDown()
+                task.get(5, SECONDS)
+                state.leave()
+            }
+        }
+    }
+
     @Test fun `consumers of one process are added up and leave one by one`() {
         publish(5)
         val first = consumer(telemetry = seen.api, limit = 2)
@@ -549,7 +608,7 @@ internal class TelemetryTest : CompactFixture() {
             Thread.startVirtualThread(read)
             assertEquals(listOf(mapOf("events" to 74L), mapOf("workers events" to 4L), mapOf("workers events" to 0L)), read.get(3, SECONDS))
             assertThrows(TimeoutException::class.java) { p.close(ZERO) }
-            assertEquals(setOf("jpgmq.consumer.partitions", "jpgmq.consumer.lag"), gauges())
+            assertEquals(setOf(LAST_POLL, "jpgmq.consumer.partitions", "jpgmq.consumer.lag"), gauges())
             c.wakeup()
             poll.get(5, SECONDS)
             assertThrows(TimeoutException::class.java) { c.close(ZERO) }
