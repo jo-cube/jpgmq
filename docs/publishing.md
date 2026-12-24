@@ -83,7 +83,7 @@ timeout cancels an in-flight commit. [Retry close before releasing the pool](pro
   rejection before retrying. A confirmed statement cancellation (`57014`)
   is a rejection. Roll back caller-owned transactions.
 - `WriteOutcome.UNKNOWN` includes a lost response, server termination,
-  failed offset decoding or a cancelled [standby wait](production.md).
+  failed offset decoding or a cancelled [standby wait](production.md#crash-and-failover).
   The primary may already have committed. Reconcile before retrying.
   jpgmq never retries a publication.
 - `PublishInterruptedException.pending` is null before admission. Otherwise

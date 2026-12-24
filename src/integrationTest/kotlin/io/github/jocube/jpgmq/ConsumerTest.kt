@@ -64,6 +64,33 @@ internal open class ConsumerTest : StorageFixture() {
         }
     }
 
+    @Test fun `reopening after a history change discards buffered records and fences old batches`() {
+        publish()
+        val old = consumer(limit = 1).use { c ->
+            c.commit(c.poll(ZERO))
+            publish(2)
+            val batch = c.poll(ZERO)
+            assertEquals(1L, batch.single().offset)
+            c.pause(listOf(TopicPartition(topic, 0)))
+            batch
+        }
+        // Model a promoted replica with just the acknowledged prefix, then reuse both offsets.
+        db.execute("""
+            DELETE FROM jpgmq.log_${topic.id} WHERE partition_id=0 AND base_offset=1;
+            UPDATE jpgmq.heads SET next_offset=1 WHERE topic_id=${topic.id} AND partition_id=0
+        """)
+        publish(3, bytes = 8)
+        consumer().use { c ->
+            assertThrows(CommitException::class.java) { c.commit(old) }
+            assertEquals(1L, saved())
+            val fresh = c.poll(ZERO)
+            assertEquals(listOf(1L, 2L, 3L), fresh.map { it.offset })
+            assertTrue(fresh.all { it.value!!.size == 8 })
+            c.commit(fresh)
+            assertEquals(4L, saved())
+        }
+    }
+
     @Test fun `buffered polls and duplicate commits are local and saving the prefix costs one statement`() {
         val pool = Intercept(source)
         publish(7)

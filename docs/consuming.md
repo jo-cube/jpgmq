@@ -71,7 +71,9 @@ batch tokens are retired. If unsaved deliveries were discarded, `commit()`
 fails until a successful poll establishes a new delivery position. A read
 timeout cannot do that. With nothing outstanding, a bare commit is local.
 
-After a crash, use topic, partition and offset to recognize repeats.
+Within one database history, use topic, partition and offset to recognize
+repeats. See [crash and failover](production.md#crash-and-failover) before
+reusing offsets after promotion.
 
 ## Changing members
 
