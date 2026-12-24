@@ -178,13 +178,12 @@ ACCESS SHARE locks when retrying a suspected log hole. A reader also
 needs SELECT on floors and the topic's latest table. Omit
 cleanup rights if another trusted process runs maintenance. Only grant
 that role to trusted applications. It can truncate live data directly
-and modify retained state. Use a separate role with SELECT and only
-the inspection functions for read-only access. The inspection functions
-run with invoker rights and need SELECT on topics, floors, log parents
-and latest tables.
+and modify retained state. People and monitors get the
+[read-only role](#a-read-only-role) instead.
 
 The role needs UPDATE on one groups column to lock the group. Identity
-columns need no explicit sequence grants. The example includes optional inspection of messages and compaction. Grant access to application tables used in effects separately.
+columns need no explicit sequence grants. Grant access to application
+tables used in effects separately.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;
@@ -196,6 +195,8 @@ GRANT UPDATE(next_offset, first_append) ON jpgmq.heads TO jpgmq_app;
 
 -- Consume
 GRANT SELECT ON jpgmq.floors TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.find_topic,
+    jpgmq.offsets_for_times(text, integer[], timestamptz[]) TO jpgmq_app;
 GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
 GRANT SELECT, INSERT(group_id, member_id, topics, lease_until), DELETE,
     UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
@@ -204,6 +205,7 @@ GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, sta
     ON jpgmq.assignments TO jpgmq_app;
 
 -- Clean up
+GRANT SELECT ON jpgmq.cleanup TO jpgmq_app;
 GRANT EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.can_clean, jpgmq.next_rest, jpgmq.rest_delay TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
@@ -217,18 +219,10 @@ GRANT UPDATE(seen_waiting, rest_factor, last_fold, first_segment, write_segment,
     marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at, ends) ON jpgmq.segments TO jpgmq_app;
 
--- Inspect
-GRANT SELECT ON jpgmq.cleanup, jpgmq.compaction, jpgmq.consumer_lag TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
-    jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
-    jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text) TO jpgmq_app;
-
 DO $$
 DECLARE t record;
 BEGIN
-    FOR t IN SELECT id, name, slots, cleanup_policy FROM jpgmq.topics LOOP
-        EXECUTE format('GRANT SELECT ON jpgmq.%I TO jpgmq_app', CASE WHEN length(t.name)<=54
-            THEN 'messages_'||t.name ELSE 'messages_'||left(t.name,53-length(t.id::text))||'$'||t.id END);
+    FOR t IN SELECT id, slots, cleanup_policy FROM jpgmq.topics LOOP
         IF t.cleanup_policy <> 'DELETE' THEN
             EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON jpgmq.latest_%s TO jpgmq_app', t.id);
         END IF;
@@ -238,6 +232,39 @@ BEGIN
         FOR i IN 0..t.slots - 1 LOOP
             EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);
         END LOOP;
+    END LOOP;
+END $$;
+```
+
+### A read-only role
+
+This role can use every view and function for [looking inside](looking-inside.md)
+and change nothing. It can read all stored messages. The functions run with
+the rights of their caller. Repeat the DO block for later topics. An
+application that looks inside as well can be granted this role.
+
+```sql
+GRANT USAGE ON SCHEMA jpgmq TO jpgmq_reader;
+GRANT SELECT ON jpgmq.topics, jpgmq.heads, jpgmq.floors TO jpgmq_reader;
+GRANT SELECT ON jpgmq.topic_overview, jpgmq.partitions, jpgmq.consumer_lag,
+    jpgmq.cleanup, jpgmq.compaction TO jpgmq_reader;
+GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
+    jpgmq.find_topic, jpgmq.find_key, jpgmq.read_messages,
+    jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
+    jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text),
+    jpgmq.message_at, jpgmq.latest_messages, jpgmq.messages_since,
+    jpgmq.offsets_for_times(text, integer[], timestamptz[]),
+    jpgmq.offsets_for_times(text, timestamptz, integer) TO jpgmq_reader;
+
+DO $$
+DECLARE t record;
+BEGIN
+    FOR t IN SELECT id, name, cleanup_policy FROM jpgmq.topics LOOP
+        EXECUTE format('GRANT SELECT ON jpgmq.log_%s, jpgmq.%I TO jpgmq_reader', t.id, CASE WHEN length(t.name)<=54
+            THEN 'messages_'||t.name ELSE 'messages_'||left(t.name,53-length(t.id::text))||'$'||t.id END);
+        IF t.cleanup_policy <> 'DELETE' THEN
+            EXECUTE format('GRANT SELECT ON jpgmq.latest_%s TO jpgmq_reader', t.id);
+        END IF;
     END LOOP;
 END $$;
 ```

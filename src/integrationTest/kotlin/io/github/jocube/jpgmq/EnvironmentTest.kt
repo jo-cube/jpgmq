@@ -50,14 +50,7 @@ internal class EnvironmentTest : StorageFixture() {
                     due()
                     repeat(6) { assertEquals(topic.id, maintain(app)) }
                     assertEquals("", scalar("SELECT coalesce(last_error,'') FROM jpgmq.topics WHERE name='state'"))
-                    app.connection.use { c ->
-                        c.createStatement().use { s ->
-                            for (table in listOf("compaction WHERE forgotten_to=1 AND live_keys=1 AND pending=0",
-                                "messages_state", "latest_value('state','a')", "messages_for_key('state','a'::bytea)")) {
-                                s.executeQuery("SELECT count(*) FROM jpgmq.$table").use { r -> r.next(); assertEquals(1, r.getInt(1)) }
-                            }
-                        }
-                    }
+                    assertEquals("1/1/0", scalar("SELECT forgotten_to||'/'||live_keys||'/'||pending FROM jpgmq.compaction"))
                     consumer(app, name).use { reader ->
                         reader.poll(ZERO)
                         reader.seekToBeginning(TopicPartition(topic, 0)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
@@ -92,6 +85,59 @@ internal class EnvironmentTest : StorageFixture() {
         } finally {
             db.executeAsAdmin("DROP OWNED BY $role; DROP ROLE $role")
         }
+    }
+
+    @Test fun `the documented read only role can use every lookup and view and change nothing`() {
+        val role = db.name + "_reader"
+        val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
+        val grants = guide.substringAfter("### A read-only role").substringAfter("```sql").substringBefore("```").replace("jpgmq_reader", role)
+        val topics = listOf(topic) + listOf(CleanupPolicy.COMPACT, CleanupPolicy.COMPACT_DELETE).map { policy ->
+            create(TopicConfig("a".repeat(50) + policy, 1) { cleanupPolicy = policy })
+        }
+        for (t in topics) {
+            topic = t
+            Publisher(source).use { p -> p.publish(List(3) { PublishRecord(t, null, "a".toByteArray()) }) }
+            if (t.compacted) {
+                db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
+                rotate()
+                assertEquals(t.id, maintain(source))
+                Publisher(source).use { p -> p.publish(PublishRecord(t, null, "a".toByteArray())) }
+            }
+        }
+        db.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA jpgmq FROM PUBLIC")
+        db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
+        try {
+            db.execute(grants)
+            val internal = setOf("expand_messages", "read_messages", "find_key")
+            val calls = listOf("message_at('%s',%p,%n)", "latest_messages('%s',9)", "latest_messages('%s',9,%p)",
+                "messages_since('%s','-infinity',9)", "messages_since('%s','-infinity',9,%p)",
+                "offsets_for_times('%s','-infinity')", "offsets_for_times('%s','{0}'::int[],'{-infinity}'::timestamptz[])",
+                "messages_for_key('%s','a')", "messages_for_key('%s','a'::bytea,%p)", "latest_value('%s','a')", "latest_value('%s','a'::bytea)")
+            assertEquals(db.query("SELECT DISTINCT proname FROM pg_proc WHERE proretset AND pronamespace='jpgmq'::regnamespace").toSet(),
+                calls.map { it.substringBefore('(') }.toSet() + internal)
+            source.connection.use { c ->
+                fun count(sql: String) = c.strings("SELECT count(*) FROM jpgmq.$sql").single()!!.toInt()
+                val places = topics.map { t -> c.strings("SELECT partition||','||(head-1) FROM jpgmq.partitions WHERE topic_id=${t.id} AND messages>0").single()!!.split(',') }
+                c.createStatement().use { it.execute("SET ROLE $role") }
+                for ((t, place) in topics.zip(places)) for (call in calls) {
+                    val sql = call.replace("%s", t.config.name).replace("%p", place[0]).replace("%n", place[1])
+                    assertTrue(count(sql) > 0, sql)
+                }
+                val views = c.strings("SELECT quote_ident(viewname) FROM pg_views WHERE schemaname='jpgmq'")
+                assertEquals(8, views.size)
+                for (view in views) assertTrue(count(view!!) >= if (view == "consumer_lag") 0 else 1, view)
+                for (change in listOf("UPDATE jpgmq.topics SET partitions=1", "DELETE FROM jpgmq.floors", "TRUNCATE jpgmq.log_1",
+                    "INSERT INTO jpgmq.groups(name) VALUES ('x')", "UPDATE jpgmq.heads SET next_offset=0")) {
+                    assertEquals("42501", assertThrows(java.sql.SQLException::class.java, { c.createStatement().use { it.execute(change) } }, change).sqlState)
+                }
+                // The cleaner looks at its rights first and does nothing.
+                db.execute("UPDATE jpgmq.topics SET next_run='-infinity'")
+                fun state() = db.query("SELECT t::text FROM jpgmq.topics t UNION ALL SELECT c::text FROM jpgmq.cleanup_clock c ORDER BY 1")
+                val before = state()
+                c.createStatement().use { it.execute(MANUAL_PASS) }
+                assertEquals(before, state())
+            }
+        } finally { db.executeAsAdmin("DROP OWNED BY $role; DROP ROLE $role") }
     }
 
     @Test fun `a failed restore cannot replace the original database outcome`() {

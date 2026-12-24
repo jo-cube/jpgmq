@@ -54,6 +54,14 @@ internal class OverviewTest : StorageFixture() {
         """))
     }
 
+    @Test fun `every statement of the guide runs`() {
+        val prices = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+        val blocks = java.nio.file.Files.readString(java.nio.file.Path.of("docs/looking-inside.md"))
+            .split("```sql").drop(1).map { it.substringBefore("```").replace("log_3 ", "log_${prices.id} ") }
+        assertEquals(8, blocks.size)
+        source.connection.use { c -> for (block in blocks) c.createStatement().use { it.execute(block) } }
+    }
+
     @Test fun `lag shows a group that stands before messages which no longer exist`() {
         publish(3)
         consumer(limit = 1).use { it.commit(it.poll(Duration.ZERO)) }

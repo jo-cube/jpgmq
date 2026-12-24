@@ -94,79 +94,285 @@ EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN
 END
 $$;
 
-CREATE FUNCTION jpgmq.expand_messages(
-    p integer, base bigint, stamp timestamptz, keys bytea[], vals bytea[], fields text[]
-) RETURNS TABLE (
+-- What every view and lookup returns for one message.
+CREATE TYPE jpgmq.message AS (
     partition integer, "offset" bigint, "time" timestamptz,
     key text, value text, key_bytes bytea, value_bytes bytea, headers json
-) IMMUTABLE PARALLEL SAFE LANGUAGE sql AS $$
+);
+
+CREATE FUNCTION jpgmq.expand_messages(
+    p integer, base bigint, stamp timestamptz, keys bytea[], vals bytea[], fields text[]
+) RETURNS SETOF jpgmq.message IMMUTABLE PARALLEL SAFE LANGUAGE sql AS $$
     SELECT p, base + r.n - 1, stamp,
            jpgmq.utf8(r.k), jpgmq.utf8(r.v), r.k, r.v, r.h::json
     FROM unnest(keys, vals, fields) WITH ORDINALITY r(k, v, h, n)
 $$;
 
-CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted bytea, in_partition integer DEFAULT NULL)
-RETURNS TABLE (
-    partition integer, "offset" bigint, "time" timestamptz,
-    key text, value text, key_bytes bytea, value_bytes bytea, headers json
-) STABLE LANGUAGE plpgsql AS $$
+-- Every lookup starts here. A mistake is an error, so an empty answer
+-- always means that no such message is stored.
+--
+-- TRUNCATE ignores snapshots. A lookup whose snapshot is older than a fold
+-- would miss the folded message in latest, and in the log too once its
+-- table was emptied. So the lookups are VOLATILE and read the floors, the
+-- latest values and the log in one statement. PostgreSQL then takes a new
+-- snapshot after it has locked all of them. The stricter isolation levels
+-- keep their old snapshot.
+CREATE FUNCTION jpgmq.find_topic(topic_name text, parts integer[]) RETURNS jpgmq.topics
+LANGUAGE plpgsql AS $$
 DECLARE
     topic jpgmq.topics;
-    candidates text;
-    history text := '';
+    unknown integer;
 BEGIN
-    SELECT * INTO STRICT topic FROM jpgmq.topics WHERE name = topic_name;
-    IF topic.key_lookup THEN
-        -- Keep the candidate scan coverable by the primary key. Never trust a print alone.
-        candidates := format('WITH hits AS MATERIALIZED (
-            SELECT partition_id, last_offset, slot FROM jpgmq.log_%s
-            WHERE ($2 IS NULL OR partition_id = $2) AND $3 = ANY(key_prints)
-        ) SELECT l.* FROM hits JOIN jpgmq.log_%s l USING (partition_id, last_offset, slot)', topic.id, topic.id);
-    ELSE
-        candidates := format('SELECT * FROM jpgmq.log_%s WHERE ($2 IS NULL OR partition_id = $2)', topic.id);
+    SELECT * INTO topic FROM jpgmq.topics WHERE name = topic_name;
+    IF NOT FOUND THEN
+        RAISE undefined_object USING MESSAGE = format('Topic %L not found', topic_name);
     END IF;
-    IF topic.cleanup_policy <> 'DELETE' THEN
-        history := format('
-            AND l.base_offset >= (SELECT compacted_to FROM jpgmq.floors
-                WHERE topic_id=%1$s AND partition_id=l.partition_id)
-            UNION ALL
-            SELECT v.partition_id, v.record_offset, v.appended_at,
-                   jpgmq.utf8(v.key), jpgmq.utf8(v.value), v.key, v.value, v.headers::json
-            FROM jpgmq.latest_%1$s v JOIN jpgmq.floors f ON f.topic_id=%1$s AND f.partition_id=v.partition_id
-            WHERE ($2 IS NULL OR v.partition_id=$2) AND v.key_hash=substr(sha256($1),1,16)
-              AND v.key=$1 AND v.record_offset<f.compacted_to',topic.id);
+    SELECT p INTO unknown FROM unnest(parts) p WHERE p NOT BETWEEN 0 AND topic.partitions - 1 LIMIT 1;
+    IF FOUND THEN
+        RAISE invalid_parameter_value USING MESSAGE =
+            format('Topic %L has partitions 0 to %s, not %s', topic_name, topic.partitions - 1, unknown);
     END IF;
-    RETURN QUERY EXECUTE format('
-        SELECT m.* FROM (%s) l
-        CROSS JOIN LATERAL jpgmq.expand_messages(l.partition_id, l.base_offset, l.appended_at, l.keys, l.vals, l.headers) m
-        WHERE m.key_bytes = $1 %s', candidates, history)
-    USING wanted, in_partition, ((crc32c(wanted) + 2147483648) % 4294967296 - 2147483648)::integer;
+    IF topic.cleanup_policy <> 'DELETE' AND
+        current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
+        RAISE feature_not_supported USING
+            MESSAGE = 'Looking inside a compacted topic requires READ COMMITTED isolation',
+            HINT = 'A table emptied after an older snapshot would hide stored messages.';
+    END IF;
+    RETURN topic;
 END
 $$;
 
+-- Both lookups by key. Walk each partition from its end. With key lookup
+-- the walk stays in the primary key and opens only rows with a matching
+-- print. Never trust a print alone. The planner would rather read whole
+-- tables, because it does not know that rows lie in the order of offsets.
+CREATE FUNCTION jpgmq.find_key(topic_name text, wanted bytea, in_partition integer, per_partition integer)
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql
+SET jit = off SET enable_seqscan = off SET enable_bitmapscan = off AS $$
+DECLARE
+    topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
+    kept text := 'WHERE partition_id=h.partition_id AND last_offset>=coalesce(f.compacted_to,0)';
+    rows text := format('(SELECT * FROM jpgmq.log_%s %s) l', topic.id, kept);
+    retained text := '';
+BEGIN
+    IF wanted IS NULL THEN
+        RAISE null_value_not_allowed USING MESSAGE = 'Give a key. A message without one has nothing to look up';
+    END IF;
+    IF topic.key_lookup THEN
+        rows := format('(
+            SELECT last_offset, slot FROM jpgmq.log_%1$s %2$s AND $4=ANY(key_prints)
+        ) hit JOIN jpgmq.log_%1$s l
+            ON l.partition_id=h.partition_id AND l.last_offset=hit.last_offset AND l.slot=hit.slot', topic.id, kept);
+    END IF;
+    IF topic.cleanup_policy <> 'DELETE' THEN
+        retained := format('UNION ALL
+            SELECT v.partition_id, v.record_offset, v.appended_at,
+                   jpgmq.utf8(v.key), jpgmq.utf8(v.value), v.key, v.value, v.headers::json
+            FROM jpgmq.latest_%s v
+            WHERE v.partition_id=h.partition_id AND v.key_hash=substr(sha256($1),1,16)
+              AND v.key=$1 AND v.record_offset<f.compacted_to', topic.id);
+    END IF;
+    RETURN QUERY EXECUTE format('
+        SELECT found.* FROM jpgmq.heads h LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+        CROSS JOIN LATERAL (
+            SELECT * FROM ((
+                SELECT m.* FROM %2$s
+                CROSS JOIN LATERAL jpgmq.expand_messages(l.partition_id,l.base_offset,l.appended_at,l.keys,l.vals,l.headers) m
+                WHERE m.key_bytes=$1 ORDER BY l.last_offset DESC, m."offset" DESC LIMIT $3
+            ) %3$s) hits ORDER BY "offset" DESC LIMIT $3
+        ) found
+        WHERE h.topic_id=%1$s AND ($2 IS NULL OR h.partition_id=$2)
+        ORDER BY partition, "offset"',
+        topic.id, rows, retained)
+    USING wanted, in_partition, per_partition, ((crc32c(wanted) + 2147483648) % 4294967296 - 2147483648)::integer;
+END
+$$;
+
+CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted bytea, in_partition integer DEFAULT NULL)
+RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.find_key(topic_name, wanted, in_partition, NULL)
+$$;
+
 CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted text, in_partition integer DEFAULT NULL)
-RETURNS TABLE (
-    partition integer, "offset" bigint, "time" timestamptz,
-    key text, value text, key_bytes bytea, value_bytes bytea, headers json
-) STABLE LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.messages_for_key(topic_name, convert_to(wanted, 'UTF8'), in_partition)
+RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), in_partition, NULL)
 $$;
 
 CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted bytea)
-RETURNS TABLE (
-    partition integer, "offset" bigint, "time" timestamptz,
-    key text, value text, key_bytes bytea, value_bytes bytea, headers json
-) STABLE LANGUAGE sql AS $$
-    SELECT DISTINCT ON (m.partition) m.* FROM jpgmq.messages_for_key(topic_name, wanted) m
-    ORDER BY m.partition, m."offset" DESC
+RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.find_key(topic_name, wanted, NULL, 1)
 $$;
 
 CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted text)
-RETURNS TABLE (
-    partition integer, "offset" bigint, "time" timestamptz,
-    key text, value text, key_bytes bytea, value_bytes bytea, headers json
-) STABLE LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.latest_value(topic_name, convert_to(wanted, 'UTF8'))
+RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
+    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), NULL, 1)
+$$;
+
+-- The one reader behind the lookups by offset, age and time. It reads
+-- forwards from a start per partition, or backwards from the heads if there
+-- are no starts. Rows are chosen by their narrow columns first and
+-- only the messages returned are unpacked. Offsets have no gaps from the
+-- floor on, so the range on last_offset bounds the rows read there.
+-- A row holds at most 500 messages.
+CREATE FUNCTION jpgmq.read_messages(topic jpgmq.topics, parts integer[], starts bigint[], amount integer, by_time boolean)
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET jit = off AS $$
+DECLARE
+    backwards boolean := starts IS NULL;
+    direction text := CASE WHEN backwards THEN 'DESC' ELSE 'ASC' END;
+    ordering text := format(CASE WHEN by_time THEN '"time" %1$s, ' ELSE '' END || 'partition, "offset" %1$s', direction);
+    retained text := '';
+    contents text := '';
+BEGIN
+    IF amount IS NULL OR amount < 0 THEN
+        RAISE invalid_parameter_value USING MESSAGE = 'Give the number of messages, zero or more';
+    END IF;
+    IF topic.cleanup_policy <> 'DELETE' THEN
+        retained := format('UNION ALL (
+            SELECT -1, record_offset, record_offset, appended_at FROM jpgmq.latest_%s
+            WHERE partition_id=b.p AND record_offset>=b.low AND record_offset<b.floor
+            ORDER BY record_offset %s LIMIT $3)', topic.id, direction);
+        contents := format('UNION ALL
+            SELECT v.partition_id, v.record_offset, v.appended_at,
+                   jpgmq.utf8(v.key), jpgmq.utf8(v.value), v.key, v.value, v.headers::json
+            FROM picked k CROSS JOIN LATERAL (
+                SELECT * FROM jpgmq.latest_%s
+                WHERE k.slot=-1 AND partition_id=k.partition AND record_offset=k."offset" LIMIT 1
+            ) v', topic.id);
+    END IF;
+    RETURN QUERY EXECUTE format('
+        WITH bounds AS (
+            SELECT h.partition_id AS p, f.compacted_to AS floor,
+                   CASE WHEN $4 THEN 0 ELSE least(w.start,h.next_offset) END AS low,
+                   greatest(f.compacted_to,CASE WHEN $4 THEN h.next_offset-$3 ELSE least(w.start,h.next_offset) END) AS dense
+            FROM unnest($1,$2) w(p,start)
+            JOIN jpgmq.heads h ON h.topic_id=%1$s AND h.partition_id=w.p
+            LEFT JOIN jpgmq.floors f ON f.topic_id=%1$s AND f.partition_id=w.p
+        ), entries AS (
+            SELECT b.p AS partition, r.slot, greatest(r.first,b.low) AS first, r.last AS "offset", r.stamp AS "time"
+            FROM bounds b CROSS JOIN LATERAL ((
+                SELECT slot::integer AS slot, base_offset AS first, last_offset AS last, appended_at AS stamp
+                FROM jpgmq.log_%1$s
+                WHERE partition_id=b.p AND last_offset>=b.dense AND last_offset<b.dense+$3+500
+                ORDER BY last_offset %2$s LIMIT $3) %3$s
+            ) r
+        ), sized AS (
+            SELECT *, sum("offset"-first+1) OVER (ORDER BY %5$s ROWS UNBOUNDED PRECEDING)::bigint AS total
+            FROM entries
+        ), picked AS (
+            SELECT partition, slot, "offset",
+                   CASE WHEN $4 THEN first+greatest(0,total-$3) ELSE first END AS a,
+                   CASE WHEN $4 THEN "offset" ELSE "offset"-greatest(0,total-$3) END AS z
+            FROM sized WHERE total-("offset"-first+1) < $3
+        )
+        SELECT m.* FROM picked k
+        CROSS JOIN LATERAL (
+            SELECT * FROM jpgmq.log_%1$s
+            WHERE partition_id=k.partition AND last_offset=k."offset" AND slot=k.slot LIMIT 1
+        ) l
+        CROSS JOIN LATERAL jpgmq.expand_messages(l.partition_id,l.base_offset,l.appended_at,l.keys,l.vals,l.headers) m
+        WHERE m."offset" BETWEEN k.a AND k.z %4$s
+        ORDER BY %5$s', topic.id, direction, retained, contents, ordering)
+    USING parts, starts, amount, backwards;
+END
+$$;
+
+CREATE FUNCTION jpgmq.message_at(topic_name text, in_partition integer, wanted bigint)
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+DECLARE
+    topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
+BEGIN
+    IF in_partition IS NULL OR wanted IS NULL OR wanted < 0 THEN
+        RAISE invalid_parameter_value USING MESSAGE = 'Give a partition and an offset, zero or more';
+    END IF;
+    RETURN QUERY SELECT * FROM jpgmq.read_messages(topic, ARRAY[in_partition], ARRAY[wanted], 1, false) m
+        WHERE m."offset" = wanted;
+END
+$$;
+
+CREATE FUNCTION jpgmq.latest_messages(topic_name text, amount integer, in_partition integer DEFAULT NULL)
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+DECLARE
+    topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
+BEGIN
+    RETURN QUERY SELECT * FROM jpgmq.read_messages(topic,
+        CASE WHEN in_partition IS NULL THEN ARRAY(SELECT generate_series(0, topic.partitions - 1))
+             ELSE ARRAY[in_partition] END, NULL, amount, in_partition IS NULL);
+END
+$$;
+
+-- Halve the offsets of every partition until one place is left where the
+-- time passes from before the wanted one to at or after it. Times rise with
+-- the offsets because a row takes its time while holding its head. If the
+-- clock was set back there can be several such places. Each round at least
+-- halves what is left, whatever it finds, so the search always ends.
+CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, parts integer[], times timestamptz[])
+RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE plpgsql SET jit = off AS $$
+DECLARE
+    topic jpgmq.topics := jpgmq.find_topic(topic_name, parts);
+    beginning text := 'f.expired_to';
+    retained text := '';
+BEGIN
+    IF array_position(parts, NULL) IS NOT NULL OR array_position(times, NULL) IS NOT NULL
+        OR cardinality(parts) <> cardinality(times) THEN
+        RAISE invalid_parameter_value USING MESSAGE = 'Give a time for every partition';
+    END IF;
+    IF topic.cleanup_policy = 'DELETE' THEN
+        beginning := format('coalesce((SELECT base_offset FROM jpgmq.log_%s
+            WHERE partition_id=w.p ORDER BY last_offset LIMIT 1),h.next_offset)', topic.id);
+    ELSE
+        retained := format('(SELECT record_offset AS first, record_offset AS last, appended_at AS stamp
+            FROM jpgmq.latest_%s
+            WHERE partition_id=s.p AND record_offset>=(s.low+s.high)/2 AND record_offset<s.floor
+            ORDER BY record_offset LIMIT 1) UNION ALL', topic.id);
+    END IF;
+    RETURN QUERY EXECUTE format('
+        WITH RECURSIVE search AS (
+            SELECT w.p, w.wanted, f.compacted_to AS floor, %2$s AS low, h.next_offset AS high,
+                   NULL::bigint AS found, NULL::timestamptz AS stamp
+            FROM unnest($1,$2) w(p,wanted)
+            JOIN jpgmq.heads h ON h.topic_id=%1$s AND h.partition_id=w.p
+            LEFT JOIN jpgmq.floors f ON f.topic_id=%1$s AND f.partition_id=w.p
+            UNION ALL
+            SELECT s.p, s.wanted, s.floor,
+                   CASE WHEN r.stamp<s.wanted THEN r.last+1 ELSE s.low END,
+                   CASE WHEN r.stamp<s.wanted THEN s.high ELSE least(r.first,(s.low+s.high)/2) END,
+                   CASE WHEN r.stamp<s.wanted THEN s.found ELSE r.first END,
+                   CASE WHEN r.stamp<s.wanted THEN s.stamp ELSE r.stamp END
+            FROM search s LEFT JOIN LATERAL (
+                SELECT * FROM (%3$s (
+                    SELECT base_offset AS first, last_offset AS last, appended_at AS stamp FROM jpgmq.log_%1$s
+                    WHERE partition_id=s.p AND last_offset>=greatest((s.low+s.high)/2,s.floor)
+                    ORDER BY last_offset LIMIT 1
+                )) next ORDER BY last LIMIT 1
+            ) r ON true
+            WHERE s.low<s.high
+        )
+        SELECT p, found, stamp FROM search WHERE low>=high ORDER BY p', topic.id, beginning, retained)
+    USING parts, times;
+END
+$$;
+
+CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, wanted timestamptz, in_partition integer DEFAULT NULL)
+RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE sql AS $$
+    SELECT o.* FROM (
+        SELECT CASE WHEN in_partition IS NULL
+            THEN ARRAY(SELECT generate_series(0, (jpgmq.find_topic(topic_name, NULL)).partitions - 1))
+            ELSE ARRAY[in_partition] END AS parts
+    ) p CROSS JOIN LATERAL jpgmq.offsets_for_times(topic_name, parts, array_fill(wanted, ARRAY[cardinality(parts)])) o
+$$;
+
+-- The locks of the first statement last until the end of the transaction,
+-- so no table can be emptied between the search and the reading.
+CREATE FUNCTION jpgmq.messages_since(topic_name text, since timestamptz, amount integer, in_partition integer DEFAULT NULL)
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+DECLARE
+    parts integer[];
+    starts bigint[];
+BEGIN
+    SELECT coalesce(array_agg(o.partition),'{}'), coalesce(array_agg(o."offset"),'{}') INTO parts, starts
+    FROM jpgmq.offsets_for_times(topic_name, since, in_partition) o WHERE o."offset" IS NOT NULL;
+    RETURN QUERY SELECT * FROM jpgmq.read_messages(jpgmq.find_topic(topic_name, NULL), parts, starts, amount, in_partition IS NULL);
+END
 $$;
 
 CREATE VIEW jpgmq.compaction AS

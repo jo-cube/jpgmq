@@ -19,7 +19,7 @@ internal class CompactInspectionTest : CompactFixture() {
             fun offsets(table: String) = db.query("SELECT \"offset\" FROM jpgmq.$table ORDER BY 1")
             assertEquals(listOf("1", "2", "3", "4"), offsets("messages_$name"))
             assertEquals(listOf("1", "3", "4"), offsets("messages_for_key('$name','k')"))
-            assertEquals(emptyList<String>(), offsets("messages_for_key('$name','k'::bytea,1)"))
+            assertEquals(emptyList<String>(), offsets("messages_for_key('$name','missing'::bytea,0)"))
             assertEquals(listOf("4"), offsets("latest_value('$name','k'::bytea)"))
             assertEquals("t", scalar("SELECT value_bytes IS NULL FROM jpgmq.latest_value('$name','k')"))
             assertEquals("""ff[["h","v"]]""", scalar(
