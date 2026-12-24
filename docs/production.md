@@ -166,7 +166,7 @@ GRANT SELECT ON jpgmq.topics, jpgmq.heads TO jpgmq_app;
 
 -- Publish
 GRANT EXECUTE ON FUNCTION jpgmq.check_publish(bigint, integer) TO jpgmq_app;
-GRANT UPDATE(next_offset) ON jpgmq.heads TO jpgmq_app;
+GRANT UPDATE(next_offset, first_append) ON jpgmq.heads TO jpgmq_app;
 
 -- Consume
 GRANT SELECT ON jpgmq.floors TO jpgmq_app;
@@ -178,13 +178,15 @@ GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, sta
     ON jpgmq.assignments TO jpgmq_app;
 
 -- Clean up
-GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint, integer) TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint, integer, boolean, bigint[]),
+    jpgmq.can_clean, jpgmq.next_rest TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
     jpgmq.next_expiry, jpgmq.expire_prefix TO jpgmq_app;
 GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live_keys,
     marker_seen_to, marker_seen_at, fold_error, fold_failures, fold_retry_at) ON jpgmq.floors TO jpgmq_app;
-GRANT UPDATE(segment, segment_start) ON jpgmq.heads TO jpgmq_app;
-GRANT UPDATE(first_segment, write_segment, next_partition, opened_at, next_run,
+GRANT UPDATE(segment, segment_start, first_append) ON jpgmq.heads TO jpgmq_app;
+GRANT SELECT, UPDATE(rest_until, looked_at, reported_at) ON jpgmq.cleanup_clock TO jpgmq_app;
+GRANT UPDATE(seen_waiting, rest_factor, first_segment, write_segment, next_partition, opened_at, next_run,
     last_attempt, error_since, expiry_due, last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
     marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;

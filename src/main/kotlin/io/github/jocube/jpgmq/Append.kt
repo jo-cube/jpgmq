@@ -104,7 +104,8 @@ internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots:
     val bases = if (multiplePartitions) "(SELECT DISTINCT ON (p) * FROM moved)" else "moved"
     return """
         WITH want(p,n) AS ($want), moved AS (
-            UPDATE jpgmq.heads h SET next_offset = h.next_offset + w.n
+            UPDATE jpgmq.heads h SET next_offset = h.next_offset + w.n,
+                first_append = coalesce(h.first_append, clock_timestamp())
             FROM want w
             WHERE h.topic_id = $id AND h.partition_id = w.p
             RETURNING h.partition_id AS p, h.next_offset - w.n AS base, h.segment

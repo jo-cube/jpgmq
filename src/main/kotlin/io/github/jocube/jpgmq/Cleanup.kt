@@ -148,24 +148,19 @@ internal fun automaticCleanup(source: DataSource, registry: CleanupRegistry = cl
         null
     }
 
-// Per-worker feedback. The server still owns row budgets, retry times
-// and every decision about which offsets it is safe to clean.
+// Only transport and permission backoff are local. The database owns the pace.
 internal class CleanupSchedule(
     private val goalMillis: Int = 250,
-    private val rest: Int = 10,
     private val timeout: Duration = Duration.ofSeconds(2),
     private val clock: () -> Long = System::nanoTime,
-    private val pass: (DataSource, Long, Duration, Int) -> CleanupPass? = ::cleanupPass,
+    private val pass: (DataSource, Long, Duration, Int, Boolean, Set<Long>) -> CleanupPass = ::cleanupPass,
     private val warn: (String) -> Unit = { LoggerFactory.getLogger(Maintenance::class.java).warn(it) },
 ) {
     private var after = 0L
-    private val backlog = mutableMapOf<Long, Double>()
+    private val refused = mutableMapOf<Long, Long>()
     private var denied = false
-    private var reportAt = clock() + REPORT
     private var retryAt = clock()
     private var unavailable = false
-    private val warned = mutableSetOf<Long>()
-    private var multiplier = rest
 
     fun startDelay(): Long = jitter(1000, 5000)
 
@@ -175,31 +170,18 @@ internal class CleanupSchedule(
         val limit = config?.requestTimeout ?: timeout
         val idle = config?.interval?.toNanos() ?: jitter(4000, 6000)
         try {
-            if (started - reportAt >= 0 && !denied) {
-                reportAt = started + REPORT
-                warned.clear()
-                try { report(source, limit) } catch (_: Retired) { return idle } catch (error: Exception) {
-                    // Inspection grants are independent of the right to clean.
-                    warning("Cannot inspect jpgmq.cleanup. Check SELECT permission and connectivity. ${error.message}")
-                }
-                return restAfter(started)
-            }
-            val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis)
-            if (step != null) {
-                after = step.id
-                if (step.failure?.startsWith("42501") == true) return missingRights()
-                if (step.failure != null && warned.add(step.id)) {
-                    warning("Cleanup failed for topic ${step.id}. Check jpgmq.cleanup. ${step.failure}")
-                }
-                step.waiting?.let { pending ->
-                    val previous = backlog.put(step.id, pending)
-                    multiplier = if (previous != null && pending > previous) maxOf(1, multiplier / 2) else rest
-                }
-            }
+            refused.values.removeIf { started - it >= 0 }
+            val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis,
+                config == null, refused.keys)
+            step.diagnostics.forEach(::warning)
+            if (step.denied) return missingRights()
             denied = false
             unavailable = false
-            if (step == null) return idle
-            return if (config == null) restAfter(started) else 0
+            after = step.id ?: return idle
+            if (step.failure?.startsWith("42501") == true) {
+                refused[after] = clock() + jitter(240000, 360000)
+            }
+            return (step.restMillis * 1_000_000).toLong()
         } catch (error: Exception) {
             if (error is Retired) return idle
             if (error is SQLException && error.sqlState == "42501") return missingRights()
@@ -217,31 +199,9 @@ internal class CleanupSchedule(
         return delay
     }
 
-    private fun restAfter(start: Long) = maxOf(1_000_000L, (clock() - start) * multiplier)
-
     private fun warning(message: String) {
         runCatching { warn(message) }
     }
 
-    private fun report(source: DataSource, limit: Duration) {
-        TimedSource(source, limit).borrow { c ->
-            c.prepareStatement("""
-                SELECT topic, work, overdue_since, status, pending, blocked_on, last_error
-                FROM jpgmq.cleanup WHERE overdue_since<=statement_timestamp()-interval '5 minutes'
-                   OR last_error IS NOT NULL
-            """).use { s ->
-                s.executeQuery().use { rows ->
-                    while (rows.next()) warning("Cleanup for ${rows.getString(1)} needs ${rows.getString(2)} " +
-                        "since ${rows.getString(3)} (${rows.getString(4)}), pending=${rows.getString(5)}, " +
-                        "blocker=${rows.getString(6)}, error=${rows.getString(7)}")
-                }
-            }
-        }
-    }
-
     private fun jitter(min: Long, max: Long) = ThreadLocalRandom.current().nextLong(min, max) * 1_000_000
-
-    private companion object {
-        val REPORT = Duration.ofMinutes(5).toNanos()
-    }
 }

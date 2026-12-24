@@ -70,6 +70,7 @@ internal open class TripTest : StorageFixture() {
                 }
             }
             turns("cleanup", 1) { maintain(pool) }
+            turns("automatic", 1) { CleanupSchedule().run(pool, null) }
         }
     }
 }

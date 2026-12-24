@@ -1,0 +1,225 @@
+package io.github.jocube.jpgmq
+
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.SQLException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
+import javax.sql.DataSource
+
+internal class SharedCleanupTest : CompactFixture() {
+    private fun automatic(pool: DataSource = source) = cleanupPass(pool, 0, DEFAULT_REQUEST_TIMEOUT, 250, true)
+
+    @Test fun `one database gate survives a killed pass and only automatic workers share its rest`() {
+        val first = topic
+        publish()
+        due()
+        topic = create(TopicConfig("second", 1))
+        publish()
+        due()
+        db.execute("""
+            CREATE FUNCTION gated() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_advisory_xact_lock(77); RETURN NEW; END $$;
+            CREATE TRIGGER gated BEFORE INSERT ON jpgmq.segments FOR EACH ROW
+                WHEN (NEW.topic_id=${first.id}) EXECUTE FUNCTION gated()
+        """)
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(77)") }
+            Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+                val victim = tasks.submit<CleanupPass> { automatic() }
+                try {
+                    waitForBlocker(gate)
+                    val pid = scalar("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=77 " +
+                        "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted")
+                    val others = List(16) { tasks.submit<Long?> { automatic().id } }
+                    others.forEach { assertNull(it.get(5, SECONDS)) }
+                    assertEquals(topic.id, maintain(source))
+                    assertEquals("t", scalar("SELECT pg_terminate_backend($pid,5000)"))
+                    assertTrue(assertThrows(ExecutionException::class.java) { victim.get(5, SECONDS) }.cause is SQLException)
+                } finally {
+                    gate.rollback()
+                }
+            }
+        }
+        assertEquals("0", scalar("SELECT write_segment FROM jpgmq.topics WHERE id=${first.id}"))
+        val next = automatic()
+        assertEquals(first.id, next.id)
+        assertTrue(next.restMillis >= 1)
+        assertEquals("t", scalar("SELECT rest_until>looked_at FROM jpgmq.cleanup_clock"))
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '1 hour'")
+        repeat(5) { assertNull(automatic().id) }
+        assertNotNull(maintain(source))
+        assertNull(automatic().id)
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+        assertNotNull(automatic().id)
+    }
+
+    @Test fun `quiet segments start their alert clock with the first append even without a worker`() {
+        for (policy in CleanupPolicy.entries) {
+            topic = create(TopicConfig("quiet_${policy.name}", 1) { cleanupPolicy = policy })
+            db.execute("UPDATE jpgmq.topics SET opened_at=now()-interval '20 days' WHERE id=${topic.id}")
+            val view = "FROM jpgmq.cleanup WHERE topic='${topic.config.name}'"
+            fun idle() = assertEquals("idle", scalar("SELECT status $view AND overdue_since IS NULL"))
+            idle()
+            publish()
+            idle()
+            db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '20 days' WHERE topic_id=${topic.id}")
+            publish()
+            db.execute("UPDATE jpgmq.cleanup_clock SET looked_at=now()-interval '6 minutes'")
+            assertEquals("no recent worker", scalar("SELECT status $view"))
+            source.connection.use { lock ->
+                lock.autoCommit = false
+                lock.createStatement().use { it.execute("SELECT FROM jpgmq.topics FOR UPDATE") }
+                assertNull(automatic().id)
+                assertEquals("no progress", scalar("SELECT status $view"))
+                val version = scalar("SELECT xmin FROM jpgmq.cleanup_clock")
+                repeat(3) { assertNull(automatic().id) }
+                assertEquals(version, scalar("SELECT xmin FROM jpgmq.cleanup_clock"))
+                lock.rollback()
+            }
+        }
+    }
+
+    @Test fun `services skip incomplete grants and a later grant rescues an unattended topic`() {
+        val a = db.name + "_a"
+        val b = db.name + "_b"
+        val instructions = Files.readString(Path.of("docs/production.md")).substringAfter("```sql").substringBefore("```")
+        fun grant(role: String, name: String) = db.execute(instructions.replace("jpgmq_app", role)
+            .replace("FROM jpgmq.topics LOOP", "FROM jpgmq.topics WHERE name='$name' LOOP"))
+        fun pool(role: String) = object : DataSource by source {
+            override fun getConnection(): Connection = source.connection.also { c ->
+                c.createStatement().use { it.execute("SET ROLE $role") }
+            }
+        }
+        val first = topic
+        publish()
+        due()
+        state()
+        val orphan = topic
+        put(item("key"))
+        due()
+        topic = create(TopicConfig("other", 1))
+        publish()
+        due()
+        db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '30 days' WHERE first_append IS NOT NULL")
+        db.executeAsAdmin("CREATE ROLE $a; CREATE ROLE $b; GRANT $a,$b TO ${db.name}")
+        try {
+            grant(a, "events")
+            grant(a, "state")
+            grant(b, "other")
+            db.execute("REVOKE DELETE ON jpgmq.latest_${orphan.id} FROM $a")
+            val before = scalar("SELECT row_to_json(t) FROM jpgmq.topics t WHERE id=${orphan.id}")
+            val lines = mutableListOf<String>()
+            for ((role, expected) in listOf(a to first.id, b to topic.id)) {
+                val service = pool(role)
+                repeat(3) {
+                    db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+                    val step = automatic(service)
+                    assertEquals(expected, step.id)
+                    assertNull(step.failure)
+                    lines.addAll(step.diagnostics)
+                }
+            }
+            assertEquals(1, lines.count { "state" in it && "no progress" in it })
+            assertEquals("no progress", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
+            assertEquals(before, scalar("SELECT row_to_json(t) FROM jpgmq.topics t WHERE id=${orphan.id}"))
+            db.execute("GRANT DELETE ON jpgmq.latest_${orphan.id} TO $a; REVOKE TRUNCATE ON jpgmq.log_${orphan.id}_2 FROM $a")
+            assertNull(maintain(pool(a)))
+            grant(a, "state")
+            repeat(4) { assertEquals(orphan.id, maintain(pool(a))) }
+            assertEquals("1", scalar("SELECT compacted_to FROM jpgmq.compaction WHERE topic='state'"))
+        } finally {
+            db.executeAsAdmin("DROP OWNED BY $a,$b; DROP ROLE $a,$b")
+        }
+    }
+
+    @Test fun `a server refusal rolls back locally and the next topic still runs`() {
+        publish()
+        due()
+        val first = topic.id
+        topic = create(TopicConfig("other", 1))
+        publish()
+        due()
+        db.execute("""
+            CREATE FUNCTION refused() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE insufficient_privilege; END $$;
+            CREATE TRIGGER refused BEFORE INSERT ON jpgmq.segments FOR EACH ROW
+                WHEN (NEW.topic_id=$first) EXECUTE FUNCTION refused()
+        """)
+        val schedule = CleanupSchedule()
+        val config = MaintenanceConfig()
+        repeat(4) { assertEquals(0L, schedule.run(source, config)) }
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL AND topic_id=${topic.id}"))
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.topics WHERE id=$first AND last_attempt IS NULL " +
+            "AND last_error IS NULL AND next_run='-infinity'"))
+    }
+
+    @Test fun `a steady stream stays bounded next to a calm topic over an hour of virtual time`() {
+        // Use the server's actual control law. At 160 offsets/ms a full
+        // pass takes 250 ms plus 2 ms overhead. Alternate eligible topics.
+        db.execute("""
+            DO $$
+            DECLARE
+                elapsed float8;
+                cost float8;
+                pending float8[];
+                rate float8[];
+                previous numeric[];
+                factor numeric[];
+                i integer;
+                folded integer;
+            BEGIN
+                FOR load IN 1..9 LOOP
+                    elapsed := 0;
+                    pending := ARRAY[400000,400000];
+                    rate := ARRAY[8*load,0.1];
+                    factor := ARRAY[10,10];
+                    previous := ARRAY[NULL::numeric,NULL];
+                    i := 1;
+                    WHILE elapsed < 3600000 LOOP
+                        IF pending[i] < 5000 THEN i := 3-i; END IF;
+                        IF pending[i] < 5000 THEN
+                            cost := 5000;
+                        ELSE
+                            folded := least(40000,trunc(pending[i]));
+                            cost := folded/160.0 + 2;
+                            pending[i] := pending[i]-folded;
+                            factor[i] := jpgmq.next_rest(factor[i],previous[i],
+                                (pending[i]+cost*rate[i])::numeric,folded);
+                            previous[i] := pending[i]+cost*rate[i];
+                            cost := cost*(1+least(factor[1],factor[2]));
+                            i := 3-i;
+                        END IF;
+                        elapsed := elapsed + cost;
+                        FOR j IN 1..2 LOOP
+                            pending[j] := pending[j]+rate[j]*cost;
+                            IF elapsed > 1800000 AND pending[j] > 1000000 THEN
+                                RAISE EXCEPTION 'At % percent, topic % behind by %',5*load,j,pending[j];
+                            END IF;
+                        END LOOP;
+                    END LOOP;
+                END LOOP;
+            END $$
+        """)
+    }
+
+    @Test fun `growth can cut rest to a quarter and smaller samples hold it until one fold fits`() {
+        assertEquals(0.25, scalar("SELECT jpgmq.next_rest(0.5,90,100,20)").toDouble())
+        assertEquals("0.25", scalar("SELECT jpgmq.next_rest(0.25,100,90,20)"))
+        assertEquals("10", scalar("SELECT jpgmq.next_rest(0.25,90,20,20)"))
+        state()
+        repeat(6) { put(item("k")) }
+        rotate()
+        db.execute("UPDATE jpgmq.topics SET pass_limit=2,seen_waiting=1,rest_factor=1 WHERE id=${topic.id}")
+        assertEquals(4.0, automatic().waiting)
+        assertEquals(0.5, scalar("SELECT rest_factor FROM $catalog").toDouble())
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+        assertEquals(0.0, automatic().waiting)
+        assertEquals(10.0, scalar("SELECT rest_factor FROM $catalog").toDouble())
+    }
+}

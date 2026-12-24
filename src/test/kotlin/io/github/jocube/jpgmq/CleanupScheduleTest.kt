@@ -9,25 +9,16 @@ import org.postgresql.ds.PGSimpleDataSource
 internal class CleanupScheduleTest {
     @Test fun `the pass target is independent of cancellation and automatic work rests after each loan`() {
         val pool = PGSimpleDataSource()
-        var clock = 0L
-        var waiting = 100.0
-        var cost = 50L
-        val schedule = CleanupSchedule(clock = { clock }, pass = { _, _, timeout, aim ->
+        var pause = 12.5
+        val schedule = CleanupSchedule(pass = { _, _, timeout, aim, automatic, _ ->
             assertEquals(250, aim)
             assertTrue(timeout.toMillis() > aim)
-            clock += MILLISECONDS.toNanos(cost)
-            CleanupPass(1, waiting, null)
+            assertTrue(automatic)
+            CleanupPass(1, null, null, pause, false, emptyList())
         })
-        fun next() = MILLISECONDS.convert(Duration.ofNanos(schedule.run(pool, null)))
-        assertEquals(500L, next())
-        cost = 200L
-        assertEquals(2000L, next())
-        for (pause in listOf(1000L, 400L, 200L, 200L)) {
-            waiting++
-            assertEquals(pause, next())
-        }
-        waiting--
-        assertEquals(2000L, next())
+        assertEquals(12_500_000L, schedule.run(pool, null))
+        pause = 2000.0
+        assertEquals(2000L, MILLISECONDS.convert(Duration.ofNanos(schedule.run(pool, null))))
         repeat(100) { assertTrue(schedule.startDelay() in 1_000_000_000L..5_000_000_000L) }
     }
 

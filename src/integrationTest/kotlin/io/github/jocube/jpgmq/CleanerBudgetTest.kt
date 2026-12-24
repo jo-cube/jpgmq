@@ -49,11 +49,11 @@ internal class CleanerBudgetTest : CompactFixture() {
 
     @Test fun `folds start small and at most double on a fast pass`() {
         state()
-        assertEquals("10000", scalar("SELECT pass_limit FROM $catalog"))
+        assertEquals("1000", scalar("SELECT pass_limit FROM $catalog"))
         put(*Array(500) { item("$it") })
         rotate()
         steps()
-        assertEquals("20000", scalar("SELECT pass_limit FROM $catalog"))
+        assertEquals("2000", scalar("SELECT pass_limit FROM $catalog"))
     }
 
     @Test fun `cancelling expiry leaves the fold budget intact`() {

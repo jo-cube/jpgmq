@@ -48,23 +48,38 @@ internal fun maintain(
     source: DataSource,
     after: Long = 0,
     requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT,
-): Long? = cleanupPass(source, after, requestTimeout, maxOf(1, requestTimeout.requestMillis() / 4))?.id
+): Long? = cleanupPass(source, after, requestTimeout, maxOf(1, requestTimeout.requestMillis() / 4)).id
 
-internal class CleanupPass(val id: Long, val waiting: Double?, val failure: String?)
+internal class CleanupPass(
+    val id: Long?,
+    val waiting: Double?,
+    val failure: String?,
+    val restMillis: Double,
+    val denied: Boolean,
+    val diagnostics: List<String>,
+)
 
 internal fun cleanupPass(
     source: DataSource,
     after: Long,
     requestTimeout: Duration,
     goalMillis: Int,
-): CleanupPass? = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("SELECT * FROM jpgmq.maintain(?, ?)").use { s ->
+    automatic: Boolean = false,
+    refused: Set<Long> = emptySet(),
+): CleanupPass = TimedSource(source, requestTimeout).borrow { c ->
+    c.prepareStatement("SELECT * FROM jpgmq.maintain(?, ?, ?, ?::bigint[])").use { s ->
         s.setLong(1, after)
         s.setInt(2, goalMillis)
+        s.setBoolean(3, automatic)
+        s.setString(4, refused.joinToString(prefix = "{", postfix = "}"))
         s.executeQuery().use { r ->
             check(r.next())
-            val id = r.getLong(1)
-            if (r.wasNull()) null else CleanupPass(id, r.getDouble(2).takeUnless { r.wasNull() }, r.getString(3))
+            CleanupPass(
+                r.getLong(1).takeUnless { r.wasNull() },
+                r.getDouble(2).takeUnless { r.wasNull() },
+                r.getString(3), r.getDouble(4), r.getBoolean(5),
+                (r.getArray(6)?.array as? Array<*>)?.map { it.toString() }.orEmpty(),
+            )
         }
     }
 }

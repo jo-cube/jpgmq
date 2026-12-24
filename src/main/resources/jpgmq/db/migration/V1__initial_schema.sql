@@ -25,9 +25,11 @@ CREATE TABLE jpgmq.topics (
     fold_partition integer NOT NULL DEFAULT 0,
     marker_partition integer NOT NULL DEFAULT 0,
     age_partition integer NOT NULL DEFAULT 0,
-    expiry_limit integer NOT NULL DEFAULT 10000 CHECK (expiry_limit BETWEEN 1 AND 10000),
+    expiry_limit integer NOT NULL DEFAULT 1000 CHECK (expiry_limit BETWEEN 1 AND 10000),
     idle_minutes integer NOT NULL DEFAULT 1 CHECK (idle_minutes BETWEEN 1 AND 60),
-    pass_limit integer NOT NULL DEFAULT 10000 CHECK (pass_limit BETWEEN 1 AND 100000),
+    pass_limit integer NOT NULL DEFAULT 1000 CHECK (pass_limit BETWEEN 1 AND 100000),
+    seen_waiting numeric,
+    rest_factor numeric NOT NULL DEFAULT 10,
     idle_leaf regclass,
     idle_inserts bigint,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -47,6 +49,7 @@ CREATE TABLE jpgmq.heads (
     partition_id integer NOT NULL CHECK (partition_id >= 0),
     next_offset bigint NOT NULL DEFAULT 0 CHECK (next_offset >= 0),
     segment bigint NOT NULL DEFAULT 0 CHECK (segment >= 0),
+    first_append timestamptz,
     segment_start bigint NOT NULL DEFAULT 0 CHECK (segment_start BETWEEN 0 AND next_offset),
     PRIMARY KEY (topic_id, partition_id)
 ) WITH (fillfactor = 50);
@@ -416,10 +419,47 @@ BEGIN
 END
 $$;
 
+-- A singleton for the entire database. Only automatic passes need to
+-- hold its lock across the work. No session state survives a transaction.
+CREATE TABLE jpgmq.cleanup_clock (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    rest_until timestamptz NOT NULL DEFAULT '-infinity',
+    looked_at timestamptz NOT NULL DEFAULT '-infinity',
+    reported_at timestamptz NOT NULL DEFAULT '-infinity'
+);
+INSERT INTO jpgmq.cleanup_clock DEFAULT VALUES;
+
+-- A shorter queue is not evidence of spare capacity until one pass
+-- could absorb it. One sample per fold, independent of worker identity.
+CREATE FUNCTION jpgmq.next_rest(factor numeric, previous numeric, pending numeric, folded integer)
+RETURNS numeric IMMUTABLE LANGUAGE sql AS $$
+    SELECT CASE WHEN pending <= folded THEN 10
+                WHEN pending > previous THEN
+                    CASE WHEN factor > 1 THEN trunc(factor/2) ELSE greatest(0.25,factor/2) END
+                ELSE factor END
+$$;
+
+-- Check grants on every physical slot, not just the next one. A missing
+-- relation is a storage failure and must still reach the step's error path.
+CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql AS $$
+    SELECT NOT EXISTS (
+        SELECT FROM generate_series(0,t.slots-1) i
+        WHERE has_table_privilege(to_regclass(format('jpgmq.log_%s_%s',t.id,i)), 'TRUNCATE') IS FALSE
+    ) AND (t.cleanup_policy='DELETE' OR (
+        has_table_privilege(to_regclass(format('jpgmq.log_%s',t.id)), 'SELECT') IS NOT FALSE
+        AND NOT EXISTS (
+            SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) privilege
+            WHERE has_table_privilege(to_regclass(format('jpgmq.latest_%s',t.id)), privilege) IS FALSE
+        )
+    ))
+$$;
+
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 CREATE FUNCTION jpgmq.maintain(after_id bigint, goal_ms integer DEFAULT 7500,
-    OUT worked bigint, OUT waiting numeric, OUT failure text) LANGUAGE plpgsql VOLATILE AS $$
+    automatic boolean DEFAULT false, refused bigint[] DEFAULT '{}',
+    OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
+    OUT denied boolean, OUT diagnostics text[]) LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -448,9 +488,14 @@ DECLARE
     previous integer;
     problem text;
     consecutive integer;
+    tick jpgmq.cleanup_clock;
+    report boolean;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
+    END IF;
+    IF automatic AND EXISTS (SELECT FROM jpgmq.cleanup_clock WHERE rest_until>clock_timestamp()) THEN
+        RETURN;
     END IF;
     SELECT * INTO t FROM jpgmq.topics x
     WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
@@ -465,11 +510,23 @@ BEGIN
             extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
             EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
     ) END
+    AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
     ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
-    IF NOT FOUND THEN RETURN; END IF;
+    IF NOT FOUND THEN
+        denied := EXISTS (SELECT FROM jpgmq.topics) AND NOT EXISTS (
+            SELECT FROM jpgmq.topics x WHERE x.id<>ALL(refused) AND jpgmq.can_clean(x)
+        );
+    ELSIF automatic THEN
+        -- Recheck the deadline under the lock. Don't even lock this row
+        -- on an idle scan: PostgreSQL logs row locks too.
+        PERFORM FROM jpgmq.cleanup_clock WHERE rest_until<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+        IF NOT FOUND THEN RETURN; END IF;
+    END IF;
     worked := t.id;
 
+    <<step>>
     BEGIN
+        IF worked IS NULL THEN EXIT step; END IF;
         SELECT closed_at INTO oldest FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
         IF t.cleanup_policy = 'DELETE' AND
             extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
@@ -591,7 +648,7 @@ BEGIN
                 WHERE topic_id=t.id AND partition_id>=t.next_partition AND segment<t.write_segment
                 ORDER BY partition_id LIMIT 256 FOR NO KEY UPDATE SKIP LOCKED
             ), moved AS (
-                UPDATE jpgmq.heads h SET segment=t.write_segment, segment_start=h.next_offset
+                UPDATE jpgmq.heads h SET segment=t.write_segment, segment_start=h.next_offset, first_append=NULL
                 FROM ready r WHERE h.topic_id=t.id AND h.partition_id=r.partition_id
                 RETURNING h.partition_id
             )
@@ -667,6 +724,9 @@ BEGIN
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
                 marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
                 age_partition=CASE WHEN phase=3 AND action IS NOT NULL THEN p+1 ELSE age_partition END,
+                rest_factor=CASE WHEN action='fold' THEN jpgmq.next_rest(rest_factor,seen_waiting,waiting,attempted)
+                                 ELSE rest_factor END,
+                seen_waiting=coalesce(waiting,seen_waiting),
                 pass_limit=CASE WHEN action='fold' THEN least(100000,capacity)::int ELSE pass_limit END,
                 expiry_limit=CASE WHEN action='expire' THEN least(10000,capacity)::int ELSE expiry_limit END,
                 idle_minutes=CASE WHEN action IS NULL THEN quiet ELSE 1 END,
@@ -694,6 +754,9 @@ BEGIN
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
         failure := SQLSTATE || ' ' || SQLERRM;
+        -- A late REVOKE or server-side refusal is local to this role.
+        -- Never write its retry or error into another service's topic.
+        IF SQLSTATE='42501' THEN EXIT step; END IF;
         -- The failed subtransaction has rolled back. Leave other partitions
         -- and expiry runnable. Only a successful fold clears this error.
         IF phase=1 AND attempted IS NOT NULL THEN
@@ -708,7 +771,7 @@ BEGIN
                 last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
                 last_error=failure, failures=consecutive, next_run='-infinity'
             WHERE id=t.id;
-            RETURN;
+            EXIT step;
         END IF;
         UPDATE jpgmq.topics SET
             idle_leaf=NULL,
@@ -718,16 +781,41 @@ BEGIN
             last_error=failure, failures=least(t.failures+1,10),
             next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
         WHERE id=t.id;
-    END;
-    RETURN;
+    END step;
+
+    -- Explicit workers never wait for or impose a rest. They too can
+    -- publish a heartbeat or win the diagnostic interval when it is due.
+    SELECT * INTO tick FROM jpgmq.cleanup_clock
+    WHERE (automatic AND worked IS NOT NULL) OR looked_at<=statement_timestamp()-interval '1 minute'
+    FOR UPDATE SKIP LOCKED;
+    IF FOUND THEN
+        report := tick.reported_at<=statement_timestamp()-interval '5 minutes';
+        IF automatic AND worked IS NOT NULL THEN
+            SELECT greatest(1,extract(epoch FROM clock_timestamp()-statement_timestamp())*1000*min(rest_factor))
+            INTO rest_ms FROM jpgmq.topics;
+        END IF;
+        UPDATE jpgmq.cleanup_clock SET looked_at=clock_timestamp(),
+            reported_at=CASE WHEN report THEN clock_timestamp() ELSE reported_at END,
+            rest_until=coalesce(clock_timestamp()+rest_ms*interval '1 millisecond',rest_until);
+        IF report THEN
+            BEGIN
+                SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, error=%s',
+                    topic, work, overdue_since, status, pending, blocked_on, last_error))
+                INTO diagnostics FROM jpgmq.cleanup
+                WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
+            EXCEPTION WHEN insufficient_privilege THEN
+                diagnostics := ARRAY['Cannot inspect jpgmq.cleanup. Check SELECT permission.'];
+            END;
+        END IF;
+    END IF;
 END
 $$;
 
--- No heartbeat writes. Deadlines come from durable segment and cursor
--- state, so an observer can detect overdue work even before the first pass.
+-- The view uses the first reservation in each active head. A segment
+-- may have been open for years before the first append.
 CREATE VIEW jpgmq.cleanup AS
 WITH backlog AS (
-    SELECT h.topic_id, bool_or(h.next_offset>h.segment_start) AS active,
+    SELECT h.topic_id, min(h.first_append) AS first_append,
            sum(h.next_offset-coalesce(f.compacted_to,h.segment_start)) AS pending,
            sum(h.segment_start-f.compacted_to) AS unfolded,
            min(f.waiting_since) AS waiting_since,
@@ -736,8 +824,8 @@ WITH backlog AS (
     GROUP BY h.topic_id
 ), deadlines AS (
     SELECT t.*, b.pending, b.unfolded, b.retry_at, s.closed_at,
-           CASE WHEN b.active AND t.write_segment-t.first_segment<t.slots-1 THEN
-               t.opened_at + interval '1 millisecond' * least(
+           CASE WHEN b.first_append IS NOT NULL AND t.write_segment-t.first_segment<t.slots-1 THEN
+               greatest(t.opened_at,b.first_append) + interval '1 millisecond' * least(
                    CASE WHEN t.cleanup_policy<>'COMPACT' THEN t.retention_millis::numeric/(t.slots-2) END,
                    CASE WHEN t.cleanup_policy<>'DELETE' THEN t.max_compaction_lag_millis END,
                    3153600000000) END AS turn_at,
@@ -764,8 +852,10 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
        CASE WHEN last_error IS NOT NULL THEN 'failing'
             WHEN attempts>0 THEN 'blocked'
             WHEN deadline>statement_timestamp() OR deadline IS NULL THEN 'idle'
-            WHEN last_attempt IS NULL OR last_attempt<statement_timestamp()-interval '5 minutes'
-                THEN 'no recent worker'
+            WHEN looked_at<statement_timestamp()-interval '5 minutes' THEN 'no recent worker'
+            WHEN deadline<=statement_timestamp()-interval '5 minutes'
+                AND (last_attempt IS NULL OR last_attempt<statement_timestamp()-interval '5 minutes')
+                THEN 'no progress'
             ELSE 'pending' END AS status,
-       last_attempt, blocked_on, blocked_since, attempts, last_error, error_since, retry_at, next_run
-FROM due;
+       last_attempt, blocked_on, blocked_since, attempts, last_error, error_since, retry_at, next_run, looked_at
+FROM due CROSS JOIN jpgmq.cleanup_clock;

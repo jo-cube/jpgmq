@@ -257,6 +257,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
                 c.poll(ZERO)
                 assertEquals(member, scalar("SELECT member_id FROM jpgmq.members"))
             }
+            db.execute("UPDATE jpgmq.cleanup_clock SET rest_until='-infinity'")
             source.connection.use { blocker ->
                 blocker.autoCommit = false
                 blocker.createStatement().use { it.execute("LOCK jpgmq.topics IN ACCESS EXCLUSIVE MODE") }
@@ -328,22 +329,23 @@ internal class AutomaticCleanupTest : StorageFixture() {
     @Test fun `a periodic diagnostic reports overdue work even if this worker never acquired the topic`() {
         publish()
         due()
-        var now = 0L
+        db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '30 days' WHERE topic_id=${topic.id} AND first_append IS NOT NULL")
         val lines = mutableListOf<String>()
-        val plan = CleanupSchedule(clock = { now }, warn = lines::add)
+        val plans = List(10) { CleanupSchedule(warn = lines::add) }
         source.connection.use { lock ->
             lock.autoCommit = false
             lock.createStatement().use { it.execute("SELECT * FROM jpgmq.topics FOR UPDATE") }
             repeat(2) { n ->
-                now += SECONDS.toNanos(300)
-                plan.run(source, null)
-                repeat(3) { plan.run(source, null) }
+                db.execute("UPDATE jpgmq.cleanup_clock SET looked_at=now()-interval '1 minute',reported_at=now()-interval '6 minutes'")
+                plans.forEach { it.run(source, null) }
+                db.execute("UPDATE jpgmq.cleanup_clock SET looked_at=now()-interval '1 minute'")
+                plans.first().run(source, null)
                 assertEquals(n + 1, lines.size)
-                assertTrue(lines.last().contains("events") && lines.last().contains("no recent worker"))
+                assertTrue(lines.last().contains("events") && lines.last().contains("no progress"))
             }
             lock.rollback()
         }
-        plan.run(source, null)
+        plans.first().run(source, null)
         assertEquals("1", scalar("SELECT write_segment FROM jpgmq.topics"))
     }
 }

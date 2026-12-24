@@ -113,7 +113,9 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("0", scalar("SELECT write_segment FROM $catalog"))
         batch(5000)
         wake()
-        steps(5)
+        steps(3) // open, move and close
+        while (scalar("SELECT compacted_to FROM $floors") != "10000") steps()
+        steps() // empty
         assertEquals("10000/0/0/5000", floor())
         repeat(2) { batch(5000) }
         steps()

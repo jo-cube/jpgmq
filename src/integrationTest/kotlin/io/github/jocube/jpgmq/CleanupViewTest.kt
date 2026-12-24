@@ -9,6 +9,7 @@ internal class CleanupViewTest : CompactFixture() {
     @Test fun `a reader without table access can diagnose a missing worker`() {
         publish()
         due()
+        db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '30 days' WHERE topic_id=${topic.id} AND first_append IS NOT NULL")
         val role = db.name + "_watch"
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
@@ -47,7 +48,7 @@ internal class CleanupViewTest : CompactFixture() {
         repeat(2) { maintain(source) }
         expire(0)
         db.execute("ALTER TABLE ${log}_0 RENAME TO unavailable")
-        assertTrue(cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 100)!!.failure!!.startsWith("42P01"))
+        assertTrue(cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 100).failure!!.startsWith("42P01"))
         assertEquals("failing/empty segment", status())
         db.execute("ALTER TABLE jpgmq.unavailable RENAME TO log_${topic.id}_0")
         wake()
@@ -61,7 +62,7 @@ internal class CleanupViewTest : CompactFixture() {
         rotate()
         db.execute("UPDATE jpgmq.topics SET pass_limit=2 WHERE id=${topic.id}")
         assertEquals("pending/compact", status())
-        val pass = cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 1)!!
+        val pass = cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 1)
         assertNull(pass.failure)
         assertEquals(2.0, pass.waiting)
         assertEquals(2L, scalar("SELECT compacted_to FROM $floors").toLong())
