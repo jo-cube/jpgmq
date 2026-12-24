@@ -94,7 +94,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
     @Test fun `maintenance loses a connection while closing and a replacement finishes the step`() {
         publish()
         due()
-        val pool = StatementBarrier(source, "FROM jpgmq.maintain")
+        val pool = StatementBarrier(source, "CALL jpgmq.maintain")
         pool.armed.set(true)
         val handle = Maintenance(pool)
         try {
@@ -124,7 +124,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
             c.rollback()
             c.createStatement().use {
                 it.execute("SELECT FROM jpgmq.members FOR UPDATE")
-                it.execute("SELECT jpgmq.maintain(0)")
+                it.execute(MANUAL_PASS)
             }
             source.borrow { assertTrue(change.apply(it)) }
             c.rollback()

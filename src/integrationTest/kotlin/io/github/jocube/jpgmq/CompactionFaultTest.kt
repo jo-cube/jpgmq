@@ -26,10 +26,10 @@ internal class CompactionFaultTest : CompactFixture() {
             source.connection.use { c ->
                 c.autoCommit = false
                 c.createStatement().use { s ->
-                    val pid = s.executeQuery("SELECT pg_backend_pid(), worked FROM jpgmq.maintain(0)").use {
+                    val pid = c.unwrap(org.postgresql.PGConnection::class.java).backendPID
+                    s.executeQuery(MANUAL_PASS).use {
                         it.next()
-                        assertEquals(topic.id, it.getLong(2))
-                        it.getInt(1)
+                        assertEquals(topic.id, it.getLong(1))
                     }
                     if (kill) {
                         assertEquals("t", scalar("SELECT pg_terminate_backend($pid,5000)"))
@@ -98,7 +98,7 @@ internal class CompactionFaultTest : CompactFixture() {
                 db.execute("UPDATE $latest SET appended_at=now()-interval '8 days'")
                 steps()
                 put(item("new"))
-                s.execute("SELECT jpgmq.maintain(0)")
+                s.execute(MANUAL_PASS)
                 late.commit()
             }
         }

@@ -1,11 +1,14 @@
 # Cleanup
 
-You do not have to do anything. Open a Publisher or subscribe a Consumer
+You do not have to do anything. If all your processes live for only a
+second or two, keep a `Maintenance` worker running in a longer-lived
+process. Short commands can finish before the first automatic check.
+
+Open a Publisher or subscribe a Consumer
 and jpgmq looks after all topics its database role can clean, including new ones.
 Keep the handles open while the application runs. The first automatic
 check waits a random one to five seconds. Idle checks are four to six
-seconds apart, or sooner for a known deadline on the last topic. A short
-command can finish without a check.
+seconds apart, or sooner for a known deadline on the last topic.
 
 One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
@@ -37,7 +40,9 @@ connection budget.
 ## Sharing a busy pool
 
 Automatic cleanup aims for 250 ms of database work and requests cancellation
-after two seconds. The first fold targets 1,000 messages and the first
+after two seconds. Cleanup disables PostgreSQL just-in-time compilation
+for its short calls. The application needs no special settings.
+The first fold targets 1,000 messages and the first
 expiry targets 1,000 keys. Each budget can double after a fast pass. A single whole
 log row always fits.
 
@@ -51,12 +56,7 @@ Emptying one table removes all its messages in one pass however full it is.
 
 At the shortest rest, cleanup can use about four fifths of a connection's
 time. On a pool of one, publishers and consumers can queue
-behind it. In two short tests on PostgreSQL 18 limited to 0.2 CPU,
-two publishing threads shared one connection with a reader and cleanup. With
-400,000 waiting messages and the usual tenfold rest, publish p99 was
-11 and 34 ms. Starting at the shortest rest raised p99 to 308 and 494 ms.
-The median rose from about 1 ms to 1.3 ms. These samples illustrate
-contention on a small server.
+behind it.
 A physical row, locks, checkout, cancellation or commit can exceed the
 target. Allow extra room for consumer heartbeat renewal and check latency
 on your own network.
@@ -108,7 +108,10 @@ visible.
   checking the database but this topic has been overdue for at least five
   minutes without a recent attempt. Check its grants and locks.
 - One worker logs failures and work overdue by five minutes on a shared
-  five-minute schedule. An unreachable database can only be reported by
+  five-minute schedule. A separate request reads the report after the
+  pass commits. If that request fails, the work stands and the next
+  report waits for the next interval. An unreachable database can only
+  be reported by
   the client. With no workers, use an external alert on the view.
 
 Check for a publisher holding the named partition or a reader holding

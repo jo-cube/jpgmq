@@ -173,7 +173,7 @@ internal class CleanupSchedule(
             refused.values.removeIf { started - it >= 0 }
             val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis,
                 config == null, refused.keys)
-            step.diagnostics.forEach(::warning)
+            if (step.report) report(source, limit)
             if (step.denied) return missingRights()
             denied = false
             unavailable = false
@@ -189,6 +189,18 @@ internal class CleanupSchedule(
             if (!unavailable) warning("Cleanup unavailable. Will retry. ${error.message}")
             unavailable = true
             return idle
+        }
+    }
+
+    // The election and work are already committed. A failure on this
+    // separate loan must not change scheduling or trigger permission backoff.
+    private fun report(source: DataSource, limit: Duration) {
+        try {
+            cleanupReport(source, limit).forEach(::warning)
+        } catch (_: Retired) {
+            // The last client closed between loans.
+        } catch (error: Exception) {
+            warning("Cannot inspect jpgmq.cleanup. ${error.message}")
         }
     }
 

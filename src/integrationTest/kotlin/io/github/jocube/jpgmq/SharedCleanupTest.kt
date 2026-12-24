@@ -124,7 +124,7 @@ internal class SharedCleanupTest : CompactFixture() {
                     val step = automatic(service)
                     assertEquals(expected, step.id)
                     assertNull(step.failure)
-                    lines.addAll(step.diagnostics)
+                    if (step.report) lines.addAll(cleanupReport(service, DEFAULT_REQUEST_TIMEOUT))
                 }
             }
             assertEquals(1, lines.count { "state" in it && "no progress" in it })

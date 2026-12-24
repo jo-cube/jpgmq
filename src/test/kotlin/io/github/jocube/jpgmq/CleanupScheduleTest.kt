@@ -14,7 +14,7 @@ internal class CleanupScheduleTest {
             assertEquals(250, aim)
             assertTrue(timeout.toMillis() > aim)
             assertTrue(automatic)
-            CleanupPass(1, null, null, pause, false, emptyList())
+            CleanupPass(1, null, null, pause, false, false)
         })
         assertEquals(12_500_000L, schedule.run(pool, null))
         pause = 2000.0

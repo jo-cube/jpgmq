@@ -456,10 +456,10 @@ $$;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
-CREATE FUNCTION jpgmq.maintain(after_id bigint, goal_ms integer DEFAULT 7500,
-    automatic boolean DEFAULT false, refused bigint[] DEFAULT '{}',
+-- CALL avoids compiling even the outer function scan at jit_above_cost=0.
+CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, refused bigint[],
     OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
-    OUT denied boolean, OUT diagnostics text[]) LANGUAGE plpgsql VOLATILE AS $$
+    OUT denied boolean, OUT report boolean) LANGUAGE plpgsql SET jit = off AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -489,7 +489,6 @@ DECLARE
     problem text;
     consecutive integer;
     tick jpgmq.cleanup_clock;
-    report boolean;
     compact_allowed boolean;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
@@ -833,16 +832,6 @@ BEGIN
         UPDATE jpgmq.cleanup_clock SET looked_at=clock_timestamp(),
             reported_at=CASE WHEN report THEN clock_timestamp() ELSE reported_at END,
             rest_until=coalesce(clock_timestamp()+rest_ms*interval '1 millisecond',rest_until);
-        IF report THEN
-            BEGIN
-                SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, error=%s',
-                    topic, work, overdue_since, status, pending, blocked_on, last_error))
-                INTO diagnostics FROM jpgmq.cleanup
-                WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
-            EXCEPTION WHEN insufficient_privilege THEN
-                diagnostics := ARRAY['Cannot inspect jpgmq.cleanup. Check SELECT permission.'];
-            END;
-        END IF;
     END IF;
 END
 $$;
@@ -875,7 +864,8 @@ WITH backlog AS (
     FROM jpgmq.topics t JOIN backlog b ON b.topic_id=t.id
     LEFT JOIN jpgmq.segments s ON s.topic_id=t.id AND s.number=t.first_segment
 ), due AS (
-    SELECT d.*, least(turn_at,drain_at,move_at,expiry_due,error_since,
+    SELECT d.*, (SELECT looked_at FROM jpgmq.cleanup_clock) AS looked_at,
+           least(turn_at,drain_at,move_at,expiry_due,error_since,
            CASE WHEN attempts>0 THEN blocked_since END) AS deadline
     FROM deadlines d
 )
@@ -894,4 +884,14 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
                 THEN 'no progress'
             ELSE 'pending' END AS status,
        last_attempt, blocked_on, blocked_since, attempts, last_error, error_since, retry_at, next_run, looked_at
-FROM due CROSS JOIN jpgmq.cleanup_clock;
+FROM due;
+
+-- The pass claims the interval. Only after commit may its winner read the view.
+CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET jit = off AS $$
+BEGIN
+    SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, error=%s',
+        topic, work, overdue_since, status, pending, blocked_on, last_error))
+    INTO diagnostics FROM jpgmq.cleanup
+    WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
+END
+$$;

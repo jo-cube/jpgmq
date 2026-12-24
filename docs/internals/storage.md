@@ -177,8 +177,12 @@ the actual opening or retention schedule. This time can precede commit
 in a long transaction. The view also uses the oldest segment, moves, the
 first waiting prefix and observed expiry deadline. The shared clock records
 worker activity independently of topic attempts. Its one-minute idle
-refresh also elects one reporter every five minutes. The winner returns
-diagnostics with the pass. A lost reply can lose that interval's log lines,
+refresh also elects one reporter every five minutes. Commit that claim
+with the work, then read diagnostics on a separate auto-commit loan.
+Use CALL with procedure-local JIT disabled for both requests. A SELECT
+could compile even the outer function scan. The view reads the singleton
+as a scalar so its default row estimate cannot multiply the plan cost.
+Cancellation, session loss or a failed report can lose an interval's log lines,
 so the view remains the independent source of alerts.
 
 One registry lock protects pool identity, registration and retirement.

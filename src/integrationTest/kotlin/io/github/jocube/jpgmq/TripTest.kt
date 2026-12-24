@@ -70,6 +70,8 @@ internal open class TripTest : StorageFixture() {
                 }
             }
             turns("cleanup", 1) { maintain(pool) }
+            db.execute("UPDATE jpgmq.cleanup_clock SET looked_at='-infinity',reported_at='-infinity'")
+            turns("automatic with report", 2) { CleanupSchedule().run(pool, null) }
             turns("automatic", 1) { CleanupSchedule().run(pool, null) }
         }
     }

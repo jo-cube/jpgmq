@@ -79,7 +79,7 @@ internal class ExpiryTest : CompactFixture() {
             db.execute("UPDATE jpgmq.topics SET next_phase=${if (expiryFirst) 3 else 1} WHERE id=${topic.id}")
             source.connection.use { first ->
                 first.autoCommit = false
-                first.createStatement().use { it.execute("SELECT jpgmq.maintain(0)") }
+                first.createStatement().use { it.execute(MANUAL_PASS) }
                 assertNull(maintain(source))
                 first.commit()
             }

@@ -238,7 +238,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
             val gate = CountDownLatch(1)
             val watched = object : Intercept(pool) {
                 override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                    if ("FROM jpgmq.maintain" in statement.toString()) {
+                    if ("CALL jpgmq.maintain" in statement.toString()) {
                         seen.countDown()
                         gate.pass()
                     }
@@ -297,6 +297,8 @@ internal class AutomaticCleanupTest : StorageFixture() {
             }
             publish()
             due()
+            // Count attempts independently of the separate report request.
+            db.execute("UPDATE jpgmq.cleanup_clock SET reported_at=now()")
             val delay = plan.run(app, null)
             assertTrue(delay >= SECONDS.toNanos(240))
             repeat(100) { plan.run(app, null) }

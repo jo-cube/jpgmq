@@ -7,6 +7,8 @@ import java.time.Duration.ZERO
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
+internal const val MANUAL_PASS = "CALL jpgmq.maintain(0, 7500, false, '{}', NULL, NULL, NULL, NULL, NULL, NULL)"
+
 internal fun StorageFixture.due() {
     db.execute("UPDATE jpgmq.topics SET next_run='-infinity',opened_at=clock_timestamp()-interval '30 days' WHERE id=${topic.id}")
 }
@@ -151,7 +153,7 @@ internal class MaintenanceTest : StorageFixture() {
                 }
                 publish()
                 assertEquals("${topic.slots}/${topic.slots}", current())
-                s.execute("SELECT jpgmq.maintain(0)")
+                s.execute(MANUAL_PASS)
                 delayed.commit()
                 assertEquals("1", scalar("SELECT count(*) FROM ${log}_0 WHERE base_offset=${topic.slots}"))
             }

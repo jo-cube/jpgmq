@@ -56,7 +56,7 @@ internal class CleanupPass(
     val failure: String?,
     val restMillis: Double,
     val denied: Boolean,
-    val diagnostics: List<String>,
+    val report: Boolean,
 )
 
 internal fun cleanupPass(
@@ -67,7 +67,7 @@ internal fun cleanupPass(
     automatic: Boolean = false,
     refused: Set<Long> = emptySet(),
 ): CleanupPass = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("SELECT * FROM jpgmq.maintain(?, ?, ?, ?::bigint[])").use { s ->
+    c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, ?::bigint[], NULL, NULL, NULL, NULL, NULL, NULL)").use { s ->
         s.setLong(1, after)
         s.setInt(2, goalMillis)
         s.setBoolean(3, automatic)
@@ -77,9 +77,18 @@ internal fun cleanupPass(
             CleanupPass(
                 r.getLong(1).takeUnless { r.wasNull() },
                 r.getDouble(2).takeUnless { r.wasNull() },
-                r.getString(3), r.getDouble(4), r.getBoolean(5),
-                (r.getArray(6)?.array as? Array<*>)?.map { it.toString() }.orEmpty(),
+                r.getString(3), r.getDouble(4), r.getBoolean(5), r.getBoolean(6),
             )
         }
     }
 }
+
+internal fun cleanupReport(source: DataSource, timeout: Duration): List<String> =
+    TimedSource(source, timeout).borrow { c ->
+        c.prepareStatement("CALL jpgmq.cleanup_report(NULL)").use { s ->
+            s.executeQuery().use { r ->
+                check(r.next())
+                (r.getArray(1)?.array as? Array<*>)?.map { it.toString() }.orEmpty()
+            }
+        }
+    }

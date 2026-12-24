@@ -204,8 +204,8 @@ GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, sta
     ON jpgmq.assignments TO jpgmq_app;
 
 -- Clean up
-GRANT EXECUTE ON FUNCTION jpgmq.maintain(bigint, integer, boolean, bigint[]),
-    jpgmq.can_clean, jpgmq.next_rest TO jpgmq_app;
+GRANT EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.can_clean, jpgmq.next_rest TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
     jpgmq.next_expiry, jpgmq.expire_prefix TO jpgmq_app;
 GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live_keys,
