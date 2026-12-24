@@ -490,6 +490,7 @@ DECLARE
     consecutive integer;
     tick jpgmq.cleanup_clock;
     report boolean;
+    compact_allowed boolean;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
@@ -497,6 +498,32 @@ BEGIN
     IF automatic AND EXISTS (SELECT FROM jpgmq.cleanup_clock WHERE rest_until>clock_timestamp()) THEN
         RETURN;
     END IF;
+    -- Shared metadata grants are constant across topics. Check them once
+    -- before opening a segment that this role could not move or finish.
+    IF NOT (has_column_privilege('jpgmq.segments','topic_id','INSERT')
+        AND has_column_privilege('jpgmq.segments','number','INSERT')
+        AND has_column_privilege('jpgmq.segments','closed_at','UPDATE')
+        AND has_table_privilege('jpgmq.segments','DELETE')
+        AND NOT EXISTS (SELECT FROM unnest(ARRAY['segment','segment_start','first_append']) col
+            WHERE NOT has_column_privilege('jpgmq.heads',col,'UPDATE'))
+        AND NOT EXISTS (SELECT FROM unnest(ARRAY['first_segment','write_segment','next_partition','opened_at',
+            'next_run','last_attempt','error_since','last_error','failures','blocked_on','blocked_since','attempts']) col
+            WHERE NOT has_column_privilege('jpgmq.topics',col,'UPDATE'))) THEN
+        denied := true;
+        RETURN;
+    END IF;
+    compact_allowed := has_table_privilege('jpgmq.floors','SELECT')
+        AND NOT EXISTS (SELECT FROM unnest(ARRAY['compacted_to','forgotten_to','expired_to','waiting_since',
+            'live_keys','marker_seen_to','marker_seen_at','fold_error','fold_failures','fold_retry_at']) col
+            WHERE NOT has_column_privilege('jpgmq.floors',col,'UPDATE'))
+        AND NOT EXISTS (SELECT FROM unnest(ARRAY['expiry_due','next_phase','fold_partition','marker_partition',
+            'age_partition','pass_limit','expiry_limit','idle_minutes','idle_leaf','idle_inserts',
+            'seen_waiting','rest_factor']) col
+            WHERE NOT has_column_privilege('jpgmq.topics',col,'UPDATE'))
+        AND NOT EXISTS (SELECT FROM unnest(ARRAY['jpgmq.fold_end','jpgmq.fold','jpgmq.should_turn',
+            'jpgmq.next_expiry','jpgmq.expire_prefix','jpgmq.next_rest']) fn
+            WHERE NOT has_function_privilege(fn::regproc,'EXECUTE'));
+
     SELECT * INTO t FROM jpgmq.topics x
     WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
         x.next_run <= statement_timestamp() OR
@@ -510,11 +537,13 @@ BEGIN
             extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
             EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
     ) END
+    AND (x.cleanup_policy='DELETE' OR compact_allowed)
     AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
     ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
     IF NOT FOUND THEN
         denied := EXISTS (SELECT FROM jpgmq.topics) AND NOT EXISTS (
-            SELECT FROM jpgmq.topics x WHERE x.id<>ALL(refused) AND jpgmq.can_clean(x)
+            SELECT FROM jpgmq.topics x WHERE (x.cleanup_policy='DELETE' OR compact_allowed)
+                AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
         );
     ELSIF automatic THEN
         -- Recheck the deadline under the lock. Don't even lock this row

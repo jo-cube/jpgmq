@@ -64,7 +64,9 @@ internal class SharedCleanupTest : CompactFixture() {
             topic = create(TopicConfig("quiet_${policy.name}", 1) { cleanupPolicy = policy })
             db.execute("UPDATE jpgmq.topics SET opened_at=now()-interval '20 days' WHERE id=${topic.id}")
             val view = "FROM jpgmq.cleanup WHERE topic='${topic.config.name}'"
-            fun idle() = assertEquals("idle", scalar("SELECT status $view AND overdue_since IS NULL"))
+            fun idle() = assertEquals("idle/clear", scalar(
+                "SELECT status||'/'||coalesce(overdue_since::text,'clear') $view",
+            ))
             idle()
             publish()
             idle()
@@ -131,6 +133,9 @@ internal class SharedCleanupTest : CompactFixture() {
             db.execute("GRANT DELETE ON jpgmq.latest_${orphan.id} TO $a; REVOKE TRUNCATE ON jpgmq.log_${orphan.id}_2 FROM $a")
             assertNull(maintain(pool(a)))
             grant(a, "state")
+            db.execute("REVOKE UPDATE(expired_to) ON jpgmq.floors FROM $a")
+            assertNull(maintain(pool(a)))
+            db.execute("GRANT UPDATE(expired_to) ON jpgmq.floors TO $a")
             repeat(4) { assertEquals(orphan.id, maintain(pool(a))) }
             assertEquals("1", scalar("SELECT compacted_to FROM jpgmq.compaction WHERE topic='state'"))
         } finally {
