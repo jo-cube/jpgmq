@@ -1,10 +1,13 @@
 # Publishing
 
-[Create a topic](../README.md#first-message) once in the owner's transaction.
-A repeated `createTopic` requires an identical configuration. Commit before
-sharing the handle. Services can open it by name with
-`pool.connection.use { Jpgmq.openTopic(it, "orders") }`. Share a `Publisher`
-across threads. Keep it open for the life of the service.
+[Create a topic](../README.md#first-message) with auto-commit on for a
+standalone setup step. `createTopic` commits or rolls back and restores
+auto-commit. Turn it off to include creation in your transaction. Then you
+commit before sharing the topic or roll back on failure. Use READ COMMITTED
+and repeat the same definition to reopen a topic.
+
+Services can use `pool.connection.use { Jpgmq.openTopic(it, "orders") }`.
+Share a `Publisher` across threads for the life of the service.
 
 | Choose | When | Result |
 |---|---|---|

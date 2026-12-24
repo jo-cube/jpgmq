@@ -21,16 +21,13 @@ You supply a JDBC `DataSource` with finite connection and checkout timeouts.
 The example uses a database owner for setup. In production, [separate the
 roles](docs/production.md#database-rights).
 
-Before release, run `GRADLE_OFFLINE=1 just verify` with the [development
-prerequisites](docs/development.md) and cached dependencies, or `just verify`
-to fetch them. This runs the [Kotlin and Java example](examples/consumer/README.md)
-on disposable databases. For your own Gradle build, use the Maven repository
-at `build/local-maven` in this checkout and add
+From the checkout root, run `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"`.
+Point your Gradle build at that Maven repository and add
 `implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")`.
-Once the alpha ships, use `mavenCentral()` and replace the version with `0.1.0-alpha.1`.
+Once the alpha ships, use `mavenCentral()` and version `0.1.0-alpha.1`.
 
-Call `hello(pool)` with a fresh database. The first poll normally starts at
-the end. `EARLIEST` includes the greeting we just wrote.
+Call `hello(pool)` with a fresh database and auto-commit enabled. The first
+poll normally starts at the end. `EARLIEST` includes the greeting we just wrote.
 
 ```kotlin
 import io.github.jocube.jpgmq.*
@@ -39,30 +36,22 @@ import javax.sql.DataSource
 
 fun hello(pool: DataSource) {
     Jpgmq.initialize(pool)
-    val topic = pool.connection.use { db ->
-        db.autoCommit = false
-        try {
-            Jpgmq.createTopic(db, TopicConfig("greetings", 1)).also { db.commit() }
-        } catch (failure: Throwable) {
-            db.rollback()
-            throw failure
-        }
-    }
+    val topic = pool.connection.use { Jpgmq.createTopic(it, TopicConfig("greetings", 1)) }
     Publisher(pool).use { it.publish(PublishRecord(topic, "hello".toByteArray())) }
     val config = ConsumerConfig("printer") { autoOffsetReset = AutoOffsetReset.EARLIEST }
     Consumer(pool, config).use { reader ->
         reader.subscribe(topic)
         val batch = reader.poll(Duration.ZERO)
-        check(batch.isNotEmpty())
-        for (record in batch) println("Received greeting at offset ${record.offset}")
+        println("Received greeting at offset ${batch.single().offset}")
         reader.commit(batch)
     }
 }
 ```
 
 You should see `Received greeting at offset 0`. Run it again with the same
-group and it resumes at offset 1. The application owns the pool. In a service
-keep handles open, poll in a loop and close the handles before the pool.
+group and it resumes at offset 1. The [Kotlin and Java example](examples/consumer/README.md)
+shows how to save orders and messages together. In a service keep handles
+open, poll in a loop and close the handles before your pool.
 
 ## What you can rely on
 

@@ -36,10 +36,7 @@ internal abstract class StorageFixture {
 
     @AfterEach fun cleanup() = db.close()
 
-    fun create(config: TopicConfig): Topic = source.connection.use {
-        it.autoCommit = false
-        Jpgmq.createTopic(it, config).also { _ -> it.commit() }
-    }
+    fun create(config: TopicConfig): Topic = source.connection.use { Jpgmq.createTopic(it, config) }
 
     fun scalar(sql: String): String = db.query(sql).single()
 

@@ -47,13 +47,15 @@ public object Jpgmq {
     }
 
     /**
-     * Create storage or verify an identical definition in the caller’s READ COMMITTED transaction.
-     * Throws [IllegalArgumentException] for auto-commit or a conflicting definition. Commit before sharing the topic.
+     * Create or reopen an identical topic at READ COMMITTED. A conflicting definition throws [IllegalArgumentException].
+     * With auto-commit, run one transaction and restore auto-commit. Otherwise the caller commits or rolls back.
      */
     @JvmStatic
     @Throws(SQLException::class)
-    public fun createTopic(connection: Connection, config: TopicConfig): Topic {
-        require(!connection.autoCommit) { "Topic creation requires autoCommit=false." }
+    public fun createTopic(connection: Connection, config: TopicConfig): Topic =
+        if (connection.autoCommit) inTransaction(connection, auto = true) { create(it, config) } else create(connection, config)
+
+    private fun create(connection: Connection, config: TopicConfig): Topic {
         val created = connection.prepareStatement(
             "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
         ).use { statement ->
@@ -79,7 +81,7 @@ public object Jpgmq {
                 createLog(connection, created)
             } catch (e: SQLException) {
                 if (config.compression != Compression.LZ4 || e.message?.contains("lz4", ignoreCase = true) != true) throw e
-                throw SQLException("LZ4 storage failed. Roll back and use Compression.OFF for servers without LZ4.", e.sqlState, e)
+                throw SQLException("${e.diagnostic()} Try Compression.OFF on servers without LZ4.", e.sqlState, e)
             }
             return created
         }

@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import java.sql.SQLException
 import java.time.Duration
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
@@ -49,7 +50,42 @@ internal class TopicStorageTest : StorageFixture() {
         )) assertThrows(IllegalArgumentException::class.java) { create(other) }
         assertEquals(listOf("0", "9", "0", "0"), db.query("SELECT next_offset FROM jpgmq.heads ORDER BY partition_id"))
         assertThrows(SQLException::class.java) { db.execute("UPDATE jpgmq.heads SET next_offset=-1") }
-        source.connection.use { assertThrows(IllegalArgumentException::class.java) { Jpgmq.createTopic(it, c) } }
+    }
+
+    @Test fun `simultaneous auto-commit creators return one complete topic and reusable connections`() {
+        val start = CyclicBarrier(12)
+        val config = TopicConfig("shared", 3)
+        Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+            val calls = List(start.parties) {
+                tasks.submit<Topic> {
+                    source.connection.use { c ->
+                        start.await(8, SECONDS)
+                        val created = Jpgmq.createTopic(c, config)
+                        assertTrue(c.autoCommit)
+                        assertEquals(created, Jpgmq.openTopic(c, config.name))
+                        created
+                    }
+                }
+            }
+            val created = calls.map { it.get(10, SECONDS) }.distinct().single()
+            assertEquals("3", scalar("SELECT count(*) FROM jpgmq.heads WHERE topic_id=${created.id}"))
+        }
+    }
+
+    @Test fun `auto-commit rolls back partial DDL and leaves the connection usable after a conflict`() {
+        db.execute("CREATE VIEW jpgmq.messages_broken AS SELECT 1")
+        source.connection.use { c ->
+            val config = TopicConfig("broken", 2)
+            assertEquals("42P07", assertThrows(SQLException::class.java) { Jpgmq.createTopic(c, config) }.sqlState)
+            assertTrue(c.autoCommit)
+            assertThrows(IllegalStateException::class.java) { Jpgmq.openTopic(c, config.name) }
+            assertEquals("1", scalar("SELECT count(*) FROM pg_class WHERE relnamespace='jpgmq'::regnamespace AND relkind='p'"))
+            db.execute("DROP VIEW jpgmq.messages_broken")
+            val created = Jpgmq.createTopic(c, config)
+            assertThrows(IllegalArgumentException::class.java) { Jpgmq.createTopic(c, TopicConfig(config.name, 1)) }
+            assertTrue(c.autoCommit)
+            assertEquals(created, Jpgmq.openTopic(c, config.name))
+        }
     }
 
     @Test fun `ring logged owned and rolled back together`() {
@@ -63,6 +99,7 @@ internal class TopicStorageTest : StorageFixture() {
         source.connection.use {
             it.autoCommit = false
             val temp = Jpgmq.createTopic(it, TopicConfig("temporary", 2) { compression = Compression.OFF })
+            assertFalse(it.autoCommit)
             it.rollback()
             assertEquals("t", scalar("SELECT to_regclass('jpgmq.log_${temp.id}') IS NULL"))
             assertEquals("0", scalar("SELECT count(*) FROM jpgmq.heads WHERE topic_id=${temp.id}"))

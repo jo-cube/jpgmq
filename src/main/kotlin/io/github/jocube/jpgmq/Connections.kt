@@ -167,7 +167,10 @@ internal inline fun <T> DataSource.borrow(action: (Connection) -> T): T =
 
 internal inline fun <T> DataSource.transaction(action: (Connection) -> T): T = connection.useBorrowed { c ->
     require(!c.isReadOnly) { "Use a writable pool." }
-    val auto = c.autoCommit
+    inTransaction(c, c.autoCommit, action)
+}
+
+internal inline fun <T> inTransaction(c: Connection, auto: Boolean, action: (Connection) -> T): T {
     if (auto) c.autoCommit = false
     val result = try {
         action(c).also { c.commit() }
@@ -184,5 +187,5 @@ internal inline fun <T> DataSource.transaction(action: (Connection) -> T): T = c
         throw error
     }
     if (auto) c.autoCommit = true
-    result
+    return result
 }
