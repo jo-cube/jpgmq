@@ -3,7 +3,11 @@
 Use Java 25+ and one durable PostgreSQL 18+ primary at READ COMMITTED.
 Keep synchronous commits enabled. Size the pool for **concurrent** users,
 including unrelated application work. Set finite checkout, connect and
-server statement timeouts. jpgmq closes its loans. You close the pool.
+server statement timeouts. Choose a pool that interrupts checkout promptly.
+The last close interrupts a waiting cleaner and waits for its thread to exit.
+An active pass can finish. If the driver ignores interruption, checkout
+can still take its configured timeout. Keep the pool open after any close
+timeout and call close again. jpgmq closes its loans. You close the pool.
 
 | Handle | Simultaneous connections |
 |---|---|
@@ -139,6 +143,28 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | Maintenance passTarget | — | requestTimeout / 4 | Positive whole milliseconds up to requestTimeout. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
 | requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
+
+## Several services in one database
+
+Use one role per service. Give each the common metadata grants below and
+restrict the DO loop to its own topics, for example with
+`WHERE name IN ('orders', 'returns')` before `LOOP`. Run the grants again
+for new topics. The metadata tables and views are shared. These grants
+are for trusted services and allow changes to shared state. Use separate
+databases when services need stronger isolation.
+
+Each automatic worker skips topics outside its cleanup grants. Cleanup
+needs TRUNCATE on **every** leaf, plus SELECT on the parent and SELECT,
+INSERT, UPDATE and DELETE on the latest table for compacted topics.
+If no active role has the full set, overdue work remains in
+`jpgmq.cleanup`. Check for `no progress` and restore the grants.
+
+All services share one automatic pass and its rest. If that cannot keep
+up, open Maintenance on a dedicated pool for the topics that need it.
+It can clean during the automatic rest or work on another topic at the
+same time. More workers cannot split one topic. On a saturated server
+they may make foreground delays worse. To move all cleanup off application
+pools, disable automaticCleanup on every publisher and consumer.
 
 ## Database rights
 

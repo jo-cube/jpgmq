@@ -70,8 +70,9 @@ The [consumer protocol](consuming.md) describes assignments, leases and progress
 A worker calls the volatile maintenance function in one auto-commit
 statement per step. The candidate scan skips locked topic rows and cycles
 through topic ids. The topic lock serializes the decision. All subordinate
-queries see fresh snapshots. A late invocation carries only the last topic
-id for fairness. It has no remembered table number or pre-authorized step.
+queries see fresh snapshots. A worker remembers the last topic id
+for fairness and temporarily skips ids refused by the server. It carries
+no table number or pre-authorized step.
 
 The write segment has no segments entry. Opening inserts an entry for
 the draining segment and increments the write number. It requires a free
@@ -103,7 +104,7 @@ cursor. An idle topic stores the active leaf and its insert counter sampled
 before the work check. A change only prompts another look. The timed
 fallback also covers statistics delayed by a session or reset by a crash.
 
-The topic row is the sole cleanup gate across movement, folding, expiry
+The topic row serializes movement, folding, expiry
 and truncation. Each phase runs with fresh snapshots after acquiring it.
 F (compacted_to) is the first unprocessed offset. A pass cannot reach past
 the start of the current segment. During movement it also stops before
@@ -137,23 +138,55 @@ removed before advancing the corresponding floor and reducing the count.
 
 ## Cleanup scheduling and inspection
 
-A pass takes a target in milliseconds. JDBC cancellation is independent of
-this target. A completed fold returns the topic and the remaining offsets,
-including arrivals since rotation. A failed step returns the database error
-after rolling back its subtransaction. These are scheduling hints. The next
-decision still locks the topic and checks the heads, segment and floors.
+Each checkout issues one maintenance statement. A candidate must be due
+and usable by the current role. Check shared metadata privileges once,
+then check the topic's leaves and, for compaction, its log and latest
+table. A racing permission failure rolls back the step. The worker skips
+that topic locally for four to six minutes. Other roles see no retry
+deadline or error from that refusal.
 
-The cleanup view derives due work from the open and oldest segment clocks,
-the outstanding moves, the first waiting prefix and the most recently
-observed expiry deadline. A failed pass preserves the first failure time
-until recovery. Last attempt records work on this topic. Idle checks never
-write a heartbeat. A missing or stale attempt on overdue work is evidence
-of absent progress, not proof that no process exists.
+An automatic worker checks the database deadline, takes a topic with
+SKIP LOCKED, then rechecks the deadline while taking the singleton
+`cleanup_clock` row with SKIP LOCKED. Only the winner can start a step.
+The two locks, work, topic feedback and next eligible time share a
+transaction. Session death rolls them back together. A lost reply after
+commit leaves the rest in force. Maintenance takes only the topic gate
+for work. It can refresh a stale heartbeat after the step without waiting
+on the clock. Neither path locks the clock on a fresh idle scan because
+row locks can themselves generate WAL.
+
+A pass takes a target in milliseconds. JDBC cancellation is independent of
+this target. Start both fold and expiry at 1,000, one tenth the size-based
+rotation threshold. A cold pass has no rate estimate and can still take
+a whole row. Grow by at most a factor of two. After a successful fold,
+compare outstanding offsets including the open segment with the previous
+sample for that topic. On growth shorten its rest down to a quarter of
+a pass. Keep that factor through shrinking samples until the remaining
+count fits the last fold. This estimate does not account for different
+message sizes or partition boundaries. The minimum factor across topics
+sets the database deadline from server elapsed time. The worker returns
+the loan before sleeping. If a check finds nothing due, a known earlier
+retry or turn on the last topic can shorten that worker's idle interval.
+Each new automatic check must still pass the database gate. Checkout,
+transit, commit and scheduling can extend the gap.
+
+For monitoring, record the first reservation time in the existing head
+update, rolling it back with the append. Clear it on movement. The earliest
+such time bounds the rotation alert without reading a leaf or changing
+the actual opening or retention schedule. This time can precede commit
+in a long transaction. The view also uses the oldest segment, moves, the
+first waiting prefix and observed expiry deadline. The shared clock records
+worker activity independently of topic attempts. Its one-minute idle
+refresh also elects one reporter every five minutes. The winner returns
+diagnostics with the pass. A lost reply can lose that interval's log lines,
+so the view remains the independent source of alerts.
 
 One registry lock protects pool identity, registration and retirement.
-When the last client stops, wake the worker. It removes the identity
-only after returning the loan. A new registration before removal keeps
-the same thread. Otherwise the closer joins it. No database call holds
-the lock. Registrations are weak, and the thread inherits no application
-thread locals. Collection is a fallback for abandoned handles. Explicit
-close is the only deterministic shutdown boundary.
+Both edges of checkout run under this lock, with the actual pool call
+outside it. The last departure wakes a sleeping worker or interrupts one
+waiting for a loan. A late loan is returned without starting work. Once
+checkout wins the race, let the pass finish and return the loan. Remove
+the identity only then. A new registration before removal keeps the same
+thread. Otherwise the closer joins it. Registrations are weak, and the
+thread inherits no application thread locals. Collection is a fallback
+for abandoned handles. Explicit close is the deterministic shutdown boundary.

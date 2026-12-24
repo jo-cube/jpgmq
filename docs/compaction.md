@@ -29,9 +29,9 @@ key. Each pass covers at most 100,000 messages and 64 MiB of original data
 in one partition. The first whole row always fits. Larger passes can combine
 more changes to a busy key before writing it once, at a cost in working
 memory for distinct keys. A cancelled fold reduces the next pass, down to
-one row. Folds start at 10,000 messages. The cleaner uses elapsed time to
+one row. Folds start at 1,000 messages. The cleaner uses elapsed time to
 aim for the [cleanup target](cleanup.md), at most doubling after a pass.
-Expiry has a separate limit of up to 10,000 rows.
+Expiry starts at 1,000 rows and grows separately to at most 10,000.
 
 An early turn needs at least 10,000 messages or 64 MiB pending and the
 configured dirty ratio. Lower ratios compact more often and can rewrite

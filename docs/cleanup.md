@@ -1,19 +1,23 @@
 # Cleanup
 
 You do not have to do anything. Open a Publisher or subscribe a Consumer
-and jpgmq looks after all topics in that database, including new ones.
+and jpgmq looks after all topics its database role can clean, including new ones.
 Keep the handles open while the application runs. The first automatic
 check waits a random one to five seconds. Idle checks are four to six
-seconds apart. A short command can finish without a check.
+seconds apart, or sooner for a known deadline on the last topic. A short
+command can finish without a check.
 
 One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
-can run independent workers. PostgreSQL serializes steps per topic and
-skips busy topics. Close all handles before closing the pool. The last
-close interrupts a worker waiting to borrow, then joins it. An active pass
+can run independent workers. PostgreSQL admits one automatic pass at
+a time per database. Workers that find another pass running or the database
+resting return their loans and try again at a later check.
+
+Close all handles before closing the pool. The last close interrupts a
+worker waiting to borrow, then joins it. An active pass
 returns its connection first. Use an interruptible pool and finite connect
-and checkout timeouts. A DataSource that ignores interrupts can delay close. If a close times out, keep the pool
-open and call close again to finish waiting.
+and checkout timeouts. A DataSource that ignores interrupts can delay
+close. If close times out, keep the pool open and call close again.
 
 Set `automaticCleanup = false` in PublisherConfig or ConsumerConfig to
 exclude that handle. To use a separate pool, role or process, disable it
@@ -25,22 +29,47 @@ checks every five seconds when idle. Its interval and requestTimeout
 default to five and thirty seconds. Its passTarget defaults to one quarter
 of requestTimeout, rounded down to whole milliseconds with a minimum of one.
 
-Automatic cleanup targets 250 ms of database work with a separate two-second
-statement timeout. It returns the connection and rests ten times as long
-as the pass took, at least one millisecond. If outstanding offsets after a
-fold exceed the previous sample for that topic, the worker halves the rest multiplier
-with integer division (10, 5, 2, 1) down to one. The next non-growing
-sample restores ten. This shares a busy connection but
-cannot guarantee a latency bound. A single physical row, locks, checkout,
-cancellation or commit can exceed the target. A dedicated pool is useful
-for sustained backlogs and short consumer sessions.
+Maintenance on a separate pool can work alongside automatic cleanup,
+even during its rest. Each pass skips topics another worker is cleaning.
+Use this for more throughput across topics, or to give cleanup its own
+connection budget.
 
-Only use a writable primary at READ COMMITTED with bounded pool and socket
+## Sharing a busy pool
+
+Automatic cleanup aims for 250 ms of database work and requests cancellation
+after two seconds. The first fold targets 1,000 messages and the first
+expiry targets 1,000 keys. Each budget can double after a fast pass. A single whole
+log row always fits.
+
+The database normally rests for ten times the server work time, at least
+one millisecond. After each fold the worker counts outstanding offsets
+across that topic, including new arrivals. Growth shortens its rest in
+steps from 10 to 5, 2, 1, ½ and ¼ times the pass. The shorter rest holds
+until the number left fits in a fold the size of the one just completed.
+The shortest rest wins across topics. DELETE needs no offset feedback.
+Emptying one table removes all its messages in one pass however full it is.
+
+At the shortest rest, cleanup can use about four fifths of a connection's
+time. On a pool of one, publishers and consumers can queue
+behind it. In two short tests on PostgreSQL 18 limited to 0.2 CPU,
+two publishing threads shared one connection with a reader and cleanup. With
+400,000 waiting messages and the usual tenfold rest, publish p99 was
+11 and 34 ms. Starting at the shortest rest raised p99 to 308 and 494 ms.
+The median rose from about 1 ms to 1.3 ms. These samples illustrate
+contention on a small server.
+A physical row, locks, checkout, cancellation or commit can exceed the
+target. Allow extra room for consumer heartbeat renewal and check latency
+on your own network.
+
+Use a writable primary at READ COMMITTED with bounded pool and socket
 waits. Both auto-commit settings work. See [pool sizes and grants](production.md).
-If permission is denied the worker warns once and retries every four to six
-minutes. Grant cleanup access or move the work to another pool. Other
-database failures retry after an idle wait. Cleanup errors stay in the
-worker. A stopped worker leaves data in place.
+A role with no cleanup rights gets one warning and retries every four to
+six minutes. A refusal on one topic leaves the others runnable. Grant the
+missing rights or move cleanup to another pool. Other connection failures
+retry after an idle wait. Cleanup errors stay in the worker. A stopped
+worker leaves data in place.
+
+## Retention and monitoring
 
 For DELETE, retention defaults to seven days. It is measured from segment closure.
 Set `segments` at topic creation to choose the number of physical
@@ -56,7 +85,7 @@ deletion. See [consumption errors](consuming.md#handling-failures).
 Inspect the topic catalog when cleanup falls behind.
 
 ```sql
-SELECT topic, work, pending, overdue_since, status, last_attempt,
+SELECT topic, work, pending, overdue_since, status, looked_at, last_attempt,
        blocked_on, blocked_since, last_error, retry_at, next_run
 FROM jpgmq.cleanup
 WHERE overdue_since IS NOT NULL OR last_error IS NOT NULL
@@ -66,13 +95,21 @@ ORDER BY overdue_since;
 Use this query from an external monitor even when no process is running.
 Pending counts uncompacted offsets or, for DELETE, offsets in the active
 head segments. Work names the earliest known deadline, including scheduled
-work. A rotation deadline starts from segment opening and may predate its
-first message. The view uses recorded expiry deadlines and time-based turns.
+work. The rotation alert clock starts with the first append in a segment.
+Cleanup can turn it sooner, including immediately after a long quiet
+period. The view uses recorded expiry deadlines and time-based turns.
 A size-triggered turn or newly due key expiry may need a scan to become
-visible. No recent worker means this topic is overdue and has no attempt
-in the last five minutes. This can include a worker waiting on a lock.
-Running workers log overdue work older than five minutes and failures every
-five minutes. A database outage can only be logged by the client.
+visible.
+
+- `looked_at` records a worker check anywhere in the database, refreshed
+  about once a minute when idle. `no recent worker` means work is due and
+  there has been no such check for five minutes.
+- `last_attempt` is specific to a topic. `no progress` means workers are
+  checking the database but this topic has been overdue for at least five
+  minutes without a recent attempt. Check its grants and locks.
+- One worker logs failures and work overdue by five minutes on a shared
+  five-minute schedule. An unreachable database can only be reported by
+  the client. With no workers, use an external alert on the view.
 
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A
