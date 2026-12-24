@@ -7,7 +7,7 @@ extra keys in an application copy.
 
 ## State in memory
 
-A saved position cannot restore a lost map. This [example](../examples/consumer/src/main/kotlin/example/Main.kt)
+A saved position cannot restore a lost map. This [example](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
 uses one dedicated group, one reader and one topic with UTF-8 keys and decimal
 prices. It returns a snapshot. Every assignment clears the map and restarts
 **all** partitions this reader owns before delivery. Never return a partial map.
@@ -24,24 +24,25 @@ fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
             }
         })
         do {
-            val batch = reader.poll(Duration.ZERO)
-            check(reader.assignment().size == prices.config.partitions) { "Use a dedicated group for this snapshot." }
+            val batch = reader.poll(Duration.ofSeconds(1))
             for (row in batch) {
                 val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
                 val value = row.value
                 if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
             }
             reader.commit(batch)
-        } while (!reader.isCaughtUp())
+        } while (reader.assignment().size < prices.config.partitions || !reader.isCaughtUp())
         table
     }
 ```
 
-`poll(Duration.ZERO)` waits for one read attempt. Apply the batch before
-committing. A failed seek, gap, lost assignment or other exception aborts
-the snapshot. Discard the map and run the whole function again after fixing
-the cause. A crash can replay any record. Set a deadline for the whole
-rebuild in your application if it cannot wait indefinitely.
+After a crash the replacement waits for the old lease to expire, then
+replays all partitions. The one-second poll lets the reader back off while
+it waits. A second live reader in the group can keep it waiting forever.
+Set the overall deadline in your application.
+
+Apply each batch before committing. If a seek, read or commit fails, discard
+the map and restart after fixing the cause.
 
 For continuous service across processes, keep a map and readiness flag per
 partition. In [assignment callbacks](consuming.md#assignment-callbacks) rewind

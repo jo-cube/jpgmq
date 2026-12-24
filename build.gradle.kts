@@ -177,6 +177,10 @@ kotlin.target.compilations.named("integrationTest") {
     associateWith(kotlin.target.compilations.getByName("main"))
 }
 
+tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileIntegrationTestKotlin") {
+    source("examples/consumer/src/main/kotlin/example/PriceTable.kt")
+}
+
 tasks.check {
     dependsOn(testing.suites.named("integrationTest"))
 }

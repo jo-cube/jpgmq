@@ -86,29 +86,6 @@ private fun seed(pool: DataSource) {
     check(priceTable(pool, prices) == mapOf("tea" to 300))
 }
 
-fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
-    Consumer(pool, ConsumerConfig("initial-prices")).use { reader ->
-        require(prices.config.cleanupPolicy == CleanupPolicy.COMPACT)
-        val table = mutableMapOf<String, Int>()
-        reader.subscribe(prices, object : ConsumerRebalanceListener {
-            override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
-                table.clear()
-                reader.seekToBeginning(reader.assignment())
-            }
-        })
-        do {
-            val batch = reader.poll(Duration.ZERO)
-            check(reader.assignment().size == prices.config.partitions) { "Use a dedicated group for this snapshot." }
-            for (row in batch) {
-                val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
-                val value = row.value
-                if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
-            }
-            reader.commit(batch)
-        } while (!reader.isCaughtUp())
-        table
-    }
-
 private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
     db.autoCommit = false
     try {

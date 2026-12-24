@@ -1,12 +1,36 @@
 package io.github.jocube.jpgmq
 
+import example.priceTable
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
 internal class PriceTableTest : CompactFixture() {
+    @Test fun `the snapshot waits for an abandoned partition even after catching up on another`() {
+        topic = create(TopicConfig("prices", 2) { cleanupPolicy = CleanupPolicy.COMPACT })
+        val keys = List(2) { keyFor(it)!!.decodeToString() }
+        put(item(keys[0], "10"), item(keys[1], "20"))
+        val group = Membership(source, ConsumerConfig("initial-prices"), listOf(topic))
+        val old = group.join()
+        val snapshot = FutureTask { priceTable(source, topic) }
+        val worker = Thread.startVirtualThread(snapshot)
+        try {
+            eventually { scalar("SELECT count(next_member_id) FROM jpgmq.assignments") == "1" }
+            group.release(old, mapOf(TopicPartition(topic, 1) to 1L))
+            eventually { scalar("SELECT count(*) FROM jpgmq.assignments WHERE restarts=1 AND position=1") == "1" }
+            assertFalse(snapshot.isDone)
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity' WHERE member_id='${old.id}'")
+            assertEquals(mapOf(keys[0] to 10, keys[1] to 20), snapshot.get(6, SECONDS))
+        } finally {
+            worker.interrupt()
+            worker.join(5000)
+        }
+    }
+
     @Test fun `the guide keeps the table and position together across restarts and deletes`() {
         topic = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
         fun queries(guide: String) = File("docs/$guide.md").readText()
