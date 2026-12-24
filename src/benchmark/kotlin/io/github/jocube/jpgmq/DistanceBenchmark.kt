@@ -13,24 +13,19 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
-// Configuration is separate so a comparison can compile just this adapter
-// against another public API without changing the workload.
-internal object DistanceSettings {
-    fun initialize(pool: DataSource) = Jpgmq.initialize(pool)
-    fun topic(name: String, partitions: Int) = TopicConfig(name, partitions)
-    fun producer(packed: Boolean) = PublisherConfig {
-        automaticCleanup = false
-        maxInFlightRequests = 5
-        if (packed) {
-            // Allow one full application window before flush, even for one topic.
-            batchSize = 4000 * (256 + 64)
-            linger = java.time.Duration.ofSeconds(1)
-        }
+private const val HEADS_PER_STEP = 256
+
+private fun publisherConfig(packed: Boolean) = PublisherConfig {
+    automaticCleanup = false
+    maxInFlightRequests = 5
+    if (packed) {
+        // Allow one full application window before flush, even for one topic.
+        batchSize = 4000 * (256 + 64)
+        linger = java.time.Duration.ofSeconds(1)
     }
-    fun reader(group: String) = ConsumerConfig(group) { automaticCleanup = false; autoOffsetReset = AutoOffsetReset.EARLIEST }
-    fun step(pool: DataSource) = maintain(pool)
-    fun headsPerStep() = 256
 }
+
+private fun consumerConfig(group: String) = ConsumerConfig(group) { automaticCleanup = false; autoOffsetReset = AutoOffsetReset.EARLIEST }
 
 internal object DistanceBenchmark {
     @JvmStatic fun main(args: Array<String>) {
@@ -55,7 +50,7 @@ internal object DistanceBenchmark {
                         user = name
                         this.password = password
                     }
-                    DistanceSettings.initialize(direct)
+                    Jpgmq.initialize(direct)
                     Delay(port, ms).use { proxy ->
                         val config = HikariConfig().apply {
                             jdbcUrl = "$url:${proxy.port}/$name?sslmode=disable&gssEncMode=disable&socketFactory=${Meter::class.java.name}"
@@ -94,7 +89,7 @@ private class DistanceRun(
     private fun topic(name: String, partitions: Int = 1): Topic {
         observer.autoCommit = false
         try {
-            val topic = Jpgmq.createTopic(observer, DistanceSettings.topic(name, partitions))
+            val topic = Jpgmq.createTopic(observer, TopicConfig(name, partitions))
             observer.commit()
             return topic
         } catch (e: Throwable) {
@@ -131,7 +126,7 @@ private class DistanceRun(
         if (sample) operations()
         val backlog = topic("backlog")
         Publisher(direct, PublisherConfig { automaticCleanup = false }).use { p -> repeat(n / 4000) { p.publish(List(4000) { record(backlog) }) } }
-        Consumer(pool, DistanceSettings.reader("drain")).use { c ->
+        Consumer(pool, consumerConfig("drain")).use { c ->
             c.subscribe(backlog)
             val warm = c.poll(ZERO)
             check(warm.size == 500)
@@ -151,7 +146,7 @@ private class DistanceRun(
         for (packed in profiles) for (width in listOf(1, 20)) {
             val label = if (packed) "packed-$width" else "send-$width"
             val topics = List(width) { topic("$label-$it") }
-            val producer = if (mode == "defaults") PublisherConfig { automaticCleanup = false } else DistanceSettings.producer(packed)
+            val producer = if (mode == "defaults") PublisherConfig { automaticCleanup = false } else publisherConfig(packed)
             Publisher(pool, producer).use { p ->
                 fun window() {
                     val pending = List(4000) { p.send(record(topics[it % width])) }
@@ -167,12 +162,12 @@ private class DistanceRun(
         Publisher(direct, PublisherConfig { automaticCleanup = false }).use { it.publish(record(ring)) }
         sql("UPDATE jpgmq.topics SET opened_at='2000-01-01' WHERE id=${ring.id}")
         measure("rotate", 1000) {
-            val step = DistanceSettings.headsPerStep()
-            repeat(2 + (1000 + step - 1) / step) { check(DistanceSettings.step(pool) == ring.id) }
+            val step = HEADS_PER_STEP
+            repeat(2 + (1000 + step - 1) / step) { check(maintain(pool) == ring.id) }
         }
         check(number("SELECT count(*) FROM jpgmq.segments WHERE topic_id=${ring.id} AND closed_at IS NOT NULL") == 1L)
         sql("UPDATE jpgmq.segments SET closed_at='2000-01-01' WHERE topic_id=${ring.id}")
-        measure("empty") { check(DistanceSettings.step(pool) == ring.id) }
+        measure("empty") { check(maintain(pool) == ring.id) }
         check(number("SELECT first_segment FROM jpgmq.topics WHERE id=${ring.id}") == 1L)
     }
 
@@ -192,7 +187,7 @@ private class DistanceRun(
             }
             measure("send") { p.send(item).get(5, SECONDS) }
         }
-        val membership = Membership(pool, DistanceSettings.reader("members"), listOf(t))
+        val membership = Membership(pool, consumerConfig("members"), listOf(t))
         lateinit var first: Member
         lateinit var next: Member
         measure("join") { first = membership.join() }
@@ -219,7 +214,7 @@ private class DistanceRun(
                 }
             }
         }
-        Consumer(source, DistanceSettings.reader("ops")).use { c ->
+        Consumer(source, consumerConfig("ops")).use { c ->
             c.subscribe(t)
             c.poll(ZERO)
             measure("seek") { c.seek(TopicPartition(t, 0), 0) }
