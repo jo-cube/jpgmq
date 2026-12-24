@@ -316,4 +316,29 @@ internal class SharedCleanupTest : CompactFixture() {
             db.execute("UPDATE jpgmq.topics SET attempts=0,last_error=NULL,idle_leaf=NULL WHERE id=${topic.id}")
         }
     }
+
+    @Test fun `an idle scan skips all four hundred grant probes and a due scan stops at its winner`() {
+        // The selector needs only catalog rows. Fail the probe itself if
+        // it touches any of the sleeping topics, even once.
+        db.execute("""
+            INSERT INTO jpgmq.topics(name,partitions,retention_millis,cleanup_policy,min_compaction_lag_millis,
+                max_compaction_lag_millis,min_cleanable_dirty_ratio,delete_retention_millis,partitioner,
+                compression,key_lookup,slots,max_message_bytes,next_run)
+            SELECT 'quiet'||i,1,1,'COMPACT',0,1,0.5,1,'MURMUR2','OFF',true,4,1,'infinity'
+            FROM generate_series(1,399) i;
+            CREATE SEQUENCE probes;
+            CREATE OR REPLACE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean LANGUAGE plpgsql AS $$
+            BEGIN
+                IF t.id<>${topic.id} THEN RAISE EXCEPTION 'Checked sleeping topic %',t.id; END IF;
+                PERFORM nextval('probes');
+                RETURN true;
+            END $$
+        """)
+        assertNull(automatic().id)
+        assertEquals("f", scalar("SELECT is_called FROM probes"))
+        publish()
+        due()
+        assertEquals(topic.id, automatic().id)
+        assertEquals("1", scalar("SELECT last_value FROM probes"))
+    }
 }

@@ -4,8 +4,8 @@ You do not have to do anything. If all your processes live for only a
 second or two, keep a `Maintenance` worker running in a longer-lived
 process. Short commands can finish before the first automatic check.
 
-Open a Publisher or subscribe a Consumer
-and jpgmq looks after all topics its database role can clean, including new ones.
+Open a Publisher or subscribe a Consumer and jpgmq looks after all
+topics its database role can clean, including new ones.
 Keep the handles open while the application runs. The first automatic
 check waits a random one to five seconds. Idle checks are four to six
 seconds apart, or sooner for the earliest known topic retry or turn.
@@ -14,8 +14,8 @@ One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
 can run independent workers. PostgreSQL admits one automatic pass at
 a time per database. Workers that find another pass running or the database
-resting return their loans. Only the worker that just ran the latest
-automatic pass follows the rest or wakes early for a scheduled check.
+resting return their loans. Only the worker that ran the last automatic
+pass follows the rest or wakes early for a scheduled check.
 
 Close all handles before closing the pool. The last close interrupts a
 worker waiting to borrow, then joins it. An active pass
@@ -43,14 +43,15 @@ connection budget.
 Automatic cleanup aims for 250 ms of database work and requests cancellation
 after two seconds. Cleanup disables PostgreSQL just-in-time compilation
 for its short calls. The application needs no special settings.
-The first fold targets 1,000 messages and the first
-expiry targets 1,000 keys. Each budget can double after a fast pass. A single whole
+The first fold targets 1,000 messages and the first expiry targets
+1,000 keys. Each budget can double after a fast pass. A single whole
 log row always fits.
 
 The database normally rests for ten times the server work time, at least
 one millisecond and at most 20 seconds. A rest deadline farther ahead
-than this is ignored, for example after a clock correction. After each fold the worker counts outstanding offsets
-across that topic, including new arrivals. Growth shortens its rest in
+than this is ignored, for example after a clock correction. After each
+fold the worker counts outstanding offsets across that topic, including
+new arrivals. Growth shortens its rest in
 steps from 10 to 5, 2, 1, ½ and ¼ times the pass. The shorter rest holds
 until the number left fits the estimated budget of a full pass, even
 when the last partition had fewer messages. The shortest rest among
@@ -60,10 +61,9 @@ topic drops out. If no worker can fold it, its influence expires after
 Emptying one table removes all its messages in one pass however full it is.
 
 At the shortest rest, cleanup can use about four fifths of a connection's
-time. On a pool of one, publishers and consumers can queue
-behind it.
-A physical row, locks, checkout, cancellation or commit can exceed the
-target. Allow extra room for consumer heartbeat renewal and check latency
+time. On a pool of one, publishers and consumers can queue behind it.
+A physical row, locks, checkout, cancellation or commit can exceed
+the target. Allow extra room for consumer heartbeat renewal and check latency
 on your own network.
 
 Use a writable primary at READ COMMITTED with bounded pool and socket
@@ -116,8 +116,7 @@ visible.
   five-minute schedule. A separate request reads the report after the
   pass commits. If that request fails, the work stands and the next
   report waits for the next interval. An unreachable database can only
-  be reported by
-  the client. With no workers, use an external alert on the view.
+  be reported by the client. With no workers, use an external alert on the view.
 
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A

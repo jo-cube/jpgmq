@@ -504,6 +504,7 @@ DECLARE
     tick jpgmq.cleanup_clock;
     max_rest constant interval := interval '20 seconds';
     compact_allowed boolean;
+    candidate bigint;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
@@ -543,24 +544,34 @@ BEGIN
             'jpgmq.next_expiry','jpgmq.expire_prefix','jpgmq.next_rest']) fn
             WHERE NOT has_function_privilege(fn::regproc,'EXECUTE'));
 
-    SELECT * INTO t FROM jpgmq.topics x
-    WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
-        x.next_run <= statement_timestamp() OR
-        (x.idle_leaf IS NOT NULL AND pg_stat_get_tuples_inserted(x.idle_leaf) <> x.idle_inserts)
-    ELSE x.next_run <= statement_timestamp() AND (
-        x.last_error IS NOT NULL OR
-        EXISTS (SELECT FROM jpgmq.segments s WHERE s.topic_id=x.id AND
-            (s.closed_at IS NULL OR (s.number=x.first_segment AND
-                extract(epoch FROM statement_timestamp()-s.closed_at)*1000 >= x.retention_millis))) OR
-        (x.write_segment-x.first_segment < x.slots-1 AND
-            extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
-            EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
-    ) END
-    AND (x.cleanup_policy='DELETE' OR compact_allowed)
-    AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
-    ORDER BY x.id <= after_id, x.id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED;
-    IF NOT FOUND THEN
-        denied := EXISTS (SELECT FROM jpgmq.topics) AND NOT EXISTS (
+    -- Separate the due scan from the grant probe. The planner may
+    -- otherwise check every leaf before evaluating a cheap schedule hint.
+    FOR candidate IN
+        SELECT x.id FROM jpgmq.topics x
+        WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
+            x.next_run <= statement_timestamp() OR
+            (x.idle_leaf IS NOT NULL AND pg_stat_get_tuples_inserted(x.idle_leaf) <> x.idle_inserts)
+        ELSE x.next_run <= statement_timestamp() AND (
+            x.last_error IS NOT NULL OR
+            EXISTS (SELECT FROM jpgmq.segments s WHERE s.topic_id=x.id AND
+                (s.closed_at IS NULL OR (s.number=x.first_segment AND
+                    extract(epoch FROM statement_timestamp()-s.closed_at)*1000 >= x.retention_millis))) OR
+            (x.write_segment-x.first_segment < x.slots-1 AND
+                extract(epoch FROM statement_timestamp()-x.opened_at)*1000*(x.slots-2) >= x.retention_millis AND
+                EXISTS (SELECT FROM jpgmq.heads h WHERE h.topic_id=x.id AND h.next_offset>h.segment_start))
+        ) END
+        ORDER BY x.id <= after_id, x.id
+    LOOP
+        SELECT * INTO t FROM jpgmq.topics x
+        WHERE x.id=candidate AND (x.cleanup_policy='DELETE' OR compact_allowed)
+          AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
+        FOR NO KEY UPDATE SKIP LOCKED;
+        EXIT WHEN FOUND;
+    END LOOP;
+    IF t.id IS NULL THEN
+        -- No due topic means no per-topic checks. If every candidate
+        -- failed, distinguish a locked or idle grant from total denial.
+        denied := FOUND AND NOT EXISTS (
             SELECT FROM jpgmq.topics x WHERE (x.cleanup_policy='DELETE' OR compact_allowed)
                 AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
         );

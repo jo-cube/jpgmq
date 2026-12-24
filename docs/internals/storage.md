@@ -140,8 +140,11 @@ removed before advancing the corresponding floor and reducing the count.
 
 Each checkout issues one maintenance statement. A candidate must be due
 and usable by the current role. Check shared metadata privileges once,
-then check the topic's leaves and, for compaction, its log and latest
-table. A racing permission failure rolls back the step. The worker skips
+then order due ids and check each candidate's leaves and, for compaction,
+its log and latest table until a topic can be locked. An empty due list
+needs no per-topic probes. If all candidates were refused or locked,
+stop at the first usable grant before deciding on permission backoff.
+A racing permission failure rolls back the step. The worker skips
 that topic locally for four to six minutes. Other roles see no retry
 deadline or error from that refusal.
 
@@ -168,14 +171,16 @@ estimate, subject to row sizes and the byte budget. Use the minimum
 factor for awake compacting topics without a lock retry or error that
 folded in the last 20 seconds (ten times the automatic cancellation
 threshold). Only a successful fold renews that window. A revoked grant
-or indefinitely held topic row cannot keep the whole database busy. The worker returns
-the loan before sleeping. Cap rest at 20 seconds and ignore a shared
-deadline beyond that horizon at both checks. Each automatic pass
+or indefinitely held topic row cannot keep the whole database busy.
+
+The worker returns the loan before sleeping. Cap rest at 20 seconds
+and ignore a shared deadline beyond that horizon at both checks.
+Each automatic pass
 increments the clock's pass number. Only the worker holding the current
 number follows a remaining rest or the earliest finite topic retry.
 The number distinguishes successive winners even on the same topic.
-An idle hint never extends shared rest. Each check still passes the gate. Checkout,
-transit, commit and scheduling can extend the gap.
+An idle hint never extends shared rest. Each check still passes the gate.
+Checkout, transit, commit and scheduling can extend the gap.
 
 For monitoring, record the first reservation time in the existing head
 update, rolling it back with the append. Clear it on movement. The earliest
