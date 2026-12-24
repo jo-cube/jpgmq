@@ -10,7 +10,9 @@ One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
 can run independent workers. PostgreSQL serializes steps per topic and
 skips busy topics. Close all handles before closing the pool. The last
-close waits for outstanding cleanup. If a close times out, keep the pool
+close interrupts a worker waiting to borrow, then joins it. An active pass
+returns its connection first. Use an interruptible pool and finite connect
+and checkout timeouts. A DataSource that ignores interrupts can delay close. If a close times out, keep the pool
 open and call close again to finish waiting.
 
 Set `automaticCleanup = false` in PublisherConfig or ConsumerConfig to

@@ -82,6 +82,52 @@ internal class AutomaticCleanupTest : StorageFixture() {
         }
     }
 
+    @Test fun `close interrupts checkout while the caller holds the only connection`() {
+        oneSlot(source) { connectionTimeout = 30000 }.use { pool ->
+            pool.connection.use {
+                val publisher = Publisher(pool)
+                val worker = cleanup.current(pool)!!.thread
+                try {
+                    eventually { pool.hikariPoolMXBean.threadsAwaitingConnection == 1 }
+                    publisher.close(Duration.ofSeconds(1))
+                    assertFalse(worker.isAlive)
+                    assertEquals(1, pool.hikariPoolMXBean.activeConnections)
+                } finally {
+                    pool.close()
+                }
+            }
+        }
+        source.assertReleased()
+    }
+
+    @Test fun `offline and exhausted checkouts stop even if a loan races the interrupt`() {
+        for (late in listOf(false, true)) {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val pool = object : Intercept(source) {
+                override fun getConnection(): Connection {
+                    entered.countDown()
+                    try { release.pass() } catch (_: InterruptedException) {
+                        if (late) return super.getConnection()
+                    }
+                    throw SQLException("offline")
+                }
+            }
+            val handle = Maintenance(pool)
+            val worker = cleanup.current(pool)!!.thread
+            try {
+                entered.pass()
+                handle.close(Duration.ofSeconds(1))
+                assertFalse(worker.isAlive)
+                assertEquals(0, pool.calls.get())
+                source.assertReleased()
+            } finally {
+                release.countDown()
+                handle.close()
+            }
+        }
+    }
+
     @Test fun `last close joins a borrowed pass before returning the pool`() {
         val pool = Gate(source)
         val publisher = Publisher(pool)

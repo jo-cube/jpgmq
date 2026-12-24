@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.slf4j.LoggerFactory
 import java.lang.ref.WeakReference
+import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
 import java.util.IdentityHashMap
@@ -32,6 +33,7 @@ internal class CleanupRegistry(
             closed = true
             worker.clients.removeIf { it.refersTo(this) || it.refersTo(null) }
             last = worker.clients.isEmpty()
+            if (last && worker.borrowing) worker.thread.interrupt()
             if (last || worker.explicit != null) worker.changed.signalAll()
         }
 
@@ -72,6 +74,35 @@ internal class CleanupRegistry(
         var explicit: Client? = null
 
         private val plan = CleanupSchedule()
+        var borrowing = false
+            private set
+
+        // Serialize both edges of checkout with the last stop. Never
+        // interrupt a statement or a pool return, even on a late success.
+        private val pool = object : DataSource by source {
+            override fun getConnection(): Connection {
+                lock.withLock {
+                    if (clients.isEmpty()) throw Retired()
+                    borrowing = true
+                }
+                val loan = try {
+                    source.connection
+                } catch (error: Exception) {
+                    if (finishCheckout()) throw Retired()
+                    throw error
+                }
+                if (finishCheckout()) {
+                    loan.closeBorrowed()
+                    throw Retired()
+                }
+                return loan
+            }
+
+            private fun finishCheckout() = lock.withLock {
+                borrowing = false
+                Thread.interrupted() || clients.isEmpty()
+            }
+        }
 
         override fun run() {
             var next = System.nanoTime() + plan.startDelay()
@@ -100,12 +131,14 @@ internal class CleanupRegistry(
                     }
                     explicit?.config
                 }
-                val delay = plan.run(source, config)
+                val delay = plan.run(pool, config)
                 next = System.nanoTime() + delay
             }
         }
     }
 }
+
+private class Retired : Exception()
 
 internal val cleanup = CleanupRegistry()
 
@@ -145,7 +178,7 @@ internal class CleanupSchedule(
             if (started - reportAt >= 0 && !denied) {
                 reportAt = started + REPORT
                 warned.clear()
-                try { report(source, limit) } catch (error: Exception) {
+                try { report(source, limit) } catch (_: Retired) { return idle } catch (error: Exception) {
                     // Inspection grants are independent of the right to clean.
                     warning("Cannot inspect jpgmq.cleanup. Check SELECT permission and connectivity. ${error.message}")
                 }
@@ -168,6 +201,7 @@ internal class CleanupSchedule(
             if (step == null) return idle
             return if (config == null) restAfter(started) else 0
         } catch (error: Exception) {
+            if (error is Retired) return idle
             if (error is SQLException && error.sqlState == "42501") return missingRights()
             if (!unavailable) warning("Cleanup unavailable. Will retry. ${error.message}")
             unavailable = true
