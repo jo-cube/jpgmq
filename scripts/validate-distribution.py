@@ -6,17 +6,19 @@ import json
 import os
 import re
 import shutil
-from pathlib import Path
 import struct
 import subprocess
-import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
-root = Path(__file__).resolve().parents[1]
+from fixture import database, root
+
+if not __debug__:
+    raise SystemExit("Verification needs Python assertions.")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--version", default="0.1.0-SNAPSHOT")
-version = parser.parse_args().version
+args = parser.parse_args()
+version = args.version
 if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", version):
     parser.error("Invalid Maven version.")
 output = root / "build/distribution"
@@ -27,17 +29,18 @@ repository = root / "build/local-maven"
 def gradle(name, arguments, env=None):
     log = output / f"{name}.log"
     with log.open("w") as stream:
-        subprocess.run(["./gradlew", *arguments, f"-PreleaseVersion={version}", "--warning-mode", "fail"], cwd=root,
+        flags = ["--offline"] if os.getenv("GRADLE_OFFLINE") == "1" else []
+        subprocess.run(["./gradlew", *flags, *arguments, f"-PreleaseVersion={version}", "--warning-mode", "fail"], cwd=root,
                        env=env, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=180)
     print(f"{name}: passed ({log.relative_to(root)})", flush=True)
 
 
-gradle("publish", ["publishToMavenLocal", f"-Dmaven.repo.local={repository}"])
-gradle("runtime-dependencies", ["dependencies", "--configuration", "runtimeClasspath"])
-runtime = (output / "runtime-dependencies.log").read_text()
+gradle("publish", ["publishToMavenLocal", f"-Dmaven.repo.local={repository}",
+                   "dependencies", "--configuration", "runtimeClasspath"])
+runtime = (output / "publish.log").read_text()
 assert "FAILED" not in runtime
 assert not any(module in runtime for module in ["opentelemetry-sdk", "opentelemetry-javaagent", "opentelemetry-exporter",
-                                               "slf4j-simple", "logback", "HikariCP", "junit", "testcontainers"]), runtime
+                                               "kotlinx-coroutines", "slf4j-simple", "logback", "HikariCP", "junit", "testcontainers"]), runtime
 publication = repository / "io/github/jo-cube/jpgmq" / version
 artifact = publication / f"jpgmq-{version}.jar"
 sources = publication / f"jpgmq-{version}-sources.jar"
@@ -50,19 +53,22 @@ assert pom.findtext("m:version", namespaces=namespace) == version
 assert pom.findtext("m:licenses/m:license/m:name", namespaces=namespace) == "MIT License"
 assert pom.findtext("m:scm/m:url", namespaces=namespace) == "https://github.com/jo-cube/jpgmq"
 dependencies = {
-    dependency.findtext("m:artifactId", namespaces=namespace): dependency.findtext("m:scope", namespaces=namespace)
-    for dependency in pom.findall("m:dependencies/m:dependency", namespace)
+    "io.opentelemetry:opentelemetry-api": "compile", "org.jetbrains.kotlin:kotlin-stdlib": "compile",
+    "org.flywaydb:flyway-core": "runtime", "org.flywaydb:flyway-database-postgresql": "runtime",
+    "org.postgresql:postgresql": "runtime", "org.slf4j:slf4j-api": "runtime",
 }
-assert dependencies == {
-    "kotlinx-coroutines-core-jvm": "compile", "kotlin-stdlib": "compile",
-    "flyway-core": "runtime", "flyway-database-postgresql": "runtime", "postgresql": "runtime",
-    "slf4j-api": "runtime", "opentelemetry-api": "runtime",
-}, dependencies
+actual = [(d.findtext("m:groupId", namespaces=namespace) + ":" + d.findtext("m:artifactId", namespaces=namespace),
+           d.findtext("m:scope", namespaces=namespace)) for d in pom.findall("m:dependencies/m:dependency", namespace)]
+assert sorted(actual) == sorted(dependencies.items()), f"Unexpected POM dependencies: {actual}"
 module = json.loads((publication / f"jpgmq-{version}.module").read_text())
 assert {variant["name"] for variant in module["variants"]} >= {"apiElements", "runtimeElements", "sourcesElements", "javadocElements"}
 for variant in module["variants"]:
     if variant["name"] in {"apiElements", "runtimeElements"}:
         assert variant["attributes"]["org.gradle.jvm.version"] == 25
+        expected = sorted(name for name, scope in dependencies.items()
+                          if scope == "compile" or variant["name"] == "runtimeElements")
+        modules = sorted(d["group"] + ":" + d["module"] for d in variant["dependencies"])
+        assert modules == expected, (variant["name"], modules)
 migrations = list((root / "src/main/resources/jpgmq/db/migration").glob("*.sql"))
 with zipfile.ZipFile(artifact) as jar:
     classes = [name for name in jar.namelist() if name.endswith(".class")]
@@ -73,7 +79,7 @@ with zipfile.ZipFile(artifact) as jar:
     assert [p.name for p in migrations] == ["V1__initial_schema.sql"]
     assert {name for name in jar.namelist() if name.endswith(".sql")} == {"jpgmq/db/migration/V1__initial_schema.sql"}
     for path in migrations:
-        assert jar.read(f"jpgmq/db/migration/{path.name}") == path.read_bytes()
+        assert jar.read(f"jpgmq/db/migration/{path.name}") == path.read_bytes(), f"Changed migration {path.name}"
 with zipfile.ZipFile(sources) as jar:
     kotlin_sources = list((root / "src/main/kotlin").rglob("*.kt"))
     assert {name for name in jar.namelist() if name.endswith(".kt")} == {
@@ -84,6 +90,7 @@ with zipfile.ZipFile(sources) as jar:
     assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
 
 with zipfile.ZipFile(documentation) as jar:
+    assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
     assert "index.html" in jar.namelist()
     assert any("publisher" in name.lower() and name.endswith(".html") for name in jar.namelist())
     assert not any(any(part in name for part in ["/-compaction/", "/-delivery-benchmark/", "/-agent-validation/"]) for name in jar.namelist())
@@ -97,33 +104,11 @@ for name, digest in before.items():
         if name.endswith((".pom", ".module")) else root / "build/libs" / name
     assert hashlib.sha256(rebuilt.read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
 
-compose = ["docker", "compose", "--project-name", "jpgmq-test", "-f", "compose.yaml"]
-
-
-def sql(text):
-    return subprocess.run([*compose, "exec", "-T", "postgres", "psql", "-X", "-U", "postgres", "-d", "postgres",
-                           "-v", "ON_ERROR_STOP=1"], cwd=root, input=text, text=True,
-                          capture_output=True, check=True, timeout=30).stdout
-
-
-identity = "jpgmq_distribution_" + uuid.uuid4().hex
-role_created = False
-database_created = False
-try:
-    sql(f"CREATE ROLE {identity} LOGIN PASSWORD 'jpgmq-test';\n")
-    role_created = True
-    sql(f"CREATE DATABASE {identity} OWNER {identity} TEMPLATE template0;\n")
-    database_created = True
-    env = dict(os.environ, JPGMQ_JDBC_URL=f"jdbc:postgresql://127.0.0.1:{os.getenv('JPGMQ_TEST_PORT', '55432')}/{identity}",
-               JPGMQ_DB_USER=identity, JPGMQ_DB_PASSWORD="jpgmq-test")
-    gradle("seed", ["-p", "examples/consumer", "run", "--args=seed", f"-PjpgmqVersion={version}"], env)
-    # New process, same database; POM-only resolution also checks Maven dependency scopes.
-    gradle("resume", ["-p", "examples/consumer", "run", "--args=resume", "-PpomOnly", f"-PjpgmqVersion={version}"], env)
-finally:
-    if database_created:
-        sql(f"DROP DATABASE {identity} WITH (FORCE);\n")
-    if role_created:
-        sql(f"DROP ROLE {identity};\n")
+example = ["-p", "examples/consumer", f"-PjpgmqRepository={repository}", f"-PjpgmqVersion={version}"]
+with database() as env:
+    gradle("seed", [*example, "run", "--args=seed"], env)
+    # Force both compilers to run again with only the POM for jpgmq.
+    gradle("resume", [*example, "-PpomOnly", "run", "--args=resume", "--rerun-tasks"], env)
 
 release = output / "release"
 if release.exists():
