@@ -195,7 +195,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
                             FOR EACH ROW WHEN (NEW.expired_to=1) EXECUTE FUNCTION compacted();
                         LISTEN compacted
                     """)
-                    fun done() = s.executeQuery("SELECT expired_to=1 AND compacted_to=1 FROM jpgmq.compaction WHERE topic='later'")
+                    fun done() = s.executeQuery("SELECT expired_to=1 AND compacted_to=1 FROM jpgmq.floors")
                         .use { it.next() && it.getBoolean(1) }
                     if (!done()) {
                         watch.unwrap(org.postgresql.PGConnection::class.java).getNotifications(12000)

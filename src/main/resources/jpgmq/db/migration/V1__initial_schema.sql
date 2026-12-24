@@ -170,8 +170,8 @@ RETURNS TABLE (
 $$;
 
 CREATE VIEW jpgmq.compaction AS
-SELECT t.name AS topic, f.partition_id AS partition, f.compacted_to, f.forgotten_to, f.expired_to,
-       f.live_keys, h.next_offset-f.compacted_to AS pending, f.fold_error, f.fold_failures, f.fold_retry_at
+SELECT t.name AS topic, f.partition_id AS partition, f.compacted_to, f.forgotten_to, f.live_keys,
+       h.next_offset-f.compacted_to AS pending, f.fold_error, f.fold_failures, f.fold_retry_at
 FROM jpgmq.floors f JOIN jpgmq.topics t ON t.id=f.topic_id
 JOIN jpgmq.heads h USING (topic_id,partition_id);
 
@@ -207,25 +207,55 @@ CREATE TABLE jpgmq.assignments (
 
 CREATE INDEX pending_transfers ON jpgmq.assignments (group_id,member_id) WHERE next_member_id IS NOT NULL;
 
-CREATE VIEW jpgmq.consumer_lag AS
-SELECT g.name AS group_id, t.name AS topic, a.partition_id AS partition, a.member_id, a.next_member_id,
-       a.position, h.next_offset AS head, h.next_offset - a.position AS distance, m.lease_until,
-       a.started_at, a.start_target, a.restarts, f.compacted_to, f.forgotten_to, f.expired_to,
-       CASE WHEN a.eligible THEN greatest(0, greatest(a.start_target,f.compacted_to)-a.position) END AS rebuild_distance,
-       a.eligible AND a.position>=a.start_target AND a.position>=f.compacted_to AS caught_up
-FROM jpgmq.assignments a
-JOIN jpgmq.groups g ON g.id = a.group_id
-JOIN jpgmq.topics t ON t.id = a.topic_id
-JOIN jpgmq.heads h USING (topic_id, partition_id)
-LEFT JOIN jpgmq.floors f USING (topic_id, partition_id)
-LEFT JOIN jpgmq.members m USING (group_id, member_id);
-
 CREATE TABLE jpgmq.segments (
     topic_id bigint NOT NULL,
     number bigint NOT NULL,
     closed_at timestamptz,
+    ends bigint[],
     PRIMARY KEY (topic_id, number)
 );
+
+-- first_offset is Kafka's beginning offset. For a time-based topic that is
+-- where the last emptied segment ended.
+CREATE VIEW jpgmq.partitions AS
+SELECT t.id AS topic_id, t.name AS topic, h.partition_id AS partition,
+       coalesce(f.expired_to, s.ends[h.partition_id+1], 0) AS first_offset, h.next_offset AS head,
+       h.next_offset - coalesce(f.compacted_to-f.live_keys, s.ends[h.partition_id+1], 0) AS messages
+FROM jpgmq.heads h
+JOIN jpgmq.topics t ON t.id=h.topic_id
+LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+LEFT JOIN jpgmq.segments s ON s.topic_id=t.id AND s.number=t.first_segment-1;
+
+-- Settings that a policy ignores are null. An interval cannot hold the
+-- longest settings.
+CREATE VIEW jpgmq.topic_overview AS
+SELECT t.id AS topic_id, t.name AS topic, t.partitions, t.cleanup_policy, p.messages,
+       CASE WHEN t.cleanup_policy<>'COMPACT' THEN d.retention END AS retention,
+       CASE WHEN t.cleanup_policy<>'DELETE' THEN d.min_lag END AS min_compaction_lag,
+       CASE WHEN t.cleanup_policy<>'DELETE' THEN d.max_lag END AS max_compaction_lag,
+       CASE WHEN t.cleanup_policy<>'DELETE' THEN t.min_cleanable_dirty_ratio END AS min_cleanable_dirty_ratio,
+       CASE WHEN t.cleanup_policy<>'DELETE' THEN d.markers END AS delete_retention,
+       t.partitioner, t.compression, t.key_lookup, t.slots AS segments, t.max_message_bytes
+FROM jpgmq.topics t
+CROSS JOIN LATERAL (SELECT sum(messages)::bigint AS messages FROM jpgmq.partitions WHERE topic_id=t.id) p
+CROSS JOIN LATERAL (
+    SELECT justify_hours(least(t.retention_millis,9000000000000000)*interval '1 millisecond') AS retention,
+           justify_hours(least(t.min_compaction_lag_millis,9000000000000000)*interval '1 millisecond') AS min_lag,
+           justify_hours(least(t.max_compaction_lag_millis,9000000000000000)*interval '1 millisecond') AS max_lag,
+           justify_hours(least(t.delete_retention_millis,9000000000000000)*interval '1 millisecond') AS markers
+) d;
+
+CREATE VIEW jpgmq.consumer_lag AS
+SELECT g.name AS group_id, p.topic, p.partition, a.member_id, a.next_member_id,
+       a.position, p.first_offset, p.head, p.head - a.position AS distance, m.lease_until,
+       a.started_at, a.start_target, a.restarts, f.compacted_to, f.forgotten_to,
+       CASE WHEN a.eligible THEN greatest(0, greatest(a.start_target,f.compacted_to)-a.position) END AS rebuild_distance,
+       a.eligible AND a.position>=a.start_target AND a.position>=f.compacted_to AS caught_up
+FROM jpgmq.assignments a
+JOIN jpgmq.groups g ON g.id=a.group_id
+JOIN jpgmq.partitions p ON p.topic_id=a.topic_id AND p.partition=a.partition_id
+LEFT JOIN jpgmq.floors f ON f.topic_id=a.topic_id AND f.partition_id=a.partition_id
+LEFT JOIN jpgmq.members m ON m.group_id=a.group_id AND m.member_id=a.member_id;
 
 -- Return the exclusive end of a contiguous prefix. Bound the cursor even
 -- for one message per row. A first row always fits a reduced budget.
@@ -523,6 +553,7 @@ BEGIN
     IF NOT (has_column_privilege('jpgmq.segments','topic_id','INSERT')
         AND has_column_privilege('jpgmq.segments','number','INSERT')
         AND has_column_privilege('jpgmq.segments','closed_at','UPDATE')
+        AND has_column_privilege('jpgmq.segments','ends','UPDATE')
         AND has_table_privilege('jpgmq.segments','DELETE')
         AND NOT EXISTS (SELECT FROM unnest(ARRAY['segment','segment_start','first_append']) col
             WHERE NOT has_column_privilege('jpgmq.heads',col,'UPDATE'))
@@ -701,7 +732,9 @@ BEGIN
                 EXECUTE 'LOCK TABLE ' || leaf || ' IN ACCESS EXCLUSIVE MODE' ||
                     CASE WHEN t.attempts < 10 THEN ' NOWAIT' ELSE '' END;
                 EXECUTE 'TRUNCATE TABLE ' || leaf;
-                DELETE FROM jpgmq.segments WHERE topic_id=t.id AND number=t.first_segment;
+                -- The emptied segment stays until the next one. Its end is
+                -- the first retained offset.
+                DELETE FROM jpgmq.segments WHERE topic_id=t.id AND number<t.first_segment;
                 UPDATE jpgmq.topics SET first_segment=first_segment+1 WHERE id=t.id;
             EXCEPTION WHEN lock_not_available THEN
                 reason := leaf;
@@ -734,7 +767,8 @@ BEGIN
                     reason := 'partition ' || p;
                     retry := true;
                 ELSE
-                    UPDATE jpgmq.segments SET closed_at=clock_timestamp()
+                    UPDATE jpgmq.segments SET closed_at=clock_timestamp(),
+                        ends=ARRAY(SELECT segment_start FROM jpgmq.heads WHERE topic_id=t.id ORDER BY partition_id)
                     WHERE topic_id=t.id AND number=t.write_segment-1;
                     IF t.write_segment-t.first_segment = t.slots-1 THEN
                         reason := CASE WHEN t.cleanup_policy='DELETE' THEN 'retention' ELSE 'compaction' END ||

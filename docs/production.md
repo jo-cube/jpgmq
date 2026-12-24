@@ -215,7 +215,7 @@ GRANT SELECT, UPDATE(pass_number, rest_until, looked_at, reported_at) ON jpgmq.c
 GRANT UPDATE(seen_waiting, rest_factor, last_fold, first_segment, write_segment, next_partition, opened_at, next_run,
     last_attempt, error_since, expiry_due, last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
     marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
-GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
+GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at, ends) ON jpgmq.segments TO jpgmq_app;
 
 -- Inspect
 GRANT SELECT ON jpgmq.cleanup, jpgmq.compaction, jpgmq.consumer_lag TO jpgmq_app;

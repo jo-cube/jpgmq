@@ -99,7 +99,7 @@ decision. A slower reader can have to start over repeatedly or never catch
 up. Check the saved positions with the following query.
 
 ```sql
-SELECT partition, position, start_target, compacted_to, expired_to,
+SELECT partition, position, start_target, compacted_to, first_offset,
        forgotten_to, rebuild_distance, restarts, caught_up, distance
 FROM jpgmq.consumer_lag
 WHERE group_id='price-table' AND topic='prices';
