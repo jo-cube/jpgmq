@@ -2,7 +2,8 @@
 
 Everything here is plain SQL for psql or any other client. Use the
 [read-only role](production.md#a-read-only-role). Topic names are ordinary
-strings, matched exactly.
+strings, matched exactly. For numbers over time and alerts see
+[observability](observability.md).
 
 Every message comes back with the same columns: `partition`, `offset`,
 `time`, `key`, `value`, `key_bytes`, `value_bytes` and `headers`. The text

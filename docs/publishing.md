@@ -55,7 +55,8 @@ count. Select `Partitioner.MURMUR3` for unsigned Murmur3. Null keys move as
 a batch. On a DELETE topic an explicit zero-based partition overrides both. Values may be null.
 Keys, values and encoded headers together must fit the topic's
 `maxMessageBytes` (default 1 MiB, up to 4 MiB). A call can contain up to
-8,192 records and 16 MiB. The publisher snapshots binary inputs. Each
+8,192 records and 16 MiB. A [trace header](observability.md#what-a-trace-header-costs)
+is left out if a message only fits without it. The publisher snapshots binary inputs. Each
 immediate call starts its own worker. Size the pool for the concurrency
 you want and set a finite checkout timeout. `maxBlock` applies only to
 waiting for space in the send buffer. Closure before admission means

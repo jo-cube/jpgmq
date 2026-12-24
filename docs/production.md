@@ -142,6 +142,8 @@ Durations use java.time.Duration. Kafka names indicate the closest match.
 | automaticCleanup | — | true | Both PublisherConfig and ConsumerConfig participate by default. |
 | Maintenance passTarget | — | requestTimeout / 4 | Positive whole milliseconds up to requestTimeout. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
+| openTelemetry | — | global instance | Each handle can have its own. See [observability](observability.md). |
+| Publisher traceHeaders | — | true | Save the bytes of [trace headers](observability.md#what-a-trace-header-costs). |
 | requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
 
 ## Several services in one database
@@ -268,6 +270,9 @@ BEGIN
     END LOOP;
 END $$;
 ```
+
+[Observability](observability.md#the-whole-database) has queries and alerts
+for a monitor.
 
 A monitoring role needs only USAGE on schema jpgmq and SELECT on
 jpgmq.cleanup to check overdue work. The cleanup role also needs this view

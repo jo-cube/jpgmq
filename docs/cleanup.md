@@ -99,6 +99,7 @@ ORDER BY overdue_since;
 ```
 
 Use this query from an external monitor even when no process is running.
+[Observability](observability.md) has alerts for it and the metrics of the cleaner.
 Pending counts uncompacted offsets or, for DELETE, offsets in the active
 head segments. Work names the earliest known deadline, including scheduled
 work. The rotation alert clock starts with the first append in a segment.
