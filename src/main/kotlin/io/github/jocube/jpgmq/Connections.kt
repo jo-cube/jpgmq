@@ -35,6 +35,14 @@ internal inline fun <T> withCleanup(cleanup: () -> Unit, action: () -> T): T {
     }
 }
 
+// Pool, driver and provider messages can contain credentials, SQL or values.
+internal fun Throwable.diagnostic(): String {
+    val state = (this as? SQLException)?.sqlState
+    return if (state != null && state.length == 5 && state.all { it in 'A'..'Z' || it in '0'..'9' }) {
+        "${javaClass.simpleName} (SQLSTATE $state)"
+    } else javaClass.simpleName
+}
+
 internal val DEFAULT_REQUEST_TIMEOUT: Duration = Duration.ofSeconds(30)
 
 internal fun Duration.requestMillis(): Int {

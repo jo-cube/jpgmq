@@ -10,7 +10,7 @@ internal fun decodeHeaders(text: String?): List<Header> {
     fun expect(c: Char) = require(next() == c) { "Malformed header at $i" }
     fun hex(): Int {
         val c = next()
-        require(c in '0'..'9' || c in 'a'..'f')
+        require(c in '0'..'9' || c in 'a'..'f') { "Invalid hexadecimal digit in header at $i." }
         return c.digitToInt(16)
     }
     fun string(): String {
@@ -20,7 +20,7 @@ internal fun decodeHeaders(text: String?): List<Header> {
         var builder: StringBuilder? = null
         while (true) {
             val c = next()
-            require(c >= ' ')
+            require(c >= ' ') { "Unescaped control character in header at $i." }
             when (c) {
                 '"' -> return builder?.append(text, part, i - 1)?.toString() ?: text.substring(start, i - 1)
                 '\\' -> {
@@ -32,7 +32,7 @@ internal fun decodeHeaders(text: String?): List<Header> {
                             expect('0')
                             expect('0')
                             val code = hex() * 16 + hex()
-                            require(code < 32)
+                            require(code < 32) { "Unexpected header escape at $i." }
                             result.append(code.toChar())
                         }
                         else -> throw IllegalArgumentException("Unexpected header escape")
@@ -42,7 +42,7 @@ internal fun decodeHeaders(text: String?): List<Header> {
             }
         }
     }
-    require(Charsets.UTF_8.newEncoder().canEncode(text))
+    require(Charsets.UTF_8.newEncoder().canEncode(text)) { "Invalid UTF-8 in stored headers." }
     expect('[')
     return buildList {
         do {
@@ -57,11 +57,11 @@ internal fun decodeHeaders(text: String?): List<Header> {
                 expect('"')
                 expect('}')
                 result
-            } else string().also { require('\u0000' !in it) }.toByteArray()
+            } else string().also { require('\u0000' !in it) { "NUL in text header. Use binary encoding." } }.toByteArray()
             expect(']')
             add(Header(name, bytes))
         } while (text.getOrNull(i) == ',' && next() == ',')
         expect(']')
-        require(i == text.length)
+        require(i == text.length) { "Unexpected data after headers at $i." }
     }
 }

@@ -74,9 +74,7 @@ public class ConsumerConfig @JvmOverloads constructor(
         fetchMaxWait = options.fetchMaxWait
         fetchMaxBytes = options.fetchMaxBytes
         require(fetchMaxBytes > 0) { "fetchMaxBytes must be positive." }
-        require(groupId.matches(Regex("[A-Za-z0-9._-]{1,249}")) && groupId != "." && groupId != "..") {
-            "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
-        }
+        checkName(groupId, "Group ID")
         require(maxPollRecords in 1..MAX_RECORDS) { "maxPollRecords must be between 1 and $MAX_RECORDS." }
         for (timeout in listOf(sessionTimeout, maxPollInterval, fetchMaxWait)) {
             require(timeout > Duration.ZERO && timeout <= Duration.ofDays(1) && timeout.nano % 1_000_000 == 0) {

@@ -81,7 +81,10 @@ public class Consumer(
                     val live = owner.get()
                     if (live == null) timer.shutdown()
                     else try { live.heartbeat() } catch (error: Exception) {
-                        LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
+                        runCatching {
+                            LoggerFactory.getLogger(Consumer::class.java)
+                                .warn("Heartbeat failed. Poll will check membership. Check pool and database access. {}", error.diagnostic())
+                        }
                     }
                 }, interval, interval, NANOSECONDS)
             }
@@ -97,7 +100,7 @@ public class Consumer(
      */
     @Throws(InterruptedException::class, SQLException::class)
     public fun poll(timeout: Duration): ConsumerBatch = exclusive {
-        require(!timeout.isNegative)
+        require(!timeout.isNegative) { "Use a nonnegative timeout." }
         val started = System.nanoTime()
         val state = subscribed()
         rested = 0
@@ -441,7 +444,7 @@ public class Consumer(
      */
     @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
-        require(!timeout.isNegative)
+        require(!timeout.isNegative) { "Use a nonnegative timeout." }
         val end = System.nanoTime() + timeout.toNanos()
         var failure: Throwable? = null
         val done = lock.withLock {

@@ -159,7 +159,7 @@ internal fun automaticCleanup(
     telemetry: Telemetry? = null,
 ): CleanupRegistry.Handle? =
     try { registry.register(source, telemetry = telemetry) } catch (error: Exception) {
-        runCatching { LoggerFactory.getLogger(Maintenance::class.java).warn("Could not start automatic cleanup.", error) }
+        runCatching { LoggerFactory.getLogger(Maintenance::class.java).warn("Automatic cleanup could not start. Check worker capacity or run Maintenance. {}", error.diagnostic()) }
         null
     }
 
@@ -213,7 +213,7 @@ internal class CleanupSchedule(
             if (error is Retired) return idle
             telemetry?.cleanupFailed(error, System.nanoTime() - begun)
             if (error is SQLException && error.sqlState == "42501") return missingRights()
-            if (!unavailable) warning("Cleanup unavailable. Will retry. ${error.message}")
+            if (!unavailable) warning("Cleanup unavailable. Check database and pool access. Will retry. ${error.diagnostic()}")
             unavailable = true
             return idle
         }
@@ -231,7 +231,7 @@ internal class CleanupSchedule(
             // The last client closed between loans.
         } catch (error: Exception) {
             telemetry?.reported(null, error, System.nanoTime() - begun)
-            warning("Cannot inspect jpgmq.cleanup. ${error.message}")
+            warning("Cannot inspect jpgmq.cleanup. Check read grants and connectivity. ${error.diagnostic()}")
         }
     }
 

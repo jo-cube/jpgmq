@@ -7,3 +7,11 @@ public fun interface Configure<T> {
 }
 
 internal fun <T> Configure<T>.options(target: T): T = target.apply { configure() }
+
+private val validName = Regex("[A-Za-z0-9._-]{1,249}")
+
+internal fun checkName(name: String, kind: String) {
+    require(name.matches(validName) && name != "." && name != "..") {
+        "$kind must use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
+    }
+}

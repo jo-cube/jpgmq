@@ -334,27 +334,7 @@ internal class Consumption(
                 if (notices != null) return
                 return@repeat
             }
-            for ((p, seen) in page.positions) {
-                val cursor = positions.getOrPut(p) {
-                    notices?.fresh?.add(p)
-                    if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
-                }
-                cursor.head = seen.head
-                if (p in page.announced || notices != null && p in deadlines) continue
-                if (p.topic.compacted) {
-                    cursor.floor = seen.floor
-                    cursor.target = seen.target
-                    cursor.restarts = seen.restarts
-                }
-                if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
-                if (cursor.suppressed || chunk.index(p) == null) continue
-                if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
-                if (p.topic.compacted) {
-                    // An abandoned empty read can advance fetched before
-                    // delivery. Its successor starts beyond the skipped tail.
-                    cursor.skipTo = maxOf(cursor.skipTo, seen.skipTo)
-                }
-            }
+            updateCursors(page, chunk)
             observe(page.announced)
             page.loss?.let {
                 reset()
@@ -380,6 +360,31 @@ internal class Consumption(
             return
         }
         error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
+    }
+
+    // This is still a private page. Delivery and acknowledgement move separate boundaries.
+    private fun updateCursors(page: Page, chunk: ReadGroup) {
+        for ((p, seen) in page.positions) {
+            val cursor = positions.getOrPut(p) {
+                notices?.fresh?.add(p)
+                if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
+            }
+            cursor.head = seen.head
+            if (p in page.announced || notices != null && p in deadlines) continue
+            if (p.topic.compacted) {
+                cursor.floor = seen.floor
+                cursor.target = seen.target
+                cursor.restarts = seen.restarts
+            }
+            if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
+            if (cursor.suppressed || chunk.index(p) == null) continue
+            if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
+            if (p.topic.compacted) {
+                // An abandoned empty read can advance fetched before
+                // delivery. Its successor starts beyond the skipped tail.
+                cursor.skipTo = maxOf(cursor.skipTo, seen.skipTo)
+            }
+        }
     }
 
     fun deliver(): ConsumerBatch {
@@ -538,7 +543,7 @@ internal class Consumption(
 
     private fun reject(reason: String): Nothing {
         reset()
-        throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason))
+        throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason), reason)
     }
 
     private fun resolve(change: Change, failure: Throwable?) {

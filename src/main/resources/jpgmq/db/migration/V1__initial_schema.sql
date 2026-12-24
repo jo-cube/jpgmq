@@ -1071,7 +1071,11 @@ BEGIN
         END IF;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
-        failure := SQLSTATE || ' ' || SQLERRM;
+        -- A driver or server error can quote data. Only repeat our own fixed diagnostics.
+        failure := SQLSTATE;
+        IF SQLSTATE='P0001' AND SQLERRM ~
+            '^(Incomplete winner set|Compaction boundary changed|Expiry version changed in partition [0-9]+|(Gap|Missing log tail|Key identity collision( or incomplete fold)?) in partition [0-9]+ at offset [0-9]+)$'
+        THEN failure := failure || ' ' || SQLERRM; END IF;
         -- A late REVOKE or server-side refusal is local to this role.
         -- Never write its retry or error into another service's topic.
         IF SQLSTATE='42501' THEN EXIT step; END IF;
@@ -1080,7 +1084,7 @@ BEGIN
         IF phase=1 AND attempted IS NOT NULL THEN
             -- An elapsed minimum-lag deadline must not wake the topic
             -- before this partition's retry. The next fold rechecks age.
-            UPDATE jpgmq.floors SET waiting_since=NULL, fold_error=SQLSTATE || ' ' || SQLERRM,
+            UPDATE jpgmq.floors SET waiting_since=NULL, fold_error=failure,
                 fold_retry_at=clock_timestamp()+interval '1 second' * (1 << least(8,fold_failures)),
                 fold_failures=least(fold_failures+1,10)
             WHERE topic_id=t.id AND partition_id=p RETURNING fold_failures INTO consecutive;
@@ -1187,9 +1191,33 @@ FROM due;
 -- The pass claims the interval. Only after commit may its winner read the view.
 CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET jit = off AS $$
 BEGIN
-    SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, error=%s',
-        topic, work, overdue_since, status, pending, blocked_on, last_error))
+    SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, SQLSTATE=%s. Inspect jpgmq.cleanup.',
+        topic, work, overdue_since, status, pending, blocked_on, substring(last_error FROM '^[0-9A-Z]{5}')))
     INTO diagnostics FROM jpgmq.cleanup
     WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
 END
 $$;
+
+-- Visible in database clients alongside the objects they describe.
+COMMENT ON TABLE jpgmq.topics IS 'Topic definitions and cleanup state. Read topic_overview for settings and counts.';
+COMMENT ON TABLE jpgmq.heads IS 'Next offset and current segment per partition. Updated atomically with each append.';
+COMMENT ON TABLE jpgmq.floors IS 'Compaction and expiry boundaries per partition. Never advance these by hand.';
+COMMENT ON TABLE jpgmq.groups IS 'Durable group names. A group can read several topics.';
+COMMENT ON TABLE jpgmq.members IS 'Consumer incarnations, subscribed topics and lease deadlines.';
+COMMENT ON TABLE jpgmq.assignments IS 'Saved next offsets and ownership generations. Use consumer_lag to inspect progress.';
+COMMENT ON TABLE jpgmq.segments IS 'Segment closure times and exclusive ends. Includes the last emptied segment.';
+COMMENT ON TABLE jpgmq.cleanup_clock IS 'Database-wide automatic cleanup schedule and reporting times.';
+COMMENT ON VIEW jpgmq.topic_overview IS 'One row per topic. Ignored settings are null. Messages count retained records.';
+COMMENT ON VIEW jpgmq.partitions IS 'Retention floor, exclusive head and retained record count per partition.';
+COMMENT ON VIEW jpgmq.consumer_lag IS 'Saved position, ownership and distance in offsets. Distance includes compacted gaps.';
+COMMENT ON VIEW jpgmq.compaction IS 'Retained keys including markers, pending offsets and fold errors per compacted partition.';
+COMMENT ON VIEW jpgmq.cleanup IS 'Due work, blockers and errors per topic. Check overdue_since and last_attempt.';
+COMMENT ON FUNCTION jpgmq.message_at(text, integer, bigint) IS 'Retained message at a partition offset, or no row.';
+COMMENT ON FUNCTION jpgmq.messages_for_key(text, bytea, integer) IS 'Retained history for a binary key. Omit partition to search all.';
+COMMENT ON FUNCTION jpgmq.messages_for_key(text, text, integer) IS 'Retained history for a text key. Omit partition to search all.';
+COMMENT ON FUNCTION jpgmq.latest_value(text, bytea) IS 'Newest retained record per partition for a binary key. Can be a delete marker.';
+COMMENT ON FUNCTION jpgmq.latest_value(text, text) IS 'Newest retained record per partition for a text key. Can be a delete marker.';
+COMMENT ON FUNCTION jpgmq.latest_messages(text, integer, integer) IS 'Newest retained messages up to the requested count.';
+COMMENT ON FUNCTION jpgmq.offsets_for_times(text, timestamptz, integer) IS 'Search by database append time. Null offset if there is no match.';
+COMMENT ON FUNCTION jpgmq.offsets_for_times(text, integer[], timestamptz[]) IS 'Search by append time with one timestamp per supplied partition.';
+COMMENT ON FUNCTION jpgmq.messages_since(text, timestamptz, integer, integer) IS 'Read from the matching append time up to the requested count.';

@@ -70,8 +70,9 @@ public class PublisherConfig @JvmOverloads constructor(
         batchSize = options.batchSize
         maxInFlightRequests = options.maxInFlightRequests
         require(maxInFlightRequests > 0) { "maxInFlightRequests must be positive." }
-        require(bufferMemory > 0 && batchSize in 1..MAX_CALL_BYTES)
-        require(linger.toNanos() >= 0 && maxBlock.toNanos() >= 0)
+        require(bufferMemory > 0) { "bufferMemory must be positive." }
+        require(batchSize in 1..MAX_CALL_BYTES) { "batchSize must be between 1 byte and 16 MiB." }
+        require(linger.toNanos() >= 0 && maxBlock.toNanos() >= 0) { "Use nonnegative linger and maxBlock." }
     }
 }
 

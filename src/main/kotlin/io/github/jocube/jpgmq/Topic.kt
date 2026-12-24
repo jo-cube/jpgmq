@@ -91,9 +91,7 @@ public class TopicConfig @JvmOverloads constructor(
         maxMessageBytes = options.maxMessageBytes
         require(segments in 3..Short.MAX_VALUE) { "Use 3 to 32767 segments." }
         require(maxMessageBytes in 1..4 * MIB) { "Use 1 byte to 4 MiB per message." }
-        require(name.matches(Regex("[A-Za-z0-9._-]{1,249}")) && name != "." && name != "..") {
-            "Use 1–249 ASCII letters, digits, dots, underscores or hyphens, excluding . and .."
-        }
+        checkName(name, "Topic name")
         require(partitions > 0) { "Partition count must be positive." }
         fun duration(name: String, value: Duration, positive: Boolean) {
             val minimum = if (positive) Duration.ofMillis(1) else Duration.ZERO

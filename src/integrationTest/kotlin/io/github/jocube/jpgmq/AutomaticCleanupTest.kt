@@ -219,6 +219,8 @@ internal class AutomaticCleanupTest : StorageFixture() {
         val plan = CleanupSchedule(warn = { logs.add(it); error("broken backend") })
         repeat(2) { assertTrue(plan.run(broken, null) > 0) }
         assertEquals(1, logs.size)
+        assertTrue("08006" in logs.single())
+        assertFalse("unreachable" in logs.single())
         broken.offline = false
         Publisher(broken).use { p ->
             p.publish(PublishRecord(topic, null))

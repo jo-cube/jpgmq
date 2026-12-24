@@ -33,6 +33,13 @@ internal class CleanupViewTest : CompactFixture() {
         }
     }
 
+    @Test fun `worker reports identify the failed topic and state without forwarding error text`() {
+        db.execute("UPDATE jpgmq.topics SET last_error='XX000 sensitive detail' WHERE id=${topic.id}")
+        val line = cleanupReport(source, DEFAULT_REQUEST_TIMEOUT).single()
+        assertTrue(topic.config.name in line && "XX000" in line)
+        assertFalse("sensitive" in line)
+    }
+
     @Test fun `blocked heads and failed cleanup stay visible until recovery`() {
         publish()
         due()

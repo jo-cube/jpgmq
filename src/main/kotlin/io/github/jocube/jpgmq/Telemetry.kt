@@ -92,7 +92,7 @@ private val warned = AtomicBoolean()
 private inline fun <T> guarded(action: () -> T): T? = try { action() } catch (error: Throwable) {
     if (error is VirtualMachineError) throw error
     if (warned.compareAndSet(false, true)) runCatching {
-        LoggerFactory.getLogger(Telemetry::class.java).warn("OpenTelemetry failed. Messaging goes on. Logged once.", error)
+        LoggerFactory.getLogger(Telemetry::class.java).warn("OpenTelemetry failed. Messaging continues. Check the provider. {}", error.diagnostic())
     }
     null
 }

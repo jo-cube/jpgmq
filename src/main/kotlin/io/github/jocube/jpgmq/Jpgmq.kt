@@ -79,7 +79,7 @@ public object Jpgmq {
                 createLog(connection, created)
             } catch (e: SQLException) {
                 if (config.compression != Compression.LZ4 || e.message?.contains("lz4", ignoreCase = true) != true) throw e
-                throw SQLException("${e.message} Roll back and use Compression.OFF for servers without LZ4.", e.sqlState, e)
+                throw SQLException("LZ4 storage failed. Roll back and use Compression.OFF for servers without LZ4.", e.sqlState, e)
             }
             return created
         }

@@ -49,7 +49,7 @@ public class DataLossException internal constructor(
     public val topicPartition: TopicPartition,
     public val position: Long,
     public val head: Long,
-) : SQLException("Database lost data for group $groupId, $topicPartition. Position $position exceeds head $head.")
+) : SQLException("Group $groupId, $topicPartition. Position $position exceeds head $head. Check the seek target and failover history.")
 
 internal data class Cursor(
     var generation: Long,

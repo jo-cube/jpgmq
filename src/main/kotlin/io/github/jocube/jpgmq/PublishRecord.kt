@@ -48,13 +48,18 @@ public class PublicationException internal constructor(
     /** What the publisher could establish about storage. */
     public val outcome: WriteOutcome,
     cause: Throwable,
-) : SQLException("$outcome. ${cause.message}", (cause as? SQLException)?.sqlState, cause)
+    reason: String? = null,
+) : SQLException("$outcome. " + (reason ?: when {
+    (cause as? SQLException)?.sqlState == "01000" -> "Check standby confirmation before retrying."
+    outcome == WriteOutcome.UNKNOWN -> "Check durable state before retrying. A retry may duplicate messages."
+    else -> "Check the record and use a writable READ COMMITTED connection. Roll back any caller transaction."
+}) + " ${cause.diagnostic()}", (cause as? SQLException)?.sqlState, cause)
 
 /** The calling thread was interrupted during admission or while awaiting an immediate publication. */
 public class PublishInterruptedException internal constructor(
     /** Eventual result if accepted. Null means no work was admitted. Cancellation cannot stop the write. */
     public val pending: Future<List<PublishedRecord>>?,
-) : InterruptedException(if (pending == null) "NOT_COMMITTED. Admission interrupted." else "Publication still pending.")
+) : InterruptedException(if (pending == null) "NOT_COMMITTED. Admission interrupted." else "Publication still pending. Check the pending result before retrying.")
 
 internal const val MIB = 1024 * 1024
 internal const val MAX_RECORDS = 8192

@@ -38,7 +38,7 @@ public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Op
         openTelemetry = options.openTelemetry
         passTarget = options.passTarget ?: Duration.ofMillis(maxOf(1, requestTimeout.requestMillis() / 4).toLong())
         require(passTarget.requestMillis() <= requestTimeout.requestMillis()) { "passTarget exceeds requestTimeout." }
-        require(interval > Duration.ZERO && interval <= Duration.ofDays(1))
+        require(interval > Duration.ZERO && interval <= Duration.ofDays(1)) { "Use a positive interval up to one day." }
     }
 }
 
@@ -57,19 +57,13 @@ public class Maintenance @JvmOverloads constructor(
     /** Leave cleanup. The last handle waits for the worker. Retry close after [TimeoutException] or [InterruptedException]. */
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
-        require(!timeout.isNegative)
+        require(!timeout.isNegative) { "Use a nonnegative close timeout." }
         val deadline = System.nanoTime() + timeout.toNanos()
         handle.stop()
         telemetry?.close()
         handle.await(deadline)
     }
 }
-
-internal fun maintain(
-    source: DataSource,
-    after: Long = 0,
-    requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT,
-): Long? = cleanupPass(source, after, requestTimeout, maxOf(1, requestTimeout.requestMillis() / 4)).id
 
 internal class CleanupPass(
     val id: Long?,
@@ -96,7 +90,7 @@ internal fun cleanupPass(
         s.setBoolean(3, automatic)
         s.setString(4, refused.joinToString(prefix = "{", postfix = "}"))
         s.executeQuery().use { r ->
-            check(r.next())
+            check(r.next()) { "Missing cleanup result. Check the installed schema." }
             CleanupPass(
                 r.getLong(1).takeUnless { r.wasNull() },
                 r.getDouble(2).takeUnless { r.wasNull() },
@@ -111,7 +105,7 @@ internal fun cleanupReport(source: DataSource, timeout: Duration): List<String> 
     TimedSource(source, timeout).borrow { c ->
         c.prepareStatement("CALL jpgmq.cleanup_report(NULL)").use { s ->
             s.executeQuery().use { r ->
-                check(r.next())
+                check(r.next()) { "Missing cleanup result. Check the installed schema." }
                 (r.getArray(1)?.array as? Array<*>)?.map { it.toString() }.orEmpty()
             }
         }

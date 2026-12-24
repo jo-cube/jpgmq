@@ -43,6 +43,16 @@ internal class PublisherFailureTest {
         }
     }
 
+    @Test fun `write failures preserve the cause without repeating provider text`() {
+        val failure = SQLException("sensitive detail", "08006")
+        for (error in listOf(PublicationException(WriteOutcome.UNKNOWN, failure), CommitException(WriteOutcome.UNKNOWN, failure))) {
+            assertSame(failure, error.cause)
+            assertEquals("08006", error.sqlState)
+            assertTrue("08006" in error.message!!)
+            assertFalse("sensitive" in error.message!!)
+        }
+    }
+
     @Test fun `an interrupted checkout cannot strand the next lingering batch`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
