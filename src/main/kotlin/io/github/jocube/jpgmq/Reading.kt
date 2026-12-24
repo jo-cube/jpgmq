@@ -19,8 +19,11 @@ public class ConsumerRecord internal constructor(
     public val timestamp: Instant,
     public val key: ByteArray?,
     public val value: ByteArray?,
-    public val headers: List<Header>,
+    internal val encodedHeaders: String?,
 ) {
+    // Even equal wire values need separate arrays. Allocate nothing for an absent header.
+    private val decoded = encodedHeaders?.let { lazy { decodeHeaders(it) } }
+    public val headers: List<Header> get() = decoded?.value.orEmpty()
     public val topic: Topic get() = topicPartition.topic
     public val partition: Int get() = topicPartition.partition
 }
@@ -142,6 +145,6 @@ internal fun ResultSet.decodeLog(
     for (offset in from..last) {
         val i = (offset - base).toInt()
         partition.add(ConsumerRecord(p, offset, timestamp, keys[i] as ByteArray?,
-            values[i] as ByteArray?, decodeHeaders(headers?.get(i) as String?)))
+            values[i] as ByteArray?, headers?.get(i) as String?))
     }
 }

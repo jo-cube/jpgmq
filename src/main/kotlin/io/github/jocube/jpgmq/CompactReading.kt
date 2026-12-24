@@ -79,7 +79,7 @@ internal fun decodePage(
         if (slot == -1) {
             check(end < cursor.floor && end <= tail) { "Invalid retained offset $end for $p" }
             batch.add(ConsumerRecord(p, end, getTimestamp(23).toInstant(), getBytes(24),
-                getBytes(25), decodeHeaders(getString(26))))
+                getBytes(25), getString(26)))
             cursor.fetched = if (end == tail) cursor.floor else end + 1
         } else {
             check(base == next || base < next && next == start) { "Overlapping log rows in $p at $base" }

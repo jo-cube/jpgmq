@@ -179,9 +179,11 @@ per message with random values of 200 bytes:
 | 500, one trace | 235, with header 235 | 240, with header 242 |
 | 500, a trace for each | 235, with header 289 | 240, with header 296 |
 
-Every header also has to be sent and decoded, whoever wrote it. Large batches
-and reading a backlog were about a fifth slower with one on every message.
-Single messages took the same time.
+Headers travel with the message. Reading `record.headers` decodes them once
+per record. Each record has its own byte arrays. A recording poll span also
+reads headers for links, skipping consecutive copies of the same text.
+`HeaderGetter.keys` lists names in order, including duplicates. The last value
+of a name wins.
 
 `tracestate` and baggage add their own length if your propagators use them.
 Anyone who can read the topic can read baggage.

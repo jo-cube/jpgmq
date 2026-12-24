@@ -34,6 +34,22 @@ internal class HeadersTest {
         assertNull(HeaderGetter.get(emptyList(), "x"))
     }
 
+    @Test fun `only access decodes and each record owns its bytes`() {
+        val partition = TopicPartition(Topic(1, TopicConfig("test", 1), 500), 0)
+        fun record(text: String?) = ConsumerRecord(partition, 0, java.time.Instant.EPOCH, null, null, text)
+        val bad = record("truncated")
+        assertThrows(IllegalArgumentException::class.java) { bad.headers }
+        assertTrue(record(null).headers.isEmpty())
+        val wire = """[["x","a"],["x","b"],["y","c"]]"""
+        val first = record(wire)
+        val second = record(wire)
+        assertEquals(listOf("x", "x", "y"), HeaderGetter.keys(first.headers))
+        val bytes = first.headers.last().value
+        bytes[0] = 0
+        assertSame(bytes, first.headers.last().value)
+        assertEquals("c", HeaderGetter.get(second.headers, "y"))
+    }
+
     @Test fun malformed() {
         for (value in listOf("", "[]", "[", "[[\"x\",null]]", "[[\"x\",\"y\"]]!", "[[\"x\",\"\\u0000\"]]",
             "[[\"x\",\"\\q\"]]", "[[\"x\",\"y\"],]", "[[\"x\",{\"hex\":\"fa1\"}]]", "[[\"x\",{\"hex\":\"Fg\"}]]")) {

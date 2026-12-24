@@ -268,8 +268,21 @@ internal class TelemetryTest : CompactFixture() {
         assertEquals(listOf(remote(1).spanId), seen.span("send events").links.map { it.spanContext.spanId })
     }
 
+    @Test fun `300 messages of one publish share a link and never share header bytes`() {
+        publisher().use { it.publish(List(300) { message() }) }
+        val batch = consumer(telemetry = seen.api).use { it.poll(ZERO) }
+        assertEquals(300, batch.size)
+        val origin = seen.span("publish events").spanContext
+        assertEquals(origin.spanId, seen.span("poll events").links.single().spanContext.spanId)
+        for (record in batch) {
+            assertEquals(traceparents(origin).single(), record.headers.text())
+            record.headers.single().value.fill(0)
+            assertEquals(0.toByte(), record.headers.single().value.first())
+        }
+    }
+
     @Test fun `a poll links at most 128 origins`() {
-        Publisher(source).use { p -> p.publish(List(300) { message(headers = listOf(traceparent(remote(it / 2 + 1)))) }) }
+        Publisher(source).use { p -> p.publish(List(300) { message(headers = listOf(traceparent(remote(it + 1)))) }) }
         consumer(telemetry = seen.api).use { assertEquals(300, it.poll(ZERO).size) }
         val links = seen.span("poll events").links.map { it.spanContext.spanId }
         assertEquals((1..128).map { remote(it).spanId }, links)
