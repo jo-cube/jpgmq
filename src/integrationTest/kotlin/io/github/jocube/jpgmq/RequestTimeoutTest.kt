@@ -27,9 +27,20 @@ internal class RequestTimeoutTest : StorageFixture() {
     }
 
     private fun checkSession(pool: DataSource, pid: Int) {
-        assertEquals(pid, pool.pid())
-        // The observer and the lock holder account for the two other sessions.
-        assertEquals("3", scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()"))
+        // Observe through the same loan. Only it and the lock holder should
+        // be clients. PostgreSQL can also have background workers here.
+        pool.connection.use { connection ->
+            assertEquals(pid, connection.unwrap(PGConnection::class.java).backendPID)
+            connection.createStatement().use { statement ->
+                statement.executeQuery("""
+                    SELECT count(*), array_agg(pid) FROM pg_stat_activity
+                    WHERE datname=current_database() AND backend_type='client backend'
+                """).use { rows ->
+                    assertTrue(rows.next())
+                    assertEquals(2, rows.getInt(1), "Client sessions ${rows.getString(2)}")
+                }
+            }
+        }
     }
 
     @ParameterizedTest @ValueSource(booleans = [false, true])
