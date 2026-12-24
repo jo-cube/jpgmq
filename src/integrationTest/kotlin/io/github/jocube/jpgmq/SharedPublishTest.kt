@@ -188,6 +188,24 @@ internal class SharedPublishTest : StorageFixture() {
         assertEquals(if (lost) "4" else "1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
     }
 
+    @Test fun `close drains keyless singles in one waiting batch per partition`() {
+        val gate = Gate(source)
+        val p = Publisher(gate)
+        val receipts = try {
+            pendingPublish { p.publish(List(4) { item(it) }) }
+            gate.entered.pass()
+            List(8) { pendingPublish { p.publish(PublishRecord(topic, null)) } }
+        } finally {
+            gate.proceed.countDown()
+            p.close()
+        }
+        assertEquals(5, gate.calls.get())
+        receipts.forEachIndexed { index, receipt ->
+            assertTrue(receipt.isDone)
+            assertEquals(PublishedRecord(topic, index % 4, 1L + index / 4), receipt.get().single())
+        }
+    }
+
     @Test fun `close timeout distinguishes a running statement from its waiting successors`() {
         val gate = Gate(source)
         Publisher(gate).use { p ->

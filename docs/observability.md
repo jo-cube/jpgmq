@@ -148,8 +148,10 @@ context that is current on the calling thread. They use the configured propagato
 carries a valid context keeps it, and the span links to it. With JDBC
 instrumentation, statements for `publish`, `publish_in_transaction`, `send`
 and `commit` run under the corresponding span, including the effects block.
-The sender starts each batch in its own trace. Heartbeats and cleanup run
-outside the request that created the handle.
+When several `publish` calls share a statement, its JDBC span belongs to the
+first call in that statement. Each call retains its own span, message count
+and trace headers. The sender starts each `send` batch in its own trace.
+Heartbeats and cleanup run outside the request that created the handle.
 
 A poll can return empty. jpgmq starts its span only when there are messages,
 backdating it by the time spent working. JDBC reads therefore share the

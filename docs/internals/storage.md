@@ -27,22 +27,60 @@ The final left join always evaluates the count check, even with no matching
 heads. Direct DML, rules, row filters and triggers on library tables are
 unsupported. Counting detects suppression but cannot detect substitution.
 
-There is one growing batch per topic. A replacement starts a new linger
+## Sharing a statement
+
+The publisher copies inputs, validates topic, routes, lengths and headers,
+then injects trace headers within the remaining byte budget. Keys and values
+travel as binary arrays. Header names must be valid Unicode. Binary values
+and NUL are encoded before binding the text array. Topic creation and opening
+also return whether the server uses UTF8. On other encodings a non-ASCII
+header could still fail conversion, so that `publish` call executes alone.
+
+Each `publish` picks one rotating partition for its unrouted null keys.
+The publisher hashes keys once, before taking the lock. An immediate call
+can be waiting, running or done. The publisher lock protects scheduling.
+The shared result signals completion.
+
+1. **Waiting.** If any required partition is busy, try the newest waiting
+   batch for exactly the same set. Never add a lock dependency. The sticky
+   choices must agree. Append a whole call only if the combined count
+   and actual bytes, including trace headers, fit 8,192 and 16 MiB.
+   Otherwise queue another batch. No waiting batch checks out a connection.
+2. **Running.** Free partitions go straight to a new virtual thread without
+   linger. On release, scan waiters in order, starting every eligible batch.
+   A call needing A and B lets B run while the original writer on A is
+   blocked. Once all writers it initially encountered have finished, reserve
+   its turn ahead of fresh refills. Otherwise alternating A and B could
+   keep it waiting forever. Disjoint writers continue.
+3. **Done.** A single result settles the whole statement. Each caller gets
+   its own consecutive slice in input order, including through the pending
+   future after interruption. A server rejection, lost reply or close
+   deadline applies to the whole statement. Never split and retry.
+   Keep the worker registered through loan release so close can join it.
+
+These reservations are local to one publisher's immediate writes. A
+caller-owned transaction goes straight to PostgreSQL and retains its locks
+until transaction end. Other publishers and the send queue coordinate
+through the same database locks.
+
+For `send` there is one growing batch per topic. A replacement starts a new linger
 interval. Reaching a byte target queues a batch once. It can keep growing
 until taken or sealed. A sender checks the oldest linger deadline before
 each dequeue, even under load. The queue can skip topics already executing.
-A target alone dispatches only when no other statement is in flight.
+A byte target alone dispatches only when no other send is in flight.
 Linger, hard limits, pressure and flush remove this restriction. A topic's
 predecessor is ready before its successor and only one can execute at once.
 
-Admission, dequeue and shutdown share a lock. Flush seals every open batch
-and snapshots **all** queued and executing results under that lock. A single
+Admission, dequeue and shutdown share a lock. Flush seals every open send batch
+and snapshots **all** queued and executing send results under that lock. A single
 tail result would miss out-of-order completion across topics. Wait outside
 the lock. Each receipt indexes its batch result. A worker covers context
 attachment, execution and loan release with the same failure handler.
 Completing before release lets callers proceed during recycling. Dispatch
 and close-time rejection synchronize on the work item, so a rejected unsent
 batch cannot start later. An interrupted sender rechecks the queue.
+
+## Keys and headers
 
 The covering index contains CRC32C of each key as a signed int4 with
 unchanged bits. Null keys use zero and cannot match a byte key. The lookup

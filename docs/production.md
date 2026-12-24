@@ -12,7 +12,7 @@ timeout. jpgmq closes its loans. You close the pool.
 | Handle | Simultaneous connections |
 |---|---|
 | Consumer | One for foreground work and one for heartbeat. A single slot works if transactions finish promptly. |
-| Publisher | One per outstanding immediate call (including interrupted waits) plus up to `maxInFlightRequests` for sends. Caller transactions use their own connection. |
+| Publisher | One per running `publish` statement, including interrupted waits, plus up to `maxInFlightRequests` for sends. Calls queued behind a partition use none. Caller transactions use their own connection. |
 | Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
 
@@ -23,17 +23,30 @@ disable automaticCleanup on all publishers and consumers and use a separate
 Maintenance pool. See [cleanup scheduling](cleanup.md).
 
 Both pool auto-commit defaults work. Return clean, writable connections.
+Use a separate publisher per database and role. Shared workers do not
+inherit the caller's thread locals. For request-specific database state,
+use `publish(connection, records)`.
 Never wait for a second loan while holding the last one. Publish inside
 effects with the supplied connection. Keep blocks short enough for the
 lease even if checkout delays renewal. A stalled transaction can stop
 other work on a small pool.
 
+## Long transactions
+
+An open transaction or old snapshot can keep PostgreSQL from removing old
+row versions. Tables grow and each update to a busy partition or group
+can take longer. In `pg_stat_activity`, sort by `xact_start` with the oldest
+first. Look for an old `backend_xmin` and sessions `idle in transaction`.
+Check with the owner before interrupting a backup, report or application
+transaction. Commit or roll back promptly when the work is finished.
+
 ## Timeouts and shutdown
 
 `requestTimeout` (30 s by default) requests cancellation per library
 statement on a borrowed connection. It does not bound a complete call.
-A call may include several loans, recovery, callbacks or an earlier queued
-read. Bound each pool checkout, socket and application callback separately.
+A call may include a wait for a partition, several loans, recovery,
+callbacks or an earlier queued read. Bound each pool checkout, socket and
+application callback separately.
 A virtual thread calls JDBC `Statement.cancel()` through the pool wrapper.
 Simultaneous timeouts can open simultaneous cancel connections. Allow for
 that burst and check that your proxy forwards cancels. Before returning a
