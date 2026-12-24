@@ -22,13 +22,9 @@ public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Op
         public var openTelemetry: OpenTelemetry? = null
     }
 
-    /** Effective [Options.interval]. */
     public val interval: Duration
-    /** Effective [Options.passTarget] after choosing the default if omitted. */
     public val passTarget: Duration
-    /** Effective [Options.requestTimeout]. */
     public val requestTimeout: Duration
-    /** Effective [Options.openTelemetry]. */
     public val openTelemetry: OpenTelemetry?
 
     init {

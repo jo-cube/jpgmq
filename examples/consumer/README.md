@@ -31,8 +31,6 @@ gradle run -PjpgmqVersion=0.1.0-alpha.1 --args=seed
 gradle run -PjpgmqVersion=0.1.0-alpha.1 --args=resume
 ```
 
-Before release, `just verify` at the library root provides the disposable
-database and a local snapshot. It passes `-PjpgmqRepository` pointing to
-the local Maven repository and runs this build twice, first with Gradle
-module metadata and then with `-PpomOnly`. No library source or project
-dependency is on the example's classpath.
+For the [local snapshot](../../README.md#first-message), replace the version
+option with `-PjpgmqRepository="$PWD/../../build/local-maven"`. The example
+uses the packaged library. `just verify` tests both Gradle metadata and the POM.

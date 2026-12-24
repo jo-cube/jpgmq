@@ -141,7 +141,7 @@ bundle through the Portal if an upload must be repeated. Only when there is no p
 published deployment should a retry use **Re-run failed jobs**, retaining the original
 verification outputs. Do not re-run all jobs to replace the verified files: the named
 artifact is not overwritten. The checksum gate rejects a changed rebuild, including
-toolchain-dependent changes. If source or artifact bytes must change, choose a new
-version and tag; if retained evidence has expired, choose a new version and tag.
+toolchain-dependent changes. Choose a new version and tag if source or
+artifact bytes must change or the retained evidence has expired.
 Central versions are immutable. Never reuse a released version or move its tag.
 Keep credentials out of source control.

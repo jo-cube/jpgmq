@@ -7,10 +7,9 @@ extra keys in an application copy.
 
 ## State in memory
 
-A saved position cannot restore a lost map. This [example](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
-uses one dedicated group, one reader and one topic with UTF-8 keys and decimal
-prices. It returns a snapshot. Every assignment clears the map and restarts
-**all** partitions this reader owns before delivery. Never return a partial map.
+A saved position cannot restore a lost map. This [snapshot](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
+uses one reader in a dedicated group, UTF-8 keys and decimal prices.
+Each assignment clears the map and rewinds every partition the reader owns.
 
 ```kotlin
 fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
@@ -36,13 +35,10 @@ fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
     }
 ```
 
-After a crash the replacement waits for the old lease to expire, then
-replays all partitions. The one-second poll lets the reader back off while
-it waits. A second live reader in the group can keep it waiting forever.
-Set the overall deadline in your application.
-
-Apply each batch before committing. If a seek, read or commit fails, discard
-the map and restart after fixing the cause.
+After a crash the reader waits for the old lease to expire and replays
+all partitions. One-second polls let it back off while waiting. A second
+live reader sharing the partitions makes it wait forever. Set the overall
+deadline in your application. On failure discard the map and start again.
 
 For continuous service across processes, keep a map and readiness flag per
 partition. In [assignment callbacks](consuming.md#assignment-callbacks) rewind

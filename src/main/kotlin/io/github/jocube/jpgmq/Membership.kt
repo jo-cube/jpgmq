@@ -42,23 +42,14 @@ public class ConsumerConfig @JvmOverloads constructor(
 
     internal val heartbeatInterval: Long get() = minOf(sessionTimeout, maxPollInterval).toNanos() / 3
 
-    /** Effective [Options.automaticCleanup]. */
     public val automaticCleanup: Boolean
-    /** Effective [Options.requestTimeout]. */
     public val requestTimeout: Duration
-    /** Effective [Options.autoOffsetReset]. */
     public val autoOffsetReset: AutoOffsetReset
-    /** Effective [Options.maxPollRecords]. */
     public val maxPollRecords: Int
-    /** Effective [Options.sessionTimeout]. */
     public val sessionTimeout: Duration
-    /** Effective [Options.maxPollInterval]. */
     public val maxPollInterval: Duration
-    /** Effective [Options.fetchMaxBytes]. */
     public val fetchMaxBytes: Int
-    /** Effective [Options.fetchMaxWait]. */
     public val fetchMaxWait: Duration
-    /** Effective [Options.openTelemetry]. */
     public val openTelemetry: OpenTelemetry?
 
     init {

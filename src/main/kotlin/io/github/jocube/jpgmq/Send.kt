@@ -38,23 +38,14 @@ public class PublisherConfig @JvmOverloads constructor(
         public var batchSize: Int = 16 * 1024
     }
 
-    /** Effective [Options.automaticCleanup]. */
     public val automaticCleanup: Boolean
-    /** Effective [Options.requestTimeout]. */
     public val requestTimeout: Duration
-    /** Effective [Options.openTelemetry]. */
     public val openTelemetry: OpenTelemetry?
-    /** Effective [Options.traceHeaders]. */
     public val traceHeaders: Boolean
-    /** Effective [Options.linger]. */
     public val linger: Duration
-    /** Effective [Options.bufferMemory]. */
     public val bufferMemory: Long
-    /** Effective [Options.maxBlock]. */
     public val maxBlock: Duration
-    /** Effective [Options.maxInFlightRequests]. */
     public val maxInFlightRequests: Int
-    /** Effective [Options.batchSize]. */
     public val batchSize: Int
 
     init {

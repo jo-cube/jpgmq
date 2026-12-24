@@ -53,27 +53,16 @@ public class TopicConfig @JvmOverloads constructor(
         public var keyLookup: Boolean = true
     }
 
-    /** Effective [Options.retention]. */
     public val retention: Duration
-    /** Effective [Options.cleanupPolicy]. */
     public val cleanupPolicy: CleanupPolicy
-    /** Effective [Options.minCompactionLag]. */
     public val minCompactionLag: Duration
-    /** Effective [Options.maxCompactionLag]. */
     public val maxCompactionLag: Duration
-    /** Effective [Options.minCleanableDirtyRatio]. */
     public val minCleanableDirtyRatio: Double
-    /** Effective [Options.deleteRetention]. */
     public val deleteRetention: Duration
-    /** Effective [Options.partitioner]. */
     public val partitioner: Partitioner
-    /** Effective [Options.compression]. */
     public val compression: Compression
-    /** Effective [Options.maxMessageBytes]. */
     public val maxMessageBytes: Int
-    /** Effective [Options.segments]. */
     public val segments: Int
-    /** Effective [Options.keyLookup]. */
     public val keyLookup: Boolean
 
     init {

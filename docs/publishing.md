@@ -1,13 +1,11 @@
 # Publishing
 
-[Create a topic](../README.md#first-message) with auto-commit on for a
-standalone setup step. `createTopic` commits or rolls back and restores
-auto-commit. Turn it off to include creation in your transaction. Then you
-commit before sharing the topic or roll back on failure. Use READ COMMITTED
-and repeat the same definition to reopen a topic.
-
-Services can use `pool.connection.use { Jpgmq.openTopic(it, "orders") }`.
-Share a `Publisher` across threads for the life of the service.
+[Create a topic](../README.md#first-message) at READ COMMITTED. For standalone
+setup, leave auto-commit on. `createTopic` runs one transaction and restores
+auto-commit. To include other SQL, turn it off, commit before sharing the topic
+and roll back on failure. Repeat creation with the same definition or use
+`pool.connection.use { Jpgmq.openTopic(it, "orders") }`. Share a `Publisher`
+across threads for the life of the service.
 
 | Choose | When | Result |
 |---|---|---|
