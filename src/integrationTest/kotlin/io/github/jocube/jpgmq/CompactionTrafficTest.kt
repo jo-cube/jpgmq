@@ -15,24 +15,6 @@ import java.util.concurrent.TimeUnit.SECONDS
 internal class CompactionTrafficTest : StorageFixture() {
     private val confirmed = ConcurrentHashMap<String, String>()
 
-    // An independent append-only journal also covers commits whose replies got lost.
-    private fun journal(topics: List<Topic>) {
-        db.execute("""
-            CREATE TABLE history(t bigint,p int,n bigint,k bytea,v bytea,PRIMARY KEY(t,p,n));
-            CREATE FUNCTION copy_input() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN
-                INSERT INTO history
-                SELECT TG_ARGV[0]::bigint, NEW.partition_id, NEW.base_offset+i-1, k, v
-                FROM unnest(NEW.keys,NEW.vals) WITH ORDINALITY r(k,v,i);
-                RETURN NEW;
-            END $$;
-        """)
-        for (t in topics) db.execute("""
-            CREATE TRIGGER journal AFTER INSERT ON jpgmq.log_${t.id}
-            FOR EACH ROW EXECUTE FUNCTION copy_input('${t.id}')
-        """)
-    }
-
     private fun recount(t: Topic) = """
         WITH b AS (
             SELECT partition_id p, next_offset head, compacted_to f, forgotten_to h, expired_to d, live_keys
