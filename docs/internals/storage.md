@@ -162,9 +162,13 @@ a whole row. Grow by at most a factor of two. After a successful fold,
 compare outstanding offsets including the open segment with the previous
 sample for that topic. On growth shorten its rest down to a quarter of
 a pass. Keep that factor through shrinking samples until the remaining
-count fits the last fold. This estimate does not account for different
-message sizes or partition boundaries. The minimum factor across topics
-sets the database deadline from server elapsed time. The worker returns
+count fits the next full offset budget. A fold stops at the end of one
+partition, so its actual count can be arbitrarily small. This is an
+estimate, subject to row sizes and the byte budget. Use the minimum
+factor for awake compacting topics without a lock retry or error that
+folded in the last 20 seconds (ten times the automatic cancellation
+threshold). Only a successful fold renews that window. A revoked grant
+or indefinitely held topic row cannot keep the whole database busy. The worker returns
 the loan before sleeping. If a check finds nothing due, a known earlier
 retry or turn on the last topic can shorten that worker's idle interval.
 Each new automatic check must still pass the database gate. Checkout,

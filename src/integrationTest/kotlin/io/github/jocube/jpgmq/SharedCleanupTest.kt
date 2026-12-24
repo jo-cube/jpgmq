@@ -184,7 +184,9 @@ internal class SharedCleanupTest : CompactFixture() {
 
     @Test fun `a steady stream stays bounded next to a calm topic over an hour of virtual time`() {
         // Use the server's actual control law. At 160 offsets/ms a full
-        // pass takes 250 ms plus 2 ms overhead. Alternate eligible topics.
+        // pass takes 250 ms plus 2 ms overhead. Each sweep splits a
+        // snapshot evenly over partitions. Arrivals wait for the next
+        // sweep but count in every sample. Alternate eligible topics.
         db.execute("""
             DO $$
             DECLARE
@@ -196,24 +198,39 @@ internal class SharedCleanupTest : CompactFixture() {
                 factor numeric[];
                 i integer;
                 folded integer;
+                parts integer;
+                load integer;
+                remaining integer[];
+                slice integer[];
             BEGIN
-                FOR load IN 1..9 LOOP
+              FOREACH parts IN ARRAY ARRAY[1,4,64] LOOP
+                FOREACH load IN ARRAY ARRAY[1,3,5,10,15,20,25,30,35,40,45] LOOP
+                    remaining := ARRAY[0,0];
+                    slice := ARRAY[0,0];
                     elapsed := 0;
                     pending := ARRAY[400000,400000];
-                    rate := ARRAY[8*load,0.1];
+                    rate := ARRAY[1.6*load,0.1];
                     factor := ARRAY[10,10];
                     previous := ARRAY[NULL::numeric,NULL];
                     i := 1;
                     WHILE elapsed < 3600000 LOOP
-                        IF pending[i] < 5000 THEN i := 3-i; END IF;
-                        IF pending[i] < 5000 THEN
+                        IF remaining[i]=0 AND pending[i] < 5000 THEN i := 3-i; END IF;
+                        IF remaining[i]=0 AND pending[i] < 5000 THEN
                             cost := 5000;
                         ELSE
-                            folded := least(40000,trunc(pending[i]));
+                            IF remaining[i]=0 THEN
+                                remaining[i] := parts;
+                                slice[i] := least(40000,trunc(pending[i]/parts));
+                            END IF;
+                            folded := slice[i];
+                            remaining[i] := remaining[i]-1;
                             cost := folded/160.0 + 2;
                             pending[i] := pending[i]-folded;
                             factor[i] := jpgmq.next_rest(factor[i],previous[i],
-                                (pending[i]+cost*rate[i])::numeric,folded);
+                                (pending[i]+cost*rate[i])::numeric,40000);
+                            IF elapsed > 1800000 AND load<=3 AND factor[i]<>10 THEN
+                                RAISE EXCEPTION 'At % percent, % parts, rest %',load,parts,factor[i];
+                            END IF;
                             previous[i] := pending[i]+cost*rate[i];
                             cost := cost*(1+least(factor[1],factor[2]));
                             i := 3-i;
@@ -222,27 +239,52 @@ internal class SharedCleanupTest : CompactFixture() {
                         FOR j IN 1..2 LOOP
                             pending[j] := pending[j]+rate[j]*cost;
                             IF elapsed > 1800000 AND pending[j] > 1000000 THEN
-                                RAISE EXCEPTION 'At % percent, topic % behind by %',5*load,j,pending[j];
+                                RAISE EXCEPTION 'At % percent, % parts, topic % behind by %',load,parts,j,pending[j];
                             END IF;
                         END LOOP;
                     END LOOP;
                 END LOOP;
+              END LOOP;
             END $$
         """)
     }
 
-    @Test fun `growth can cut rest to a quarter and smaller samples hold it until one fold fits`() {
+    @Test fun `growth can cut rest to a quarter and smaller samples hold it until one full budget fits`() {
         assertEquals(0.25, scalar("SELECT jpgmq.next_rest(0.5,90,100,20)").toDouble())
         assertEquals("0.25", scalar("SELECT jpgmq.next_rest(0.25,100,90,20)"))
         assertEquals("10", scalar("SELECT jpgmq.next_rest(0.25,90,20,20)"))
         state()
-        repeat(6) { put(item("k")) }
+        repeat(7) { put(item("k")) }
         rotate()
         db.execute("UPDATE jpgmq.topics SET pass_limit=2,seen_waiting=1,rest_factor=1 WHERE id=${topic.id}")
-        assertEquals(4.0, automatic().waiting)
+        assertEquals(5.0, automatic().waiting)
         assertEquals(0.5, scalar("SELECT rest_factor FROM $catalog").toDouble())
         db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
-        assertEquals(0.0, automatic().waiting)
+        assertEquals(1.0, automatic().waiting)
         assertEquals(10.0, scalar("SELECT rest_factor FROM $catalog").toDouble())
+    }
+
+    @Test fun `a short partition tail does not set the budget for the whole topic`() {
+        topic = create(TopicConfig("wide", 64) { cleanupPolicy = CleanupPolicy.COMPACT })
+        put(*List(64) { item("k$it") }.toTypedArray())
+        rotate()
+        db.execute("UPDATE jpgmq.topics SET seen_waiting=1,rest_factor=0.25 WHERE id=${topic.id}")
+        assertTrue(automatic().waiting!! > 32)
+        assertEquals(10.0, scalar("SELECT rest_factor FROM $catalog").toDouble())
+    }
+
+    @Test fun `only active folds may shorten the database rest`() {
+        state()
+        db.execute("UPDATE jpgmq.topics SET rest_factor=0.25,last_fold=now(),idle_leaf=NULL WHERE id=${topic.id}")
+        fun delay(end: String = "now()") =
+            scalar("SELECT jpgmq.rest_delay(($end)-interval '100 milliseconds',$end)").toDouble()
+        assertEquals(25.0, delay())
+        // No further samples, as with an orphaned grant or a locked topic.
+        assertEquals(1000.0, delay("now()+interval '21 seconds'"))
+        for (change in listOf("attempts=1", "last_error='failure'", "idle_leaf='${log}_0'::regclass", "cleanup_policy='DELETE'")) {
+            db.execute("UPDATE jpgmq.topics SET $change WHERE id=${topic.id}")
+            assertEquals(1000.0, delay(), change)
+            db.execute("UPDATE jpgmq.topics SET attempts=0,last_error=NULL,idle_leaf=NULL WHERE id=${topic.id}")
+        }
     }
 }

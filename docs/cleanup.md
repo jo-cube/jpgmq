@@ -50,8 +50,11 @@ The database normally rests for ten times the server work time, at least
 one millisecond. After each fold the worker counts outstanding offsets
 across that topic, including new arrivals. Growth shortens its rest in
 steps from 10 to 5, 2, 1, ½ and ¼ times the pass. The shorter rest holds
-until the number left fits in a fold the size of the one just completed.
-The shortest rest wins across topics. DELETE needs no offset feedback.
+until the number left fits the estimated budget of a full pass, even
+when the last partition had fewer messages. The shortest rest among
+active, recently folding topics wins. A sleeping, blocked or failing
+topic drops out. If no worker can fold it, its influence expires after
+20 seconds. DELETE needs no offset feedback.
 Emptying one table removes all its messages in one pass however full it is.
 
 At the shortest rest, cleanup can use about four fifths of a connection's

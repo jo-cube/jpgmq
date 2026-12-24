@@ -30,6 +30,7 @@ CREATE TABLE jpgmq.topics (
     pass_limit integer NOT NULL DEFAULT 1000 CHECK (pass_limit BETWEEN 1 AND 100000),
     seen_waiting numeric,
     rest_factor numeric NOT NULL DEFAULT 10,
+    last_fold timestamptz,
     idle_leaf regclass,
     idle_inserts bigint,
     opened_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -431,12 +432,23 @@ INSERT INTO jpgmq.cleanup_clock DEFAULT VALUES;
 
 -- A shorter queue is not evidence of spare capacity until one pass
 -- could absorb it. One sample per fold, independent of worker identity.
-CREATE FUNCTION jpgmq.next_rest(factor numeric, previous numeric, pending numeric, folded integer)
+CREATE FUNCTION jpgmq.next_rest(factor numeric, previous numeric, pending numeric, budget integer)
 RETURNS numeric IMMUTABLE LANGUAGE sql AS $$
-    SELECT CASE WHEN pending <= folded THEN 10
+    SELECT CASE WHEN pending <= budget THEN 10
                 WHEN pending > previous THEN
                     CASE WHEN factor > 1 THEN trunc(factor/2) ELSE greatest(0.25,factor/2) END
                 ELSE factor END
+$$;
+
+-- A short rest belongs to active work. A locked or inaccessible topic
+-- cannot renew its influence without folding. Age out a sample after
+-- ten times the automatic cancellation threshold.
+CREATE FUNCTION jpgmq.rest_delay(started timestamptz, finished timestamptz)
+RETURNS double precision STABLE LANGUAGE sql AS $$
+    SELECT greatest(1,extract(epoch FROM finished-started)*1000*coalesce(min(rest_factor),10))
+    FROM jpgmq.topics WHERE cleanup_policy<>'DELETE' AND idle_leaf IS NULL
+      AND attempts=0 AND last_error IS NULL
+      AND last_fold BETWEEN finished-interval '20 seconds' AND finished
 $$;
 
 -- Check grants on every physical slot, not just the next one. A missing
@@ -517,7 +529,7 @@ BEGIN
             WHERE NOT has_column_privilege('jpgmq.floors',col,'UPDATE'))
         AND NOT EXISTS (SELECT FROM unnest(ARRAY['expiry_due','next_phase','fold_partition','marker_partition',
             'age_partition','pass_limit','expiry_limit','idle_minutes','idle_leaf','idle_inserts',
-            'seen_waiting','rest_factor']) col
+            'seen_waiting','rest_factor','last_fold']) col
             WHERE NOT has_column_privilege('jpgmq.topics',col,'UPDATE'))
         AND NOT EXISTS (SELECT FROM unnest(ARRAY['jpgmq.fold_end','jpgmq.fold','jpgmq.should_turn',
             'jpgmq.next_expiry','jpgmq.expire_prefix','jpgmq.next_rest']) fn
@@ -737,7 +749,7 @@ BEGIN
                 elapsed := greatest(0.001,extract(epoch FROM clock_timestamp()-statement_timestamp())*1000);
                 previous := CASE WHEN action='fold' THEN t.pass_limit ELSE t.expiry_limit END;
                 capacity := attempted::numeric*goal_ms/elapsed;
-                capacity := greatest(1,least(2*previous,capacity));
+                capacity := greatest(1,least(100000,2*previous,capacity));
                 IF elapsed<=goal_ms THEN capacity := greatest(previous,capacity); END IF;
             END IF;
             -- Sample the unprocessed offsets only after a fold. Include new
@@ -759,10 +771,11 @@ BEGIN
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
                 marker_partition=CASE WHEN phase=2 AND action IS NOT NULL THEN p+1 ELSE marker_partition END,
                 age_partition=CASE WHEN phase=3 AND action IS NOT NULL THEN p+1 ELSE age_partition END,
-                rest_factor=CASE WHEN action='fold' THEN jpgmq.next_rest(rest_factor,seen_waiting,waiting,attempted)
+                last_fold=CASE WHEN action='fold' THEN clock_timestamp() ELSE last_fold END,
+                rest_factor=CASE WHEN action='fold' THEN jpgmq.next_rest(rest_factor,seen_waiting,waiting,capacity::int)
                                  ELSE rest_factor END,
                 seen_waiting=coalesce(waiting,seen_waiting),
-                pass_limit=CASE WHEN action='fold' THEN least(100000,capacity)::int ELSE pass_limit END,
+                pass_limit=CASE WHEN action='fold' THEN capacity::int ELSE pass_limit END,
                 expiry_limit=CASE WHEN action='expire' THEN least(10000,capacity)::int ELSE expiry_limit END,
                 idle_minutes=CASE WHEN action IS NULL THEN quiet ELSE 1 END,
                 idle_leaf=CASE WHEN action IS NULL THEN active END,
@@ -826,8 +839,7 @@ BEGIN
     IF FOUND THEN
         report := tick.reported_at<=statement_timestamp()-interval '5 minutes';
         IF automatic AND worked IS NOT NULL THEN
-            SELECT greatest(1,extract(epoch FROM clock_timestamp()-statement_timestamp())*1000*min(rest_factor))
-            INTO rest_ms FROM jpgmq.topics;
+            rest_ms := jpgmq.rest_delay(statement_timestamp(),clock_timestamp());
         END IF;
         UPDATE jpgmq.cleanup_clock SET looked_at=clock_timestamp(),
             reported_at=CASE WHEN report THEN clock_timestamp() ELSE reported_at END,

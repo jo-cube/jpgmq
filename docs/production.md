@@ -205,14 +205,14 @@ GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, sta
 
 -- Clean up
 GRANT EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.can_clean, jpgmq.next_rest TO jpgmq_app;
+GRANT EXECUTE ON FUNCTION jpgmq.can_clean, jpgmq.next_rest, jpgmq.rest_delay TO jpgmq_app;
 GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
     jpgmq.next_expiry, jpgmq.expire_prefix TO jpgmq_app;
 GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live_keys,
     marker_seen_to, marker_seen_at, fold_error, fold_failures, fold_retry_at) ON jpgmq.floors TO jpgmq_app;
 GRANT UPDATE(segment, segment_start, first_append) ON jpgmq.heads TO jpgmq_app;
 GRANT SELECT, UPDATE(rest_until, looked_at, reported_at) ON jpgmq.cleanup_clock TO jpgmq_app;
-GRANT UPDATE(seen_waiting, rest_factor, first_segment, write_segment, next_partition, opened_at, next_run,
+GRANT UPDATE(seen_waiting, rest_factor, last_fold, first_segment, write_segment, next_partition, opened_at, next_run,
     last_attempt, error_since, expiry_due, last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
     marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
 GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at) ON jpgmq.segments TO jpgmq_app;
