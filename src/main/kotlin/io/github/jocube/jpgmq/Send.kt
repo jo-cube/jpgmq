@@ -105,17 +105,20 @@ public class SendFuture internal constructor(
 
 internal enum class Readiness { GATHERING, TARGET, READY }
 
-internal class Batch(val topic: Topic, private val waiting: Waiting? = null) {
+internal abstract class Batch(val topic: Topic, val messages: ArrayList<Message> = ArrayList()) {
+    val work = Work()
+    var bytes = 0L
+        protected set
+
+    fun accepts(count: Int, charge: Long): Boolean =
+        messages.size + count <= MAX_RECORDS && bytes + charge <= MAX_CALL_BYTES
+}
+
+internal class SendBatch(topic: Topic, private val waiting: Waiting? = null) : Batch(topic) {
     val started = System.nanoTime()
     var origins: MutableSet<SpanContext>? = null
         private set
-    val work = Work()
-    val messages = ArrayList<Message>()
-    var bytes = 0L
     var readiness = Readiness.GATHERING
-
-    fun accepts(message: Message): Boolean =
-        messages.size < MAX_RECORDS && bytes + message.charge <= MAX_CALL_BYTES
 
     fun add(message: Message): SendFuture {
         messages.add(message)

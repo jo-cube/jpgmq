@@ -57,7 +57,7 @@ public object Jpgmq {
 
     private fun create(connection: Connection, config: TopicConfig): Topic {
         val created = connection.prepareStatement(
-            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result",
+            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result, $utf8",
         ).use { statement ->
             statement.setString(1, config.name)
             statement.setInt(2, config.partitions)
@@ -73,7 +73,7 @@ public object Jpgmq {
             statement.setDouble(12, config.minCleanableDirtyRatio)
             statement.setLong(13, config.deleteRetention.toMillis())
             statement.executeQuery().use { rows ->
-                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2))) else null
+                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getBoolean(3)) else null
             }
         }
         if (created != null) {
@@ -94,13 +94,14 @@ public object Jpgmq {
 
     private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes, " +
         "cleanup_policy, min_compaction_lag_millis, max_compaction_lag_millis, min_cleanable_dirty_ratio, delete_retention_millis"
+    private const val utf8 = "current_setting('server_encoding') = 'UTF8'"
     private const val result = "id, current_setting('block_size')::int"
 
     /** Read a definition on the supplied connection. Throws [IllegalStateException] if no such topic is visible. */
     @JvmStatic
     @Throws(SQLException::class)
     public fun openTopic(connection: Connection, name: String): Topic =
-        connection.prepareStatement("SELECT $result, $columns FROM jpgmq.topics WHERE name = ?").use { statement ->
+        connection.prepareStatement("SELECT $result, $columns, $utf8 FROM jpgmq.topics WHERE name = ?").use { statement ->
             statement.setString(1, name)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Topic $name not found. Check creation and transaction visibility." }
@@ -117,7 +118,7 @@ public object Jpgmq {
                     minCleanableDirtyRatio = rows.getDouble(14)
                     deleteRetention = Duration.ofMillis(rows.getLong(15))
                 }
-                Topic(rows.getLong(1), stored, rowLimit(rows.getInt(2)))
+                Topic(rows.getLong(1), stored, rowLimit(rows.getInt(2)), rows.getBoolean(16))
             }
         }
 

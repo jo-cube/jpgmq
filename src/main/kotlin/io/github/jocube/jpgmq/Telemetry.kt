@@ -214,7 +214,7 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
     fun waiting(topic: Topic): Waiting = buffers.computeIfAbsent(topic) { Waiting(labels(DESTINATION to it.config.name)) }
 
     /** The batch belongs to all its callers and to none, so it starts a trace of its own. */
-    fun sending(batch: Batch): Publication {
+    fun sending(batch: SendBatch): Publication {
         val started = System.nanoTime()
         guarded { waited?.record((started - batch.started) / 1e9, labels(DESTINATION to batch.topic.config.name)) }
         val span = guarded {

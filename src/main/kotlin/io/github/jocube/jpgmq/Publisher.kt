@@ -9,7 +9,6 @@ import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.function.BiConsumer
 import java.util.concurrent.TimeoutException
@@ -71,6 +70,7 @@ internal class Work {
     fun failure(): Throwable? = if (result.isCompletedExceptionally) result.exceptionNow() else null
 
     @Synchronized fun reject(error: Throwable) {
+        if (result.isDone) return
         result.completeExceptionally(when {
             !dispatched -> failed(error)
             error is PublicationException -> error
@@ -92,7 +92,8 @@ public class Publisher @JvmOverloads constructor(
     private val dataSource = TimedSource(dataSource, config.requestTimeout)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
-    private val active = mutableSetOf<Work>()
+    private val running = mutableMapOf<TopicPartition, Immediate>()
+    private val waiting = ArrayDeque<Immediate>()
     private var callers = 0
     private var closing = false
     private val next = AtomicInteger()
@@ -105,10 +106,10 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    private fun prepare(records: List<PublishRecord>): List<Message> = try {
+    private fun prepare(records: List<PublishRecord>): ArrayList<Message> = try {
         require(records.size <= MAX_RECORDS) { "Publish at most $MAX_RECORDS records in one call." }
         var bytes = 0
-        records.map {
+        records.mapTo(ArrayList(records.size)) {
             require(it.topic == records.first().topic) { "Publish one topic per call." }
             Message(it).also { message ->
                 bytes += message.bytes
@@ -127,52 +128,68 @@ public class Publisher @JvmOverloads constructor(
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(records: List<PublishRecord>): List<PublishedRecord> = publish(records, single = false)
 
-    // The caller's thread tells what the caller learned. Only after an
-    // interrupted wait nobody is left to do that except the late result.
     private fun publish(records: List<PublishRecord>, single: Boolean): List<PublishedRecord> {
         val operation = telemetry?.publishing(Call.PUBLISH, records, single, config.traceHeaders)
-        val work = Work()
-        val stored = try { store(work, records, operation) } catch (error: Throwable) {
-            if (error is PublishInterruptedException && error.pending != null) {
-                if (operation != null) work.result.whenComplete { _, failure -> operation.finish(failure) }
-            } else operation?.finish(error)
+        val stored = try {
+            val messages = prepare(records)
+            operation?.trace(records, messages)
+            if (messages.isEmpty()) {
+                lock.withLock { ensureOpen() }
+                emptyList()
+            } else {
+                val call = Immediate(messages, next, operation)
+                val receipt = lock.withLock {
+                    ensureOpen()
+                    if (Thread.interrupted()) throw PublishInterruptedException(null)
+                    admit(call)
+                }
+                receipt.await(operation)
+            }
+        } catch (error: Throwable) {
+            if (error !is PublishInterruptedException || error.pending == null) operation?.finish(error)
             throw error
         }
         operation?.finish(null)
         return stored
     }
 
-    private fun store(work: Work, records: List<PublishRecord>, operation: Telemetry.Publication?): List<PublishedRecord> {
-        val messages = prepare(records)
-        operation?.trace(records, messages)
-        lock.withLock {
-            ensureOpen()
-            if (messages.isEmpty()) return emptyList()
-            if (Thread.interrupted()) throw PublishInterruptedException(null)
-            active.add(work)
-            try {
-                Thread.ofVirtual().name("jpgmq-publish").start {
-                    try { execute(work, messages, operation) } finally {
-                        lock.withLock {
-                            active.remove(work)
-                            if (closing && active.isEmpty()) changed.signalAll()
-                        }
-                    }
-                }
-            } catch (error: Throwable) {
-                active.remove(work)
-                throw failed(error)
+    // Under lock: a call waits in one batch, runs as the owner of all its
+    // partitions, and is done when work.result settles (even during recycling).
+    private fun admit(call: Immediate): Receipt {
+        val busy = call.partitions.any { it in running }
+        if (busy) {
+            val tail = waiting.lastOrNull { it.partitions == call.partitions }
+            if (tail != null && tail.canJoin(call)) return tail.join(call)
+        }
+        val receipt = Receipt(call.work, 0, call.messages.size)
+        if (busy) waiting.addLast(call) else start(call)
+        return receipt
+    }
+
+    private fun start(batch: Immediate) {
+        try {
+            for (partition in batch.partitions) running[partition] = batch
+            Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-publish").start {
+                try { execute(batch, batch.operation, batch.sticky) } finally { finished(batch) }
+            }
+        } catch (error: Throwable) {
+            for (partition in batch.partitions) running.remove(partition)
+            batch.work.reject(error)
+        }
+    }
+
+    private fun finished(batch: Immediate) = lock.withLock {
+        for (partition in batch.partitions) running.remove(partition)
+        // A call waiting on two partitions must not tie up the free one.
+        val iterator = waiting.iterator()
+        while (iterator.hasNext()) {
+            val candidate = iterator.next()
+            if (candidate.partitions.none { it in running }) {
+                iterator.remove()
+                start(candidate)
             }
         }
-        try {
-            return work.result.get()
-        } catch (_: InterruptedException) {
-            throw PublishInterruptedException(object : Future<List<PublishedRecord>> by work.result {
-                override fun cancel(mayInterruptIfRunning: Boolean) = false
-            })
-        } catch (failure: ExecutionException) {
-            throw failure.cause!!
-        }
+        if (closing && running.isEmpty()) changed.signalAll()
     }
 
     /**
@@ -205,11 +222,12 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    private fun execute(work: Work, messages: List<Message>, operation: Telemetry.Publication?) {
+    private fun execute(batch: Batch, operation: Telemetry.Publication?, sticky: Int? = null) {
+        val work = batch.work
         try {
             // Admission has handed the caller a result. Even attaching the context can fail.
             operation?.context.during {
-                val append = Append(messages, next)
+                val append = Append(batch.messages, next, sticky)
                 dataSource.borrow { loan ->
                     work.result.complete(append.execute(loan, work::execute, ::warn))
                 }
@@ -245,11 +263,11 @@ public class Publisher @JvmOverloads constructor(
     }
 
     // A ready batch can still grow until the sender takes it or a flush seals it.
-    private val open = linkedMapOf<Topic, Batch>()
-    private val queue = ArrayDeque<Batch>()
+    private val open = linkedMapOf<Topic, SendBatch>()
+    private val queue = ArrayDeque<SendBatch>()
     private var buffered = 0L
     private val senders = mutableListOf<Thread>()
-    private val executing = mutableMapOf<Topic, Batch>()
+    private val executing = mutableMapOf<Topic, SendBatch>()
 
     /**
      * Snapshot a record and wait at most [PublisherConfig.maxBlock] for buffer space. Admission can throw
@@ -286,12 +304,12 @@ public class Publisher @JvmOverloads constructor(
                 })
             }
             val previous = open[message.topic]
-            val batch = if (previous != null && previous.accepts(message)) previous else {
+            val batch = if (previous != null && previous.accepts(1, message.charge)) previous else {
                 if (previous != null) {
                     ready(previous)
                     open.remove(message.topic) // A replacement starts a new linger interval at the tail.
                 }
-                Batch(message.topic, telemetry?.waiting(message.topic)).also {
+                SendBatch(message.topic, telemetry?.waiting(message.topic)).also {
                     open[message.topic] = it
                     changed.signalAll()
                 }
@@ -307,7 +325,7 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    private fun ready(batch: Batch, state: Readiness = Readiness.READY) {
+    private fun ready(batch: SendBatch, state: Readiness = Readiness.READY) {
         if (batch.readiness == Readiness.READY) return
         if (batch.readiness == Readiness.GATHERING) queue.addLast(batch)
         batch.readiness = state
@@ -319,7 +337,7 @@ public class Publisher @JvmOverloads constructor(
         open.clear()
     }
 
-    private fun takeBatch(): Batch? {
+    private fun takeBatch(): SendBatch? {
         lock.withLock {
             while (true) {
                 val oldest = open.values.firstOrNull { it.readiness != Readiness.READY }
@@ -358,7 +376,7 @@ public class Publisher @JvmOverloads constructor(
             } ?: return
             try {
                 val operation = telemetry?.sending(batch)
-                execute(batch.work, batch.messages, operation)
+                execute(batch, operation)
                 operation?.finish(batch.work.failure())
             } catch (error: Throwable) {
                 // Only the JVM itself can fail here. The receipts must still learn it.
@@ -416,10 +434,12 @@ public class Publisher @JvmOverloads constructor(
             telemetry?.close()
             sealAll()
             changed.signalAll()
-            while (active.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
+            while (running.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
                 if (left <= 0) {
                     val error = TimeoutException("Publisher still closing. Call close again to join remaining work.")
-                    active.forEach { it.reject(error) }
+                    running.values.forEach { it.work.reject(error) }
+                    waiting.forEach { it.work.reject(error) }
+                    waiting.clear()
                     executing.values.forEach { it.work.reject(error) }
                     queue.forEach { it.work.reject(error) }
                     queue.clear()

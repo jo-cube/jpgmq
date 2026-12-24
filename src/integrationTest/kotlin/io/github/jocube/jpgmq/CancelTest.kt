@@ -26,13 +26,14 @@ internal class CancelTest : StorageFixture() {
     private fun blocked(action: () -> Unit) {
         source.connection.use { gate ->
             gate.autoCommit = false
-            gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads WHERE partition_id=0 FOR UPDATE") }
+            gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads FOR UPDATE") }
             try { action() } finally { gate.rollback() }
         }
     }
 
     @Test fun `simultaneous distant cancellations stay within the pool and never store later`() {
         val size = 16
+        topic = create(TopicConfig("wide", size))
         FaultProxy(db.port).use { proxy ->
             val driver = db.proxied(proxy.port) as PGSimpleDataSource
             driver.socketTimeout = 10
@@ -46,9 +47,10 @@ internal class CancelTest : StorageFixture() {
                     blocked {
                         Executors.newVirtualThreadPerTaskExecutor().use { workers ->
                             repeat(2) {
-                                val wave = List(size) {
+                                val wave = List(size) { partition ->
                                     workers.submit<WriteOutcome> {
-                                        assertThrows(PublicationException::class.java) { p.publish(record) }.outcome
+                                        val message = PublishRecord(topic, null, partition = partition)
+                                        assertThrows(PublicationException::class.java) { p.publish(message) }.outcome
                                     }
                                 }
                                 do {
@@ -60,7 +62,7 @@ internal class CancelTest : StorageFixture() {
                     }
                 }
                 eventually { scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='mixed' AND state='active'") == "0" }
-                val stored = scalar("SELECT count(*) FROM jpgmq.messages_events")
+                val stored = scalar("SELECT count(*) FROM jpgmq.messages_wide")
                 println("Peak sessions ${sessions.max()}, ${results.groupingBy { it }.eachCount()}, stored $stored")
                 assertEquals(size, sessions.max())
                 assertEquals(setOf(WriteOutcome.NOT_COMMITTED), results.toSet())

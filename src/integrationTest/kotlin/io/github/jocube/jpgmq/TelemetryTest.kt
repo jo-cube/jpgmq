@@ -198,6 +198,27 @@ internal class TelemetryTest : CompactFixture() {
         }
     }
 
+    @Test fun `shared publish keeps each span and trace header and counts only its own records`() {
+        val gate = Gate(source)
+        publisher(gate).use { p ->
+            try {
+                val first = pendingPublish { p.publish(message()) }
+                gate.entered.pass()
+                val a = pendingPublish { current(remote(1)).use { p.publish(message()) } }
+                val b = pendingPublish { current(remote(2)).use { p.publish(listOf(message(), message())) } }
+                gate.proceed.countDown()
+                for (receipt in listOf(first, a, b)) receipt.get(5, SECONDS)
+            } finally { gate.proceed.countDown() }
+        }
+        assertEquals(2, gate.calls.get())
+        val spans = seen.spans.filter { it.name == "publish events" }
+        assertEquals(3, spans.size)
+        fun context(n: Int) = spans.single { it.parentSpanId == remote(n).spanId }.spanContext
+        assertEquals(traceparents(context(1), context(2), context(2)), stored().drop(1))
+        assertEquals(mapOf("events publish jpgmq" to 4L), seen.values("messaging.client.sent.messages"))
+        assertEquals(mapOf("events publish send jpgmq" to 3L), seen.values("messaging.client.operation.duration"))
+    }
+
     @Test fun `each caller of a shared batch keeps its own context`() {
         val pool = Gate(source)
         publisher(pool) { maxInFlightRequests = 1; linger = ZERO }.use { p ->

@@ -12,14 +12,14 @@ private class Chunk(val partition: Int, val preceding: Int) {
     var bytes = 0
 }
 
-internal class Append(private val records: List<Message>, next: AtomicInteger) {
+internal class Append(private val records: List<Message>, next: AtomicInteger, assigned: Int? = null) {
     private val topic = records.first().topic
     private val routes = IntArray(records.size)
     private val chunks = mutableListOf<Chunk>()
     private val last = mutableMapOf<Int, Chunk>()
 
     init {
-        var sticky: Int? = null
+        var sticky = assigned
         records.forEachIndexed { index, message ->
             val partition = message.partition ?: sticky
                 ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { sticky = it }

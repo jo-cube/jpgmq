@@ -119,6 +119,7 @@ public class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
     internal val rowLimit: Int,
+    internal val utf8: Boolean = true,
 ) {
     internal val compacted: Boolean get() = config.cleanupPolicy != CleanupPolicy.DELETE
     internal val slots: Int get() = config.segments
