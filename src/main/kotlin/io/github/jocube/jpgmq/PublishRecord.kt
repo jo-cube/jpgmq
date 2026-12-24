@@ -44,8 +44,10 @@ internal class Message(record: PublishRecord) {
     val partition = record.partition
     val key: ByteArray?
     val value: ByteArray?
-    val headers: String?
-    val bytes: Int
+    var headers: String?
+        private set
+    var bytes: Int
+        private set
 
     init {
         if (topic.compacted) {
@@ -62,10 +64,24 @@ internal class Message(record: PublishRecord) {
         key = record.key?.copyOf()
         value = record.value?.copyOf()
     }
+
+    /** Returns the added bytes. A message that is full or would exceed [room] stays as it is. */
+    fun attach(trace: TraceHeaders, room: Int): Int {
+        val cost = trace.cost(headers)
+        if (cost > minOf(room, topic.config.maxMessageBytes - bytes)) return 0
+        headers = trace.join(headers)
+        bytes += cost
+        return cost
+    }
+
+    fun detach(trace: TraceHeaders, cost: Int) {
+        headers = trace.remove(checkNotNull(headers))
+        bytes -= cost
+    }
 }
 
 // JSON pairs retain duplicates and order. PostgreSQL json preserves escaped NUL in names.
-private fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
+internal fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
     if (headers.isEmpty()) return null
     val hex = HexFormat.of()
     return buildString {

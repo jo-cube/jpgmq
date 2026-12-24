@@ -26,6 +26,7 @@ public class Consumer(
     private val dataSource: DataSource,
     private val config: ConsumerConfig,
 ) : AutoCloseable {
+    private val telemetry = Telemetry.open(config.openTelemetry, config.groupId)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
     private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("jpgmq-consumer").factory())
@@ -56,7 +57,8 @@ public class Consumer(
         lock.withLock {
             check(!closing) { "Consumer closed." }
             check(subscription == null) { "Already subscribed." }
-            val state = Consumption(dataSource, config, ordered, listener)
+            telemetry?.subscribed(ordered)
+            val state = Consumption(dataSource, config, ordered, listener, telemetry = telemetry)
             subscription = state
             val interval = config.heartbeatInterval
             val owner = java.lang.ref.WeakReference(state)
@@ -68,7 +70,7 @@ public class Consumer(
                     LoggerFactory.getLogger(Consumer::class.java).warn("Heartbeat failed. Poll will check membership.", error)
                 }
             }, interval, interval, NANOSECONDS)
-            if (config.automaticCleanup) maintenance = automaticCleanup(dataSource)
+            if (config.automaticCleanup) maintenance = automaticCleanup(dataSource, telemetry = telemetry)
         }
     }
 
@@ -76,27 +78,41 @@ public class Consumer(
     @Throws(InterruptedException::class, SQLException::class)
     public fun poll(timeout: Duration): ConsumerBatch = exclusive {
         require(!timeout.isNegative)
-        val end = if (timeout.isZero) null else System.nanoTime() + timeout.toNanos()
+        val started = System.nanoTime()
         val state = subscribed()
+        rested = 0
+        val batch = try { read(state, if (timeout.isZero) null else started + timeout.toNanos()) } catch (error: Throwable) {
+            if (error !is WakeupException && error !is InterruptedException && !closing) {
+                telemetry?.failed(Call.POLL, System.nanoTime() - started - rested, error)
+            }
+            throw error
+        }
+        telemetry?.polled(batch, System.nanoTime() - started - rested)
+        batch
+    }
+
+    private var rested = 0L
+
+    private fun read(state: Consumption, end: Long?): ConsumerBatch {
         lock.withLock {
             checkPoll()
             // An abandoned fetch must finish before the next worker can recheck ownership.
-            reading?.let { if (!awaitRead(it, end)) return@exclusive emptyBatch() }
+            reading?.let { if (!awaitRead(it, end)) return emptyBatch() }
             var batch: ConsumerBatch
             var previous: Notice? = null
             do {
                 checkPoll()
-                if (state.canDrain()) return@exclusive state.handoff()
+                if (state.canDrain()) return state.handoff()
                 var continuation = false
                 while (true) {
                     val read = submit { state.fetch(continuation) }
                     reading = read
-                    if (!awaitRead(read, end)) return@exclusive emptyBatch()
+                    if (!awaitRead(read, end)) return emptyBatch()
                     checkPoll()
                     val event = state.notice() ?: break
                     if (previous != null && event <= previous) {
                         state.snapshot()
-                        return@exclusive emptyBatch()
+                        return emptyBatch()
                     }
                     notify(state, event)
                     previous = event
@@ -106,16 +122,18 @@ public class Consumer(
                 batch = state.handoff()
                 if (batch.isNotEmpty() || batch.starts.isNotEmpty() || end == null) {
                     backoff = initialPause
-                    return@exclusive batch
+                    return batch
                 }
-                val left = end - System.nanoTime()
-                if (left <= 0) return@exclusive batch
+                val now = System.nanoTime()
+                val left = end - now
+                if (left <= 0) return batch
                 val pause = minOf(left, backoff)
                 backoff = minOf(maxPause, backoff * 2)
                 changed.awaitNanos(pause)
+                rested += System.nanoTime() - now
                 checkPoll()
             } while (end - System.nanoTime() > 0)
-            batch
+            return batch
         }
     }
 
@@ -233,15 +251,32 @@ public class Consumer(
     }
 
     @Throws(CommitException::class)
-    public fun commit(): Unit = write { commit(null) }
+    public fun commit(): Unit = save(null)
 
     @Throws(CommitException::class)
-    public fun commit(batch: ConsumerBatch): Unit = write { commit(batch) }
+    public fun commit(batch: ConsumerBatch): Unit = save(batch)
+
+    private fun save(batch: ConsumerBatch?) = settle(batch) {
+        var saved = false
+        write { saved = commit(batch) }
+        saved
+    }
+
+    private inline fun settle(batch: ConsumerBatch?, action: () -> Boolean) {
+        val started = System.nanoTime()
+        val saved = try { action() } catch (error: Throwable) {
+            telemetry?.committed(batch, System.nanoTime() - started, error)
+            throw error
+        }
+        if (saved) telemetry?.committed(batch, System.nanoTime() - started, null)
+    }
 
     /** Run effects on this thread. The worker owns the connection outside the block. */
     @Throws(SQLException::class)
-    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit =
+    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) {
         withEffects(block) { action -> effects(batch, action) }
+        true
+    }
 
     /** Clear application state and restart this partition in one transaction. */
     @Throws(SQLException::class)
@@ -352,6 +387,7 @@ public class Consumer(
             }
             closing = true
             maintenance?.stop()
+            telemetry?.close()
             changed.signalAll()
             try {
                 while (busy != null) awaitClose(end)

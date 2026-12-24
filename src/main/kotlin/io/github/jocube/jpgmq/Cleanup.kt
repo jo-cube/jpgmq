@@ -54,18 +54,18 @@ internal class CleanupRegistry(
         private fun timeout(): Nothing = throw TimeoutException("Cleanup still closing. Call close again to wait.")
     }
 
-    fun register(source: DataSource, config: MaintenanceConfig? = null): Handle = lock.withLock {
+    fun register(source: DataSource, config: MaintenanceConfig? = null, telemetry: Telemetry? = null): Handle = lock.withLock {
         val worker = workers[source] ?: Worker(source).also {
             it.thread = start(it)
             workers[source] = it
         }
         val handle = Handle(worker)
-        worker.clients.add(Client(handle, config))
+        worker.clients.add(Client(handle, config, telemetry))
         if (config != null || worker.clients.size == 1) worker.changed.signalAll()
         handle
     }
 
-    internal class Client(handle: Handle, val config: MaintenanceConfig?) : WeakReference<Handle>(handle)
+    internal class Client(handle: Handle, val config: MaintenanceConfig?, val telemetry: Telemetry?) : WeakReference<Handle>(handle)
 
     internal inner class Worker(val source: DataSource) : Runnable {
         lateinit var thread: Thread
@@ -107,7 +107,7 @@ internal class CleanupRegistry(
         override fun run() {
             var next = System.nanoTime() + plan.startDelay()
             while (true) {
-                val config = lock.withLock {
+                val (config, telemetry) = lock.withLock {
                     while (true) {
                         clients.removeIf { it.refersTo(null) }
                         if (clients.isEmpty()) {
@@ -129,9 +129,11 @@ internal class CleanupRegistry(
                             // the registry. Only client retirement stops this loop.
                         }
                     }
-                    explicit?.config
+                    // The handles can have different instances. The Maintenance in
+                    // charge decides, then the oldest open handle that has one.
+                    explicit?.config to (explicit?.telemetry ?: clients.firstNotNullOfOrNull { it.telemetry })
                 }
-                val delay = plan.run(pool, config)
+                val delay = plan.run(pool, config, telemetry)
                 next = System.nanoTime() + delay
             }
         }
@@ -142,8 +144,12 @@ private class Retired : Exception()
 
 internal val cleanup = CleanupRegistry()
 
-internal fun automaticCleanup(source: DataSource, registry: CleanupRegistry = cleanup): CleanupRegistry.Handle? =
-    try { registry.register(source) } catch (error: Exception) {
+internal fun automaticCleanup(
+    source: DataSource,
+    registry: CleanupRegistry = cleanup,
+    telemetry: Telemetry? = null,
+): CleanupRegistry.Handle? =
+    try { registry.register(source, telemetry = telemetry) } catch (error: Exception) {
         runCatching { LoggerFactory.getLogger(Maintenance::class.java).warn("Could not start automatic cleanup.", error) }
         null
     }
@@ -165,16 +171,18 @@ internal class CleanupSchedule(
 
     fun startDelay(): Long = jitter(1000, 5000)
 
-    fun run(source: DataSource, config: MaintenanceConfig?): Long {
+    fun run(source: DataSource, config: MaintenanceConfig?, telemetry: Telemetry? = null): Long {
         val started = clock()
         if (denied && retryAt - started > 0) return retryAt - started
         val limit = config?.requestTimeout ?: timeout
         val idle = config?.interval?.toNanos() ?: jitter(4000, 6000)
+        val begun = System.nanoTime()
         try {
             refused.values.removeIf { started - it >= 0 }
             val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis,
                 config == null, refused.keys)
-            if (step.report) report(source, limit)
+            telemetry?.cleaned(step, System.nanoTime() - begun)
+            if (step.report) report(source, limit, telemetry)
             if (step.denied) return missingRights()
             denied = false
             unavailable = false
@@ -194,6 +202,7 @@ internal class CleanupSchedule(
             return delay
         } catch (error: Exception) {
             if (error is Retired) return idle
+            telemetry?.cleanupFailed(error, System.nanoTime() - begun)
             if (error is SQLException && error.sqlState == "42501") return missingRights()
             if (!unavailable) warning("Cleanup unavailable. Will retry. ${error.message}")
             unavailable = true
@@ -203,12 +212,16 @@ internal class CleanupSchedule(
 
     // The election and work are already committed. A failure on this
     // separate loan must not change scheduling or trigger permission backoff.
-    private fun report(source: DataSource, limit: Duration) {
+    private fun report(source: DataSource, limit: Duration, telemetry: Telemetry?) {
+        val begun = System.nanoTime()
         try {
-            cleanupReport(source, limit).forEach(::warning)
+            val overdue = cleanupReport(source, limit)
+            telemetry?.reported(overdue.size, null, System.nanoTime() - begun)
+            overdue.forEach(::warning)
         } catch (_: Retired) {
             // The last client closed between loans.
         } catch (error: Exception) {
+            telemetry?.reported(null, error, System.nanoTime() - begun)
             warning("Cannot inspect jpgmq.cleanup. ${error.message}")
         }
     }

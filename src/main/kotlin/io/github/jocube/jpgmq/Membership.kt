@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import io.opentelemetry.api.OpenTelemetry
 import java.sql.Connection
 import java.sql.Types
 import java.time.Duration
@@ -23,6 +24,8 @@ public class ConsumerConfig @JvmOverloads constructor(
         public var maxPollInterval: Duration = Duration.ofMinutes(5)
         public var fetchMaxBytes: Int = MIB
         public var fetchMaxWait: Duration = Duration.ofMillis(500)
+        /** The instance for spans and metrics. Null takes the global one when the consumer is created. */
+        public var openTelemetry: OpenTelemetry? = null
     }
 
     public val autoOffsetReset: AutoOffsetReset
@@ -32,11 +35,13 @@ public class ConsumerConfig @JvmOverloads constructor(
     public val fetchMaxBytes: Int
     internal val heartbeatInterval: Long get() = minOf(sessionTimeout, maxPollInterval).toNanos() / 3
     public val fetchMaxWait: Duration
+    public val openTelemetry: OpenTelemetry?
 
     init {
         val options = configure.options(Options())
         automaticCleanup = options.automaticCleanup
         requestTimeout = options.requestTimeout
+        openTelemetry = options.openTelemetry
         requestTimeout.requestMillis()
         autoOffsetReset = options.autoOffsetReset
         maxPollRecords = options.maxPollRecords

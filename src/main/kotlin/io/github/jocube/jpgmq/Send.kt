@@ -1,5 +1,7 @@
 package io.github.jocube.jpgmq
 
+import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.api.trace.SpanContext
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -12,7 +14,13 @@ public class PublisherConfig @JvmOverloads constructor(
 ) {
     public val automaticCleanup: Boolean
     public val requestTimeout: Duration
+    public val openTelemetry: OpenTelemetry?
+    public val traceHeaders: Boolean
     public class Options internal constructor() {
+        /** The instance for spans and metrics. Null takes the global one when the publisher is created. */
+        public var openTelemetry: OpenTelemetry? = null
+        /** Store the trace of a sampled call in the headers of its messages. */
+        public var traceHeaders: Boolean = true
         public var automaticCleanup: Boolean = true
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
         public var linger: Duration = Duration.ofMillis(5)
@@ -31,6 +39,8 @@ public class PublisherConfig @JvmOverloads constructor(
     init {
         val options = configure.options(Options())
         automaticCleanup = options.automaticCleanup
+        openTelemetry = options.openTelemetry
+        traceHeaders = options.traceHeaders
         requestTimeout = options.requestTimeout
         requestTimeout.requestMillis()
         linger = options.linger
@@ -72,8 +82,10 @@ public class SendFuture internal constructor(
 
 internal enum class Readiness { GATHERING, TARGET, READY }
 
-internal class Batch(val topic: Topic) {
+internal class Batch(val topic: Topic, private val waiting: Waiting? = null) {
     val started = System.nanoTime()
+    var origins: MutableSet<SpanContext>? = null
+        private set
     val work = Work()
     val messages = ArrayList<Message>()
     var bytes = 0L
@@ -85,7 +97,17 @@ internal class Batch(val topic: Topic) {
     fun add(message: Message): SendFuture {
         messages.add(message)
         bytes += message.charge
+        waiting?.add(1, message.charge)
         return SendFuture(work.result, messages.lastIndex)
+    }
+
+    fun link(origin: SpanContext) {
+        val links = origins ?: HashSet<SpanContext>().also { origins = it }
+        if (links.size < MAX_LINKS) links.add(origin)
+    }
+
+    fun leave() {
+        waiting?.add(-messages.size, -bytes)
     }
 }
 

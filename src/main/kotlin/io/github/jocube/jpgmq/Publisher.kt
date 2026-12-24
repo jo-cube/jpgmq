@@ -68,6 +68,8 @@ internal class Work {
         return rows
     }
 
+    fun failure(): Throwable? = if (result.isCompletedExceptionally) result.exceptionNow() else null
+
     @Synchronized fun reject(error: Throwable) {
         result.completeExceptionally(when {
             !dispatched -> failed(error)
@@ -81,7 +83,8 @@ public class Publisher @JvmOverloads constructor(
     dataSource: DataSource,
     private val config: PublisherConfig = PublisherConfig(),
 ) : AutoCloseable {
-    private val maintenance = if (config.automaticCleanup) automaticCleanup(dataSource) else null
+    private val telemetry = Telemetry.open(config.openTelemetry)
+    private val maintenance = if (config.automaticCleanup) automaticCleanup(dataSource, telemetry = telemetry) else null
     private val dataSource = TimedSource(dataSource, config.requestTimeout)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
@@ -113,12 +116,29 @@ public class Publisher @JvmOverloads constructor(
     }
 
     @Throws(PublicationException::class, PublishInterruptedException::class)
-    public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record)).single()
+    public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record), single = true).single()
 
     @Throws(PublicationException::class, PublishInterruptedException::class)
-    public fun publish(records: List<PublishRecord>): List<PublishedRecord> {
-        val messages = prepare(records)
+    public fun publish(records: List<PublishRecord>): List<PublishedRecord> = publish(records, single = false)
+
+    // The caller's thread tells what the caller learned. Only after an
+    // interrupted wait nobody is left to do that except the late result.
+    private fun publish(records: List<PublishRecord>, single: Boolean): List<PublishedRecord> {
+        val operation = telemetry?.publishing(Call.PUBLISH, records, single, config.traceHeaders)
         val work = Work()
+        val stored = try { store(work, records, operation) } catch (error: Throwable) {
+            if (error is PublishInterruptedException && error.pending != null) {
+                if (operation != null) work.result.whenComplete { _, failure -> operation.finish(failure) }
+            } else operation?.finish(error)
+            throw error
+        }
+        operation?.finish(null)
+        return stored
+    }
+
+    private fun store(work: Work, records: List<PublishRecord>, operation: Telemetry.Publication?): List<PublishedRecord> {
+        val messages = prepare(records)
+        operation?.trace(records, messages)
         lock.withLock {
             ensureOpen()
             if (messages.isEmpty()) return emptyList()
@@ -152,7 +172,18 @@ public class Publisher @JvmOverloads constructor(
     /** The returned offsets remain provisional until the caller commits. */
     @Throws(PublicationException::class)
     public fun publish(connection: Connection, records: List<PublishRecord>): List<PublishedRecord> {
+        val operation = telemetry?.publishing(Call.PUBLISH_IN_TRANSACTION, records, single = false, config.traceHeaders)
+        val stored = try { append(connection, records, operation) } catch (error: Throwable) {
+            operation?.finish(error)
+            throw error
+        }
+        operation?.finish(null)
+        return stored
+    }
+
+    private fun append(connection: Connection, records: List<PublishRecord>, operation: Telemetry.Publication?): List<PublishedRecord> {
         val messages = prepare(records)
+        operation?.trace(records, messages)
         lock.withLock { ensureOpen(); callers++ }
         try {
             require(!connection.autoCommit) { "Caller publishing requires autoCommit=false." }
@@ -181,10 +212,14 @@ public class Publisher @JvmOverloads constructor(
         if (closing) throw failed(IllegalStateException("Publisher closed."))
     }
 
-    private fun awaitBuffer(message: Message) {
+    private fun awaitBuffer(message: Message, trace: TraceHeaders?, cost: Int) {
         var left = config.maxBlock.toNanos()
         ensureOpen()
         while (config.bufferMemory - buffered < message.charge) {
+            if (cost > 0 && config.bufferMemory - buffered >= message.charge - cost) {
+                message.detach(checkNotNull(trace), cost)
+                break
+            }
             open.values.forEach(::ready)
             if (left <= 0) throw failed(TimeoutException("Buffer full for ${config.maxBlock}."))
             try {
@@ -207,10 +242,26 @@ public class Publisher @JvmOverloads constructor(
     @JvmOverloads
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
+        val telemetry = telemetry
+        val receipt = if (telemetry == null) admit(record, null) else {
+            val started = System.nanoTime()
+            val origin = telemetry.origin(record, config.traceHeaders)
+            try { admit(record, origin) } catch (error: Exception) {
+                telemetry.refused(record.topic, started, error)
+                throw error
+            }
+        }
+        if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
+        return receipt
+    }
+
+    private fun admit(record: PublishRecord, origin: Origin?): SendFuture {
         val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
         if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
-        val receipt = lock.withLock {
-            awaitBuffer(message)
+        val trace = origin?.headers
+        val cost = if (trace == null) 0 else message.attach(trace, MAX_CALL_BYTES)
+        return lock.withLock {
+            awaitBuffer(message, trace, cost)
             if (senders.size < config.maxInFlightRequests && message.topic !in open && message.topic !in executing &&
                 senders.size <= executing.size + open.size + queue.size) {
                 senders.add(Thread.ofVirtual().name("jpgmq-send").start(::sendLoop))
@@ -221,21 +272,20 @@ public class Publisher @JvmOverloads constructor(
                     ready(previous)
                     open.remove(message.topic) // A replacement starts a new linger interval at the tail.
                 }
-                Batch(message.topic).also {
+                Batch(message.topic, telemetry?.waiting(message.topic)).also {
                     open[message.topic] = it
                     changed.signalAll()
                 }
             }
             buffered += message.charge
             val result = batch.add(message)
+            if (origin != null) batch.link(origin.context)
             if (batch.messages.size == MAX_RECORDS || batch.bytes >= MAX_CALL_BYTES) ready(batch)
             else if (batch.bytes >= config.batchSize && batch.readiness == Readiness.GATHERING) {
                 ready(batch, Readiness.TARGET)
             }
             result
         }
-        if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
-        return receipt
     }
 
     private fun ready(batch: Batch, state: Readiness = Readiness.READY) {
@@ -284,10 +334,18 @@ public class Publisher @JvmOverloads constructor(
     private fun sendLoop() {
         while (true) {
             val batch = takeBatch() ?: return
-            execute(batch.work, batch.messages)
+            try {
+                val operation = telemetry?.sending(batch)
+                execute(batch.work, batch.messages)
+                operation?.finish(batch.work.failure())
+            } catch (error: Throwable) {
+                // Only the JVM itself can fail here. The receipts must still learn it.
+                batch.work.reject(error)
+            }
             lock.withLock {
                 executing.remove(batch.topic)
                 buffered -= batch.bytes
+                batch.leave()
                 changed.signalAll()
             }
         }
@@ -324,6 +382,7 @@ public class Publisher @JvmOverloads constructor(
         val threads = lock.withLock {
             closing = true
             maintenance?.stop()
+            telemetry?.close()
             sealAll()
             changed.signalAll()
             while (active.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {

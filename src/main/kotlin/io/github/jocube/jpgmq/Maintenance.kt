@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import io.opentelemetry.api.OpenTelemetry
 import java.time.Duration
 import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
@@ -9,16 +10,20 @@ public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Op
         public var interval: Duration = Duration.ofSeconds(5)
         public var passTarget: Duration? = null
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
+        /** The instance for metrics. Null takes the global one when the worker is created. */
+        public var openTelemetry: OpenTelemetry? = null
     }
 
     public val interval: Duration
     public val passTarget: Duration
     public val requestTimeout: Duration
+    public val openTelemetry: OpenTelemetry?
 
     init {
         val options = configure.options(Options())
         interval = options.interval
         requestTimeout = options.requestTimeout
+        openTelemetry = options.openTelemetry
         passTarget = options.passTarget ?: Duration.ofMillis(maxOf(1, requestTimeout.requestMillis() / 4).toLong())
         require(passTarget.requestMillis() <= requestTimeout.requestMillis()) { "passTarget exceeds requestTimeout." }
         require(interval > Duration.ZERO && interval <= Duration.ofDays(1))
@@ -30,7 +35,8 @@ public class Maintenance @JvmOverloads constructor(
     dataSource: DataSource,
     config: MaintenanceConfig = MaintenanceConfig(),
 ) : AutoCloseable {
-    private val handle = cleanup.register(dataSource, config)
+    private val telemetry = Telemetry.open(config.openTelemetry)
+    private val handle = cleanup.register(dataSource, config, telemetry)
 
     @Throws(TimeoutException::class, InterruptedException::class)
     override fun close(): Unit = close(Duration.ofSeconds(30))
@@ -40,6 +46,7 @@ public class Maintenance @JvmOverloads constructor(
         require(!timeout.isNegative)
         val deadline = System.nanoTime() + timeout.toNanos()
         handle.stop()
+        telemetry?.close()
         handle.await(deadline)
     }
 }

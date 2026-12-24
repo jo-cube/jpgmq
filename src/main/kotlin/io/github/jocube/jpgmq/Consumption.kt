@@ -22,6 +22,7 @@ internal class Consumption(
     private val config: ConsumerConfig,
     topics: List<Topic>,
     listener: ConsumerRebalanceListener? = null,
+    private val telemetry: Telemetry? = null,
     private val clock: () -> Long = System::nanoTime,
 ) {
     val notices = listener?.let(::Notifications)
@@ -150,6 +151,7 @@ internal class Consumption(
             progress = positions.mapValues { Progress() }
         }
         for ((p, cursor) in positions) progress.getValue(p).publish(cursor)
+        telemetry?.positions(positions)
         if (paused != pauses.partitions) paused = java.util.Set.copyOf(pauses.partitions)
         if (compacted) ready = if (pending != null || readFailure != null) emptySet() else buildSet {
             for ((p, cursor) in positions) {
@@ -422,8 +424,9 @@ internal class Consumption(
         return ConsumerBatch(records, token, ends, starts ?: emptyMap())
     }
 
-    fun commit(batch: ConsumerBatch?) {
-        if (batch != null && batch.ends.isEmpty()) return
+    /** False if there was nothing to save. */
+    fun commit(batch: ConsumerBatch?): Boolean {
+        if (batch != null && batch.ends.isEmpty()) return false
         if (epoch == null || batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
         val moves = positions.mapNotNull { (p, cursor) ->
             val target = if (batch == null) cursor.delivered else
@@ -431,6 +434,7 @@ internal class Consumption(
             if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)
         }
         if (moves.isNotEmpty()) save(Change(checkNotNull(member), moves))
+        return moves.isNotEmpty()
     }
 
     fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {

@@ -53,6 +53,11 @@ tasks.withType<Jar>().configureEach {
     from("LICENSE") { into("META-INF") }
 }
 
+tasks.jar {
+    // The version of the instrumentation scope in telemetry.
+    manifest { attributes("Implementation-Version" to project.version) }
+}
+
 publishing {
     publications {
         create<MavenPublication>("mavenJava") {
@@ -130,8 +135,10 @@ if (providers.gradleProperty("publishRelease").orNull == "true") {
 }
 
 val flywayVersion = "13.12.1"
+val openTelemetryVersion = "1.68.0"
 
 dependencies {
+    api("io.opentelemetry:opentelemetry-api:$openTelemetryVersion")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
@@ -150,6 +157,7 @@ testing {
                 implementation("org.postgresql:postgresql:42.7.14")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
                 implementation("com.zaxxer:HikariCP:7.1.0")
+                implementation("io.opentelemetry:opentelemetry-sdk-testing:$openTelemetryVersion")
             }
             targets.all {
                 testTask.configure {
