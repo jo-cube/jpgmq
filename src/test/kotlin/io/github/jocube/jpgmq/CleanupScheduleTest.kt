@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import javax.sql.DataSource
 import org.postgresql.ds.PGSimpleDataSource
 
 internal class CleanupScheduleTest {
@@ -20,6 +21,22 @@ internal class CleanupScheduleTest {
         pause = 2000.0
         assertEquals(2000L, MILLISECONDS.convert(Duration.ofNanos(schedule.run(pool, null))))
         repeat(100) { assertTrue(schedule.startDelay() in 1_000_000_000L..5_000_000_000L) }
+    }
+
+    @Test fun `a fatal cleanup failure releases the registry and close waiter`() {
+        val failure = OutOfMemoryError("checkout")
+        val pool = object : DataSource by PGSimpleDataSource() {
+            override fun getConnection(): Nothing = throw failure
+        }
+        val stopped = java.util.concurrent.CompletableFuture<Throwable>()
+        val registry = CleanupRegistry { task ->
+            Thread.ofVirtual().uncaughtExceptionHandler { _, error -> stopped.complete(error) }.start(task)
+        }
+        val handle = registry.register(pool, MaintenanceConfig())
+        assertSame(failure, stopped.get(3000, MILLISECONDS))
+        handle.stop()
+        handle.await(System.nanoTime() + MILLISECONDS.toNanos(1000))
+        assertNull(registry.current(pool))
     }
 
     @Test fun `explicit cleanup can choose a target within its request limit`() {

@@ -72,10 +72,17 @@ public class SendFuture internal constructor(
     /** Each observer gets an independent stage. Even a blocking inline continuation cannot hold up another observer. */
     public fun toCompletableFuture(): CompletableFuture<PublishedRecord> {
         val observer = CompletableFuture<PublishedRecord>()
-        result.whenCompleteAsync({ records, failure ->
-            if (failure != null) observer.completeExceptionally(failure)
-            else observer.complete(records[index])
-        }, { task -> Thread.startVirtualThread(task) })
+        result.whenComplete { records, failure ->
+            try {
+                val stored = if (failure == null) records[index] else null
+                Thread.startVirtualThread {
+                    if (failure == null) observer.complete(stored) else observer.completeExceptionally(failure)
+                }
+            } catch (error: Throwable) {
+                // No observer thread started. Do not leave an independent future pending.
+                observer.completeExceptionally(error)
+            }
+        }
         return observer
     }
 }

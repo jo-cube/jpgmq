@@ -105,16 +105,25 @@ internal class CleanupRegistry(
         }
 
         override fun run() {
+            try { runPasses() } catch (error: Throwable) {
+                // A fatal worker failure must not strand close or future registrations.
+                lock.withLock { retire() }
+                throw error
+            }
+        }
+
+        private fun retire() {
+            workers.remove(source)
+            changed.signalAll()
+        }
+
+        private fun runPasses() {
             var next = System.nanoTime() + plan.startDelay()
             while (true) {
                 val (config, telemetry) = lock.withLock {
                     while (true) {
                         clients.removeIf { it.refersTo(null) }
-                        if (clients.isEmpty()) {
-                            workers.remove(source)
-                            changed.signalAll()
-                            return
-                        }
+                        if (clients.isEmpty()) return retire()
                         val owner = clients.firstOrNull { it.config != null }
                         if (explicit !== owner) {
                             explicit = owner

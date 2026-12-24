@@ -146,7 +146,7 @@ public class Publisher @JvmOverloads constructor(
             active.add(work)
             try {
                 Thread.ofVirtual().name("jpgmq-publish").start {
-                    try { operation?.context.during { execute(work, messages) } } finally {
+                    try { execute(work, messages, operation) } finally {
                         lock.withLock {
                             active.remove(work)
                             if (closing && active.isEmpty()) changed.signalAll()
@@ -196,11 +196,14 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    private fun execute(work: Work, messages: List<Message>) {
+    private fun execute(work: Work, messages: List<Message>, operation: Telemetry.Publication?) {
         try {
-            val append = Append(messages, next)
-            dataSource.borrow { loan ->
-                work.result.complete(append.execute(loan, work::execute, ::warn))
+            // Admission has handed the caller a result. Even attaching the context can fail.
+            operation?.context.during {
+                val append = Append(messages, next)
+                dataSource.borrow { loan ->
+                    work.result.complete(append.execute(loan, work::execute, ::warn))
+                }
             }
         } catch (error: Throwable) {
             if (work.result.isDone) logger.warn("Publisher connection failed after completion.", error)
@@ -335,10 +338,13 @@ public class Publisher @JvmOverloads constructor(
 
     private fun sendLoop() {
         while (true) {
-            val batch = takeBatch() ?: return
+            val batch = try { takeBatch() } catch (_: InterruptedException) {
+                // A pool can leave its thread interrupted. Only the queue decides when to retire.
+                continue
+            } ?: return
             try {
                 val operation = telemetry?.sending(batch)
-                operation?.context.during { execute(batch.work, batch.messages) }
+                execute(batch.work, batch.messages, operation)
                 operation?.finish(batch.work.failure())
             } catch (error: Throwable) {
                 // Only the JVM itself can fail here. The receipts must still learn it.

@@ -1,0 +1,77 @@
+package io.github.jocube.jpgmq
+
+import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.context.Context
+import io.opentelemetry.context.ContextStorage
+import io.opentelemetry.context.ImplicitContextKeyed
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.postgresql.ds.PGSimpleDataSource
+import java.sql.SQLException
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
+import javax.sql.DataSource
+
+internal class PublisherFailureTest {
+    private val topic = Topic(1, TopicConfig("events", 1), 500)
+
+    @Test fun `a failed trace attachment answers the waiting publisher before checkout`() {
+        val context = object : Context by Context.root() {
+            override fun with(value: ImplicitContextKeyed): Context = this
+            override fun makeCurrent(): Nothing = throw OutOfMemoryError("attach")
+        }
+        val config = PublisherConfig {
+            automaticCleanup = false
+            openTelemetry = object : OpenTelemetry by OpenTelemetry.noop() {}
+        }
+        val pool = object : DataSource by PGSimpleDataSource() {
+            override fun getConnection(): Nothing = error("unexpected checkout")
+        }
+        Publisher(pool, config).use { publisher ->
+            val call = FutureTask {
+                ContextStorage.get().attach(context).use { publisher.publish(PublishRecord(topic, null)) }
+            }
+            val caller = Thread.startVirtualThread(call)
+            try {
+                val error = assertThrows(ExecutionException::class.java) { call.get(3, SECONDS) }.cause
+                assertEquals(PublicationOutcome.NOT_COMMITTED, assertInstanceOf(PublicationException::class.java, error).outcome)
+                assertInstanceOf(OutOfMemoryError::class.java, error?.cause)
+            } finally { caller.interrupt() }
+        }
+    }
+
+    @Test fun `an interrupted checkout cannot strand the next lingering batch`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pool = object : DataSource by PGSimpleDataSource() {
+            override fun getConnection(): Nothing {
+                entered.countDown()
+                check(release.await(3, SECONDS))
+                Thread.currentThread().interrupt()
+                throw SQLException("interrupted")
+            }
+        }
+        val publisher = Publisher(pool, PublisherConfig {
+            automaticCleanup = false
+            maxInFlightRequests = 1
+            batchSize = 65
+            linger = Duration.ofMillis(100)
+        })
+        try {
+            val first = publisher.send(PublishRecord(topic, byteArrayOf(1)))
+            assertTrue(entered.await(3, SECONDS))
+            val next = publisher.send(PublishRecord(topic, null))
+            release.countDown()
+            for (receipt in listOf(first, next)) {
+                val error = assertThrows(ExecutionException::class.java) { receipt.get(3, SECONDS) }
+                assertInstanceOf(PublicationException::class.java, error.cause)
+            }
+        } finally {
+            release.countDown()
+            publisher.close(Duration.ofSeconds(1))
+        }
+    }
+}
