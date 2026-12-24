@@ -20,14 +20,9 @@ internal class Append(private val records: List<Message>, next: AtomicInteger) {
 
     init {
         var sticky: Int? = null
-        val config = topic.config
         records.forEachIndexed { index, message ->
-            val key = message.key
-            val partition = message.partition ?: when {
-                key == null -> sticky ?: Math.floorMod(next.getAndIncrement(), config.partitions).also { sticky = it }
-                config.partitioner == Partitioner.MURMUR2 -> (murmur2(key) and Int.MAX_VALUE) % config.partitions
-                else -> (murmur3(key).toUInt() % config.partitions.toUInt()).toInt()
-            }
+            val partition = message.partition ?: sticky
+                ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { sticky = it }
             routes[index] = partition
             val previous = last[partition]
             val row = if (previous == null || previous.messages.size == topic.rowLimit || previous.bytes + message.bytes > topic.rowBytes) {

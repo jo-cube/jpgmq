@@ -66,7 +66,7 @@ internal const val MAX_CALL_BYTES = 16 * MIB
 
 internal class Message(record: PublishRecord) {
     val topic = record.topic
-    val partition = record.partition
+    val partition: Int?
     val key: ByteArray?
     val value: ByteArray?
     var headers: String?
@@ -75,11 +75,12 @@ internal class Message(record: PublishRecord) {
         private set
 
     init {
+        val explicit = record.partition
         if (topic.compacted) {
             require(record.key != null) { "Compacted topics require a non-null key." }
-            require(partition == null) { "Compacted topics use the key to choose the partition. Omit partition." }
+            require(explicit == null) { "Compacted topics use the key to choose the partition. Omit partition." }
         }
-        require(partition == null || partition in 0 until topic.config.partitions) { "Partition outside topic." }
+        require(explicit == null || explicit in 0 until topic.config.partitions) { "Partition outside topic." }
         val payload = (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0)
         val limit = topic.config.maxMessageBytes
         require(payload <= limit) { "Message exceeds $limit bytes." }
@@ -88,6 +89,13 @@ internal class Message(record: PublishRecord) {
         require(bytes <= limit) { "Message with headers exceeds $limit bytes." }
         key = record.key?.copyOf()
         value = record.value?.copyOf()
+        // Only a keyless message without an override needs a batch decision.
+        val config = topic.config
+        partition = explicit ?: when {
+            key == null -> null
+            config.partitioner == Partitioner.MURMUR2 -> (murmur2(key) and Int.MAX_VALUE) % config.partitions
+            else -> (murmur3(key).toUInt() % config.partitions.toUInt()).toInt()
+        }
     }
 
     /** Returns the added bytes. A message that is full or would exceed [room] stays as it is. */
