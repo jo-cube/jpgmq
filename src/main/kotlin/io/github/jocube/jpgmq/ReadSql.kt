@@ -127,10 +127,12 @@ internal class ReadGroup(
 private const val primary = "NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'"
 
 private const val membership = """WITH me AS MATERIALIZED (
-    SELECT group_id,member_id,rebalance OR EXISTS (
+    SELECT m.group_id,m.member_id,CASE WHEN m.member_id IS NOT NULL THEN m.rebalance OR EXISTS (
         SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.lease_until<=statement_timestamp()
-    ) AS retry
-    FROM jpgmq.members m WHERE group_id=? AND member_id=? AND lease_until>statement_timestamp()
+    ) END AS retry
+    FROM (VALUES (?::bigint,?::uuid)) v(g,id)
+    LEFT JOIN jpgmq.members m ON m.group_id=v.g AND m.member_id=v.id
+        AND m.lease_until>statement_timestamp() AND m.server_started=pg_postmaster_start_time()
 )"""
 
 // A missing candidate inside the window proves expiry up to the head.

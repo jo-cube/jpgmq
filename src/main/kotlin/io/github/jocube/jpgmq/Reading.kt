@@ -111,10 +111,13 @@ internal fun readPage(
         s.setInt(8, budget)
     }
     s.executeQuery().use { rows ->
-        if (!rows.next()) return null
+        // A standby can be missing even the join. Check the server before
+        // interpreting a null retry flag as loss of membership.
+        check(rows.next())
+        check(rows.getBoolean(if (heads) 7 else 14)) { "Poll requires READ COMMITTED on the primary." }
         val page = Page()
         page.rebalance = rows.getBoolean(1)
-        check(rows.getBoolean(if (heads) 7 else 14)) { "Poll requires READ COMMITTED on the primary." }
+        if (rows.wasNull()) return null
         if (heads) {
             do {
                 val number = rows.getInt(2)

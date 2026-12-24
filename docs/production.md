@@ -81,44 +81,31 @@ Route every application loan to the writable primary. For example, use
 Fence the old primary before promoting a standby. A driver can select a
 primary when connecting. It cannot prevent two servers accepting writes.
 
-- **Recovery on the same server.** After PostgreSQL recovers its log, retry
-  failed polls. Committed messages, positions and database effects survived
-  a backend crash during rotation, folding and truncation. Cleanup resumed
-  on its own. Reconcile uncertain writes before retrying.
-- **Synchronous replication.** Promote a standby that durably received all
-  confirmed transactions. With one synchronous standby and
-  `synchronous_commit=on`, confirmed messages, positions and effects
-  survived promotion together. An interrupted call can still have committed.
-- **Asynchronous replication.** Promotion can lose confirmed messages,
-  positions and effects. Offsets can be reused for different records.
-  Stop clients before routing to a shorter or uncertain history. Discard
-  outstanding batches, buffers and cached offsets. Reconcile by a stable
-  event ID, reopen handles against the new primary and rebuild
-  derived state from the surviving history. A `DataLossException` can
-  expose a position beyond the head. Once the log has grown past that
-  position, the offset alone cannot establish which record was there.
-  A live consumer risks skipping replacements or acknowledging them
-  with an old batch, even on a paused or compacted partition.
+Retry failed polls. After a restart or promotion, consumers detect the
+changed PostgreSQL start time, drop the old membership and rejoin without
+waiting for a lease. An already fetched page can still reach the application,
+but the new primary refuses its acknowledgement. In `onPartitionsLost`,
+discard in-memory state and start rebuilding it from the surviving history
+when `onPartitionsAssigned` runs. Delivery resumes from the
+new primary’s saved position. If the join itself vanished, a surviving
+consumer replays the retained history for partitions without a position.
 
-With synchronous standbys, keep `synchronous_commit=on` and preserve JDBC
-statement warnings. Cancelling the replication wait (even administratively)
-can leave a message stored only on the primary. `publish` and `send` report
-`UNKNOWN` for that warning or an opaque `01000` warning without driver details.
-Saved positions can still succeed locally. After failover, messages can
-replay and a missing commit can lose both effects and saved position.
-Check replication at commit for caller-owned transactions.
+**Asynchronous promotion can lose confirmed messages, positions and effects.**
+Offsets can be reused. Never treat an offset saved outside the database as
+proof after failover. Reconcile uncertain results by stable event ID.
+Keep `synchronous_commit=on`. With it off, a backend crash can lose confirmed
+work while the postmaster keeps running, so its start time cannot reveal the loss.
 
-On a standby, polling, publishing, cleanup and the three consumer offset
-queries fail on the server or tell you to use the primary. SQL lookups
-return the local snapshot. A mixed pool can show an older value after
-a newer one. Use the primary for decisions that require current data.
+Promote a synchronous standby that durably received the confirmed work.
+Preserve JDBC statement warnings. Cancelling a replication wait can leave
+a message only on the old primary. `publish` and `send` report `UNKNOWN` for
+that warning or an opaque `01000` warning. Positions can succeed locally
+and replay after promotion. Check caller-owned commits for warnings too.
 
-Recovery time includes promotion, detection of broken connections,
-pool reconnection and application retries. Bound connection attempts
-and checkout waits. pgJDBC's `hostRecheckSeconds` affects host selection.
-It gives no deadline for recovery. With synchronous replication, our
-two-host clients resumed on the same handles after promotion. A replacement
-consumer may also have to wait for the old member's lease.
+Polls on a standby fail and SQL lookups there can return stale data.
+Use the primary for current data. Recovery time includes promotion, pool
+reconnection and retries. pgJDBC’s `hostRecheckSeconds` affects host selection
+without setting a recovery deadline.
 
 ## PgBouncer transaction pooling
 

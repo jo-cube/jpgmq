@@ -64,7 +64,7 @@ internal class Change(
             SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[],?::bigint[],?::bigint[]) w(t,p,g,k,target)
         ), held AS MATERIALIZED (
             SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
-            WHERE a.group_id=?
+            WHERE (a.group_id,a.member_id)=($currentMember)
             ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
         )
     """
@@ -78,7 +78,7 @@ internal class Change(
         )
         SELECT pg_current_xact_id()::text
         FROM wanted w JOIN jpgmq.assignments a ON a.topic_id=w.t AND a.partition_id=w.p
-        WHERE a.group_id=? AND a.member_id=? AND a.generation=w.g
+        WHERE (a.group_id,a.member_id)=($currentMember) AND a.generation=w.g
             AND a.position=w.k ${if (seek) "" else "AND w.target>w.k"} AND current_setting('transaction_isolation')='read committed'
         HAVING count(*)=(SELECT count(*) FROM wanted)
     """).use { s ->
@@ -109,7 +109,7 @@ internal class Change(
     fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, """
         $input, valid AS MATERIALIZED (
             SELECT count(*)=(SELECT count(*) FROM wanted) AS ok
-            FROM held WHERE member_id=? AND generation=g AND position=k
+            FROM held WHERE generation=g AND position=k
                 ${if (transaction == null) "" else "AND pg_current_xact_id_if_assigned()=?::xid8"}
         ), moved AS (
             UPDATE jpgmq.assignments a SET $update
@@ -151,7 +151,7 @@ internal class Change(
     fun recover(c: Connection): Map<TopicPartition, Saved> = statement(c, """
         $input
         UPDATE jpgmq.assignments a SET generation=h.g+1
-        FROM held h WHERE $key AND h.member_id=? AND h.generation IN (h.g,h.g+1)
+        FROM held h WHERE $key AND h.generation IN (h.g,h.g+1)
         RETURNING a.partition_id,a.position,a.restarts,a.eligible,a.topic_id,a.boundary_seek
     """).use { s ->
         s.executeQuery().use { r ->

@@ -77,22 +77,31 @@ public class ConsumerConfig @JvmOverloads constructor(
 
 internal data class Member(val group: Long, val topics: Map<Long, Topic>, val id: UUID)
 
+// A lease may expire before a handover, but a different server invalidates
+// the incarnation immediately, even if its assignment and offset match.
+internal const val currentMember = """
+    SELECT group_id,member_id FROM jpgmq.members
+    WHERE group_id=? AND member_id=? AND server_started=pg_postmaster_start_time()
+"""
+
 internal class Membership(source: DataSource, private val config: ConsumerConfig, private val topics: List<Topic>) {
     private val source = TimedSource(source, config.requestTimeout)
     private val lease = minOf(config.sessionTimeout, config.maxPollInterval).toMillis()
 
-    fun join(): Member = source.transaction { c ->
+    fun join(previous: Member? = null): Member = source.transaction { c ->
         c.prepareStatement("INSERT INTO jpgmq.groups(name) VALUES (?) ON CONFLICT DO NOTHING").use {
             it.setString(1, config.groupId)
             it.executeUpdate()
         }
-        val member = Member(lockGroup(c), topics.associateBy { it.id }, UUID.randomUUID())
-        // Never resample an existing start. Bound the number of log relations
-        // opened by each plan even for a very large EARLIEST subscription.
+        val member = Member(checkNotNull(lockGroup(c)), topics.associateBy { it.id }, UUID.randomUUID())
+        // A standby can lose the join itself. Never sample LATEST twice
+        // on a live handle, even when there are no surviving positions.
+        val earliest = previous != null || config.autoOffsetReset == AutoOffsetReset.EARLIEST
+        var inserted = 0
         for (chunk in topics.chunked(TOPICS_PER_READ)) {
-            val starts = chunk.joinToString(" UNION ALL ") { initialPositions(member.group, it) }
+            val starts = chunk.joinToString(" UNION ALL ") { initialPositions(member.group, it, earliest) }
             c.createStatement().use {
-                it.executeUpdate("""
+                inserted += it.executeUpdate("""
                     INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,started_at,start_target,eligible,restarts)
                     $starts
                 """)
@@ -108,13 +117,12 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             it.setLong(4, lease)
             it.executeUpdate()
         }
-        balance(c, member.group)
+        balance(c, member.group, previous, missingStarts = previous != null && inserted > 0)
         member
     }
 
-    private fun initialPositions(group: Long, topic: Topic): String {
+    private fun initialPositions(group: Long, topic: Topic, earliest: Boolean): String {
         val id = topic.id
-        val earliest = config.autoOffsetReset == AutoOffsetReset.EARLIEST
         val start = when {
             !earliest -> "h.next_offset"
             topic.compacted -> "f.expired_to"
@@ -135,25 +143,35 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     }
 
     fun rebalance(leaving: Member? = null) = source.transaction { c ->
-        balance(c, lockGroup(c), leaving)
+        // The new primary may never have seen this group.
+        val group = lockGroup(c) ?: return@transaction
+        balance(c, group, leaving)
     }
 
-    private fun lockGroup(c: Connection) = c.prepareStatement("""
-        SELECT id FROM jpgmq.groups WHERE name=? AND current_setting('transaction_isolation')='read committed'
-        FOR NO KEY UPDATE
+    private fun lockGroup(c: Connection): Long? = c.prepareStatement("""
+        SELECT id,current_setting('transaction_isolation') FROM jpgmq.groups WHERE name=? FOR NO KEY UPDATE
     """).use {
         it.setString(1, config.groupId)
-        it.executeQuery().use { r -> check(r.next()) { "Missing group or wrong transaction isolation." }; r.getLong(1) }
+        it.executeQuery().use rows@{ r ->
+            if (!r.next()) return@rows null
+            val level = r.getString(2)
+            check(level == "read committed") { "Consumer groups require READ COMMITTED. Found ${level.uppercase()}." }
+            r.getLong(1)
+        }
     }
 
-    private fun balance(c: Connection, group: Long, leaving: Member? = null) {
+    private fun balance(c: Connection, group: Long, leaving: Member?, missingStarts: Boolean = false) {
         val scope = "group_id=$group"
         // Take the member locks before testing expiry. A heartbeat may have finished while we waited.
-        c.createStatement().use {
-            it.executeQuery("SELECT member_id FROM jpgmq.members WHERE $scope ORDER BY member_id FOR NO KEY UPDATE")
-                .use { rows -> while (rows.next()) { /* drain the lock query */ } }
+        val stale = "server_started<>pg_postmaster_start_time()"
+        val serverChanged = c.createStatement().use {
+            it.executeQuery("""
+                SELECT bool_or($stale) FROM (
+                    SELECT server_started FROM jpgmq.members WHERE $scope ORDER BY member_id FOR NO KEY UPDATE
+                ) locked
+            """).use { rows -> rows.next(); rows.getBoolean(1) }
         }
-        c.prepareStatement("DELETE FROM jpgmq.members WHERE $scope AND (member_id=? OR lease_until<=clock_timestamp())").use {
+        c.prepareStatement("DELETE FROM jpgmq.members WHERE $scope AND (member_id=? OR lease_until<=clock_timestamp() OR $stale)").use {
             it.setObject(1, leaving?.id)
             it.executeUpdate()
         }
@@ -200,6 +218,12 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         c.createStatement().use {
             it.executeUpdate("UPDATE jpgmq.members SET rebalance=$retry WHERE $scope AND rebalance<>$retry")
         }
+        when {
+            missingStarts -> warning(Consumer::class.java,
+                "Group ${config.groupId} lost saved positions. Replaying those partitions from the earliest retained messages.")
+            serverChanged -> warning(Consumer::class.java,
+                "PostgreSQL restarted or the primary changed. Group ${config.groupId} is rejoining at its saved positions.")
+        }
     }
 
     // The group lock serializes a release with sharing. Use the locked
@@ -211,13 +235,16 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             held AS MATERIALIZED (
                 SELECT a.group_id,a.topic_id,a.partition_id,a.member_id,a.next_member_id,a.generation,w.g
                 FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
-                WHERE a.group_id=(SELECT id FROM jpgmq.groups WHERE id=? FOR NO KEY UPDATE)
+                WHERE (a.group_id,a.member_id)=(
+                    SELECT g.id,m.member_id FROM jpgmq.groups g JOIN ($currentMember) m ON m.group_id=g.id
+                    FOR NO KEY UPDATE OF g
+                )
                 ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
             )
             UPDATE jpgmq.assignments a
             SET member_id=coalesce(h.next_member_id,h.member_id),next_member_id=NULL,generation=h.generation+1
             FROM held h WHERE (a.group_id,a.topic_id,a.partition_id)=(h.group_id,h.topic_id,h.partition_id)
-                AND h.member_id=? AND h.generation=h.g
+                AND h.generation=h.g
             RETURNING 1
         """).use {
             it.setObject(1, giving.keys.map { p -> p.topic.id }.toLongArray(), Types.ARRAY)
@@ -233,7 +260,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         c.prepareStatement("""
             WITH held AS MATERIALIZED (
                 SELECT group_id,member_id,lease_until FROM jpgmq.members
-                WHERE group_id=? AND member_id=? FOR NO KEY UPDATE
+                WHERE group_id=? AND member_id=? AND server_started=pg_postmaster_start_time() FOR NO KEY UPDATE
             )
             UPDATE jpgmq.members m SET lease_until=statement_timestamp() + ? * interval '1 millisecond'
             FROM held h WHERE (m.group_id,m.member_id)=(h.group_id,h.member_id)

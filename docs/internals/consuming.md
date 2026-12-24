@@ -9,7 +9,8 @@ in UUID order, then changed assignments in (topic ID, partition) order. All read
 the group lock use fresh READ COMMITTED snapshots. A first join inserts
 all starts atomically with membership. A delayed join gets a fresh UUID
 and can leave an unrenewed lease. It cannot reinitialize existing starts.
-A leave removes just that incarnation and recomputes the distribution.
+A leave removes its incarnation and recomputes the distribution. Every
+rebalance also retires expired members and members of a previous server.
 Heartbeat locks just the member and checks expiry **after** waiting.
 The client deducts checkout time from the remaining poll interval before
 binding the renewal. Network delays can still postpone the start of the
@@ -27,7 +28,25 @@ the remaining members requests a fresh pass. Without live members the
 next join does it. There is deliberately no cascading foreign key to a
 member. Every owner change increments the generation, including release
 to nobody. A lease controls permission to read. Acknowledgement rights
-end when ownership changes.
+end when the membership disappears, ownership changes or the server changes.
+
+## Server changes
+
+A member belongs to the PostgreSQL start time recorded by its join. A
+promoted standby may have the same UUID, generation and K but different
+messages at the same offsets. Reads (including the close check), renewals
+and releases require a member of the running server. A read returns a row
+even if the member is missing, so a lagging standby can be refused before
+the client infers loss. A null retry flag on the primary means membership
+ended. The next join removes the previous UUID and all members from other
+server starts before sharing. A surviving consumer uses the retention floor
+for missing starts because the standby may have missed the entire first join.
+
+The statements before and after a block, position writes and lost-reply
+recovery all check membership in the same SQL statement as the operation. The member
+lookup takes no row lock and imposes no lease deadline on acknowledgement.
+On another server recovery retains no assignments, so even an exact target
+match cannot resolve a lost reply. The next poll reads the surviving K.
 
 ## Handover
 

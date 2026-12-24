@@ -390,6 +390,7 @@ CREATE TABLE jpgmq.members (
     group_id bigint NOT NULL,
     member_id uuid NOT NULL,
     topics bigint[] NOT NULL CHECK (cardinality(topics)>0),
+    server_started timestamptz NOT NULL DEFAULT pg_postmaster_start_time(),
     lease_until timestamptz NOT NULL,
     rebalance boolean NOT NULL DEFAULT false,
     PRIMARY KEY (group_id, member_id)

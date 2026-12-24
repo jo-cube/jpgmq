@@ -87,8 +87,11 @@ notice it can release even unsaved work, invalidating outstanding batches.
 Heartbeats run independently every third of the shorter of `sessionTimeout`
 and `maxPollInterval`. Missing either renewal or the poll deadline permits
 takeover. A buffered read can miss a takeover for one heartbeat interval
-plus a poll in flight. An expired owner can still commit until replaced.
-Every write checks ownership and generation.
+plus a poll in flight. A lease can expire before the group removes its owner. Until removal the
+owner can still commit on the same server.
+Every write checks ownership, generation and the PostgreSQL server start
+time. After a [restart or failover](production.md#crash-and-failover), the
+new primary refuses old batches even before another member takes over.
 
 ### Assignment callbacks
 

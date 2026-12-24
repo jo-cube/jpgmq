@@ -37,6 +37,7 @@ internal class Consumption(
     private var turn = 0
     private val source = TimedSource(source, config.requestTimeout)
     @Volatile private var member: Member? = null
+    private var previous: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
     private var epoch: Any? = Any()
     private val positions = mutableMapOf<TopicPartition, Cursor>()
@@ -218,6 +219,12 @@ internal class Consumption(
 
     fun leave() {
         val current = member ?: return
+        retire(current)
+        group.rebalance(current)
+    }
+
+    private fun retire(current: Member) {
+        previous = current
         member = null
         if (notices != null) for (p in positions.keys) notices.forget(p, true)
         pauses.clear()
@@ -225,7 +232,6 @@ internal class Consumption(
         releasing = emptyMap()
         reset()
         positions.clear()
-        group.rebalance(current)
     }
 
     // Called under the consumer lock, after any previous worker has finished.
@@ -301,7 +307,7 @@ internal class Consumption(
         }
         var balanced = false
         repeat(7) {
-            val current = member ?: group.join().also { member = it }
+            val current = member ?: group.join(previous).also { member = it; previous = null }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
             val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else
@@ -318,7 +324,9 @@ internal class Consumption(
                 readPage(c, current, config.groupId, positions, chunk, limit, budget)
             }
             if (page == null) {
-                leave()
+                // The next join can remove this incarnation and all stale
+                // peers under one group lock, even if the group was lost.
+                retire(current)
                 if (notices != null) return
                 return@repeat
             }
