@@ -7,7 +7,7 @@ import java.time.Duration.ZERO
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
-internal const val MANUAL_PASS = "CALL jpgmq.maintain(0, 7500, false, '{}', NULL, NULL, NULL, NULL, NULL, NULL)"
+internal const val MANUAL_PASS = "CALL jpgmq.maintain(0, 7500, false, '{}', NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
 
 internal fun StorageFixture.due() {
     db.execute("UPDATE jpgmq.topics SET next_run='-infinity',opened_at=clock_timestamp()-interval '30 days' WHERE id=${topic.id}")

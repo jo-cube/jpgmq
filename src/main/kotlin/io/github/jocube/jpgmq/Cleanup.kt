@@ -157,6 +157,7 @@ internal class CleanupSchedule(
     private val warn: (String) -> Unit = { LoggerFactory.getLogger(Maintenance::class.java).warn(it) },
 ) {
     private var after = 0L
+    private var ticket: Long? = null
     private val refused = mutableMapOf<Long, Long>()
     private var denied = false
     private var retryAt = clock()
@@ -178,7 +179,15 @@ internal class CleanupSchedule(
             denied = false
             unavailable = false
             val delay = (step.restMillis * 1_000_000).toLong()
-            after = step.id ?: return if (delay > 0) minOf(idle, delay) else idle
+            if (step.id == null) {
+                // Only the owner of the most recent automatic pass follows
+                // early wakes, including repeated backwards clock steps.
+                if (ticket == step.ticket && delay > 0) return minOf(idle, delay)
+                ticket = null
+                return idle
+            }
+            ticket = if (config == null) step.ticket else null
+            after = step.id
             if (step.failure?.startsWith("42501") == true) {
                 refused[after] = clock() + jitter(240000, 360000)
             }

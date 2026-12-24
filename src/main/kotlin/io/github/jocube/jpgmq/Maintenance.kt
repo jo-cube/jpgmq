@@ -57,6 +57,7 @@ internal class CleanupPass(
     val restMillis: Double,
     val denied: Boolean,
     val report: Boolean,
+    val ticket: Long,
 )
 
 internal fun cleanupPass(
@@ -67,7 +68,7 @@ internal fun cleanupPass(
     automatic: Boolean = false,
     refused: Set<Long> = emptySet(),
 ): CleanupPass = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, ?::bigint[], NULL, NULL, NULL, NULL, NULL, NULL)").use { s ->
+    c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, ?::bigint[], NULL, NULL, NULL, NULL, NULL, NULL, NULL)").use { s ->
         s.setLong(1, after)
         s.setInt(2, goalMillis)
         s.setBoolean(3, automatic)
@@ -77,7 +78,7 @@ internal fun cleanupPass(
             CleanupPass(
                 r.getLong(1).takeUnless { r.wasNull() },
                 r.getDouble(2).takeUnless { r.wasNull() },
-                r.getString(3), r.getDouble(4), r.getBoolean(5), r.getBoolean(6),
+                r.getString(3), r.getDouble(4), r.getBoolean(5), r.getBoolean(6), r.getLong(7),
             )
         }
     }

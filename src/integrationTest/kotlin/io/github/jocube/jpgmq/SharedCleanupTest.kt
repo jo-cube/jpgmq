@@ -51,11 +51,11 @@ internal class SharedCleanupTest : CompactFixture() {
         assertEquals(first.id, next.id)
         assertTrue(next.restMillis >= 1)
         assertEquals("t", scalar("SELECT rest_until>looked_at FROM jpgmq.cleanup_clock"))
-        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '1 hour'")
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '15 seconds'")
         repeat(5) { assertNull(automatic().id) }
         assertNotNull(maintain(source))
         assertNull(automatic().id)
-        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '1 hour'")
         assertNotNull(automatic().id)
     }
 
@@ -164,22 +164,51 @@ internal class SharedCleanupTest : CompactFixture() {
             "AND last_error IS NULL AND next_run='-infinity'"))
     }
 
-    @Test fun `a short retry on the last busy topic does not cost a full idle interval`() {
+    @Test fun `only the latest winner follows the rest after repeated clock corrections`() {
+        publish()
+        due()
+        val workers = List(20) { CleanupSchedule() }
+        workers[0].run(source, null)
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until='-infinity'")
+        workers[1].run(source, null)
+        assertEquals("2", scalar("SELECT pass_number FROM jpgmq.cleanup_clock"))
+        repeat(2) {
+            db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '2 seconds'")
+            workers.forEachIndexed { index, worker ->
+                val delay = worker.run(source, null)
+                if (index == 1) assertTrue(delay in 1..SECONDS.toNanos(2))
+                else assertTrue(delay >= SECONDS.toNanos(4))
+            }
+        }
+        assertEquals("2", scalar("SELECT pass_number FROM jpgmq.cleanup_clock"))
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()+interval '1 hour'")
+        workers[1].run(source, null)
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL"))
+    }
+
+    @Test fun `a clock jump during a pass can neither erase nor multiply the bounded rest`() {
+        assertEquals("20000", scalar("SELECT jpgmq.rest_delay(now(),now()+interval '1 hour')"))
+        assertEquals("1", scalar("SELECT jpgmq.rest_delay(now(),now()-interval '1 hour')"))
+    }
+
+    @Test fun `the earliest retry can belong to another topic and never extends shared rest`() {
         publish()
         due()
         val plan = CleanupSchedule()
         plan.run(source, null)
         assertEquals("1", scalar("SELECT write_segment FROM $catalog"))
-        // Land between the end of the shared rest and the next head retry.
+        val other = create(TopicConfig("other", 1))
         db.execute("""
-            UPDATE jpgmq.cleanup_clock SET rest_until=now();
-            UPDATE jpgmq.topics SET next_run=clock_timestamp()+interval '2 seconds' WHERE id=${topic.id}
+            UPDATE jpgmq.cleanup_clock SET rest_until='-infinity',looked_at='-infinity';
+            UPDATE jpgmq.topics SET next_run=clock_timestamp()+
+                CASE WHEN id=${other.id} THEN interval '2 seconds' ELSE interval '1 minute' END
         """)
         assertTrue(plan.run(source, null) in 1..SECONDS.toNanos(2))
+        assertEquals("-infinity", scalar("SELECT rest_until FROM jpgmq.cleanup_clock"))
         assertEquals("0", scalar("SELECT max(segment) FROM jpgmq.heads"))
         wake()
         plan.run(source, null)
-        assertEquals("1", scalar("SELECT min(segment) FROM jpgmq.heads"))
+        assertEquals("1", scalar("SELECT min(segment) FROM jpgmq.heads WHERE topic_id=${topic.id}"))
     }
 
     @Test fun `a steady stream stays bounded next to a calm topic over an hour of virtual time`() {

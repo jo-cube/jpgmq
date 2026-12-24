@@ -169,9 +169,12 @@ factor for awake compacting topics without a lock retry or error that
 folded in the last 20 seconds (ten times the automatic cancellation
 threshold). Only a successful fold renews that window. A revoked grant
 or indefinitely held topic row cannot keep the whole database busy. The worker returns
-the loan before sleeping. If a check finds nothing due, a known earlier
-retry or turn on the last topic can shorten that worker's idle interval.
-Each new automatic check must still pass the database gate. Checkout,
+the loan before sleeping. Cap rest at 20 seconds and ignore a shared
+deadline beyond that horizon at both checks. Each automatic pass
+increments the clock's pass number. Only the worker holding the current
+number follows a remaining rest or the earliest finite topic retry.
+The number distinguishes successive winners even on the same topic.
+An idle hint never extends shared rest. Each check still passes the gate. Checkout,
 transit, commit and scheduling can extend the gap.
 
 For monitoring, record the first reservation time in the existing head

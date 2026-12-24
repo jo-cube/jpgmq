@@ -424,6 +424,7 @@ $$;
 -- hold its lock across the work. No session state survives a transaction.
 CREATE TABLE jpgmq.cleanup_clock (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    pass_number bigint NOT NULL DEFAULT 0,
     rest_until timestamptz NOT NULL DEFAULT '-infinity',
     looked_at timestamptz NOT NULL DEFAULT '-infinity',
     reported_at timestamptz NOT NULL DEFAULT '-infinity'
@@ -445,7 +446,7 @@ $$;
 -- ten times the automatic cancellation threshold.
 CREATE FUNCTION jpgmq.rest_delay(started timestamptz, finished timestamptz)
 RETURNS double precision STABLE LANGUAGE sql AS $$
-    SELECT greatest(1,extract(epoch FROM finished-started)*1000*coalesce(min(rest_factor),10))
+    SELECT least(20000,greatest(1,extract(epoch FROM finished-started)*1000*coalesce(min(rest_factor),10)))
     FROM jpgmq.topics WHERE cleanup_policy<>'DELETE' AND idle_leaf IS NULL
       AND attempts=0 AND last_error IS NULL
       AND last_fold BETWEEN finished-interval '20 seconds' AND finished
@@ -471,7 +472,7 @@ $$;
 -- CALL avoids compiling even the outer function scan at jit_above_cost=0.
 CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, refused bigint[],
     OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
-    OUT denied boolean, OUT report boolean) LANGUAGE plpgsql SET jit = off AS $$
+    OUT denied boolean, OUT report boolean, OUT ticket bigint) LANGUAGE plpgsql SET jit = off AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -501,13 +502,20 @@ DECLARE
     problem text;
     consecutive integer;
     tick jpgmq.cleanup_clock;
+    max_rest constant interval := interval '20 seconds';
     compact_allowed boolean;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' OR pg_is_in_recovery() THEN
         RAISE EXCEPTION 'Maintenance requires READ COMMITTED on the primary';
     END IF;
-    IF automatic AND EXISTS (SELECT FROM jpgmq.cleanup_clock WHERE rest_until>clock_timestamp()) THEN
-        RETURN;
+    IF automatic THEN
+        SELECT * INTO tick FROM jpgmq.cleanup_clock;
+        ticket := tick.pass_number;
+        stamp := clock_timestamp();
+        IF tick.rest_until>stamp AND tick.rest_until<=stamp+max_rest THEN
+            rest_ms := extract(epoch FROM tick.rest_until-stamp)*1000;
+            RETURN;
+        END IF;
     END IF;
     -- Shared metadata grants are constant across topics. Check them once
     -- before opening a segment that this role could not move or finish.
@@ -556,17 +564,19 @@ BEGIN
             SELECT FROM jpgmq.topics x WHERE (x.cleanup_policy='DELETE' OR compact_allowed)
                 AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
         );
-        -- Only the last worker on this topic needs to wake early. A
-        -- short head retry or turn can fall just after the shared rest.
+        -- A retry on any topic can fall just after the shared rest.
+        -- This hint must never become a database-wide deadline.
         IF automatic AND NOT denied AND after_id>0 THEN
-            SELECT greatest(1,extract(epoch FROM next_run-clock_timestamp())*1000)
+            SELECT greatest(1,extract(epoch FROM min(next_run)-clock_timestamp())*1000)
             INTO rest_ms FROM jpgmq.topics
-            WHERE id=after_id AND next_run>statement_timestamp() AND isfinite(next_run);
+            WHERE next_run>statement_timestamp() AND isfinite(next_run) HAVING count(*)>0;
         END IF;
     ELSIF automatic THEN
         -- Recheck the deadline under the lock. Don't even lock this row
         -- on an idle scan: PostgreSQL logs row locks too.
-        PERFORM FROM jpgmq.cleanup_clock WHERE rest_until<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+        stamp := clock_timestamp();
+        PERFORM FROM jpgmq.cleanup_clock
+        WHERE rest_until<=stamp OR rest_until>stamp+max_rest FOR UPDATE SKIP LOCKED;
         IF NOT FOUND THEN RETURN; END IF;
     END IF;
     worked := t.id;
@@ -835,15 +845,19 @@ BEGIN
     -- publish a heartbeat or win the diagnostic interval when it is due.
     SELECT * INTO tick FROM jpgmq.cleanup_clock
     WHERE (automatic AND worked IS NOT NULL) OR looked_at<=statement_timestamp()-interval '1 minute'
+       OR looked_at>statement_timestamp()+max_rest
     FOR UPDATE SKIP LOCKED;
     IF FOUND THEN
-        report := tick.reported_at<=statement_timestamp()-interval '5 minutes';
+        stamp := clock_timestamp();
+        report := tick.reported_at<=stamp-interval '5 minutes' OR tick.reported_at>stamp+max_rest;
         IF automatic AND worked IS NOT NULL THEN
-            rest_ms := jpgmq.rest_delay(statement_timestamp(),clock_timestamp());
+            rest_ms := jpgmq.rest_delay(statement_timestamp(),stamp);
+            ticket := tick.pass_number+1;
+            tick.pass_number := ticket;
+            tick.rest_until := stamp+rest_ms*interval '1 millisecond';
         END IF;
-        UPDATE jpgmq.cleanup_clock SET looked_at=clock_timestamp(),
-            reported_at=CASE WHEN report THEN clock_timestamp() ELSE reported_at END,
-            rest_until=coalesce(clock_timestamp()+rest_ms*interval '1 millisecond',rest_until);
+        UPDATE jpgmq.cleanup_clock SET looked_at=stamp, pass_number=tick.pass_number,
+            reported_at=CASE WHEN report THEN stamp ELSE reported_at END, rest_until=tick.rest_until;
     END IF;
 END
 $$;

@@ -8,13 +8,14 @@ Open a Publisher or subscribe a Consumer
 and jpgmq looks after all topics its database role can clean, including new ones.
 Keep the handles open while the application runs. The first automatic
 check waits a random one to five seconds. Idle checks are four to six
-seconds apart, or sooner for a known deadline on the last topic.
+seconds apart, or sooner for the earliest known topic retry or turn.
 
 One virtual thread shares each DataSource object within a loaded copy of
 the library. Different wrappers, application class loaders and processes
 can run independent workers. PostgreSQL admits one automatic pass at
 a time per database. Workers that find another pass running or the database
-resting return their loans and try again at a later check.
+resting return their loans. Only the worker that just ran the latest
+automatic pass follows the rest or wakes early for a scheduled check.
 
 Close all handles before closing the pool. The last close interrupts a
 worker waiting to borrow, then joins it. An active pass
@@ -47,7 +48,8 @@ expiry targets 1,000 keys. Each budget can double after a fast pass. A single wh
 log row always fits.
 
 The database normally rests for ten times the server work time, at least
-one millisecond. After each fold the worker counts outstanding offsets
+one millisecond and at most 20 seconds. A rest deadline farther ahead
+than this is ignored, for example after a clock correction. After each fold the worker counts outstanding offsets
 across that topic, including new arrivals. Growth shortens its rest in
 steps from 10 to 5, 2, 1, ½ and ¼ times the pass. The shorter rest holds
 until the number left fits the estimated budget of a full pass, even
