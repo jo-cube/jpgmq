@@ -380,6 +380,7 @@ public class Publisher @JvmOverloads constructor(
     @JvmOverloads
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
+        require(!timeout.isNegative) { "Use a nonnegative flush timeout." }
         val deadline = System.nanoTime() + timeout.toNanos()
         val prefix = lock.withLock {
             sealAll()

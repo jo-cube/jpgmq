@@ -71,7 +71,8 @@ only stops your wait. Cancelling a stage from `toCompletableFuture()` leaves
 the write intact. Callbacks and observers use independent virtual threads.
 Limit outstanding observers yourself. Close does not wait for application code.
 
-`flush` seals and waits for sends admitted before the call, even across topics.
+Use nonnegative timeouts for `flush` and `close`. A flush seals and waits
+for sends admitted before the call, even across topics.
 It can return before pool recycling finishes. `close` stops admission, drains
 sends and waits for active calls. If close times out, unsent work fails as
 `NOT_COMMITTED` and dispatched writes without a reply as `UNKNOWN`. Neither

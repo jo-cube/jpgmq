@@ -53,6 +53,13 @@ internal class PublisherFailureTest {
         }
     }
 
+    @Test fun `flush rejects a negative timeout even with nothing to drain`() {
+        Publisher(PGSimpleDataSource(), PublisherConfig { automaticCleanup = false }).use {
+            assertThrows(IllegalArgumentException::class.java) { it.flush(Duration.ofNanos(-1)) }
+            it.flush(Duration.ZERO)
+        }
+    }
+
     @Test fun `an interrupted checkout cannot strand the next lingering batch`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
