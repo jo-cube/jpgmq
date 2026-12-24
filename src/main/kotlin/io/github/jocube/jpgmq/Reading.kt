@@ -114,7 +114,10 @@ internal fun readPage(
         // A standby can be missing even the join. Check the server before
         // interpreting a null retry flag as loss of membership.
         check(rows.next())
-        check(rows.getBoolean(if (heads) 7 else 14)) { "Poll requires READ COMMITTED on the primary." }
+        rows.getString(if (heads) 7 else 14)?.let { reason ->
+            check(reason != "standby") { "Poll requires the primary. Connected to a standby." }
+            error("Poll requires READ COMMITTED. Found ${reason.uppercase()}.")
+        }
         val page = Page()
         page.rebalance = rows.getBoolean(1)
         if (rows.wasNull()) return null

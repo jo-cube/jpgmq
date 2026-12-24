@@ -31,7 +31,7 @@ internal class ReadGroup(
     private fun readSql(): String {
         if (topics.isEmpty()) return """
             $membership
-            SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$primary,
+            SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$refusal,
                    f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.restarts,a.next_member_id IS NOT NULL
             FROM me LEFT JOIN jpgmq.assignments a USING (group_id,member_id)
             LEFT JOIN jpgmq.heads h USING (topic_id,partition_id)
@@ -117,14 +117,16 @@ internal class ReadGroup(
                 ORDER BY o.wrapped,o.t,o.p,s.e
             )
             SELECT o.retry,o.p,${fields("g","k","c","n")},CASE WHEN o.leaving THEN -4 ELSE o.slot END,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
-                   g.appended_at,g.keys,g.vals,g.headers,$primary,o.charge $proof $topic
+                   g.appended_at,g.keys,g.vals,g.headers,$refusal,o.charge $proof $topic
             FROM ordered o $latest LEFT JOIN LATERAL ($logs) g ON true
             ORDER BY o.wrapped,o.t,o.p,o.e
         """.trim()
     }
 }
 
-private const val primary = "NOT pg_is_in_recovery() AND current_setting('transaction_isolation')='read committed'"
+private const val refusal = """CASE WHEN pg_is_in_recovery() THEN 'standby'
+    WHEN current_setting('transaction_isolation')='read committed' THEN NULL
+    ELSE current_setting('transaction_isolation') END"""
 
 private const val membership = """WITH me AS MATERIALIZED (
     SELECT m.group_id,m.member_id,CASE WHEN m.member_id IS NOT NULL THEN m.rebalance OR EXISTS (

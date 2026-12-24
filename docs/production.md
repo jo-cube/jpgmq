@@ -126,8 +126,17 @@ URL. When the statement exposes pgJDBC's `PGStatement` and the threshold
 is positive, jpgmq prepares the read on first use for binary arrays.
 Other wrappers keep their configured threshold.
 
-Keep application settings transaction-local. Consecutive calls can use
-different backends, and a session-level `SET` can reach another client.
+Keep settings local to each application transaction. JDBC
+`Connection.setTransactionIsolation` and `Connection.setReadOnly` can change
+backend session settings, including through pool defaults or Spring’s
+`@Transactional(isolation = …)`. The setting can reach another client and
+a reset can land on a different backend. Every jpgmq poll that finds the
+wrong isolation level refuses it and names the level. For application work
+that needs different settings, make
+`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY` the first
+statement after `BEGIN` in your own transaction. Keep jpgmq
+on writable READ COMMITTED connections.
+
 Check cancellation through your deployment. In both modes a request
 timeout cancelled the blocked write while neighbouring queries finished.
 Run `Jpgmq.initialize` through a direct owner pool for Flyway's session
