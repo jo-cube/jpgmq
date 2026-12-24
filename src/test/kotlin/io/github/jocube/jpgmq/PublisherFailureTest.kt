@@ -39,6 +39,7 @@ internal class PublisherFailureTest {
                 val error = assertThrows(ExecutionException::class.java) { call.get(3, SECONDS) }.cause
                 assertEquals(WriteOutcome.NOT_COMMITTED, assertInstanceOf(PublicationException::class.java, error).outcome)
                 assertInstanceOf(OutOfMemoryError::class.java, error?.cause)
+                assertTrue("memory" in error?.message.orEmpty())
             } finally { caller.interrupt() }
         }
     }

@@ -50,9 +50,13 @@ public class PublicationException internal constructor(
     cause: Throwable,
     reason: String? = null,
 ) : SQLException("$outcome. " + (reason ?: when {
-    (cause as? SQLException)?.sqlState == "01000" -> "Check standby confirmation before retrying."
+    outcome == WriteOutcome.UNKNOWN && (cause as? SQLException)?.sqlState == "01000" ->
+        "Check standby confirmation before retrying."
     outcome == WriteOutcome.UNKNOWN -> "Check durable state before retrying. A retry may duplicate messages."
-    else -> "Check the record and use a writable READ COMMITTED connection. Roll back any caller transaction."
+    cause is OutOfMemoryError -> "Publication ran out of memory before commit. Check heap and outstanding calls."
+    cause is IllegalArgumentException || (cause as? SQLException)?.sqlState == "P0001" ->
+        "Check the record and use a writable READ COMMITTED connection. Roll back any caller transaction."
+    else -> "Check the cause before retrying. Roll back any caller transaction."
 }) + " ${cause.diagnostic()}", (cause as? SQLException)?.sqlState, cause)
 
 /** The calling thread was interrupted during admission or while awaiting an immediate publication. */
