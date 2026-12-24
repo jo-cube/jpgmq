@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.postgresql.util.PSQLException
 
 internal class CleanupViewTest : CompactFixture() {
     private fun status() = scalar("SELECT status||'/'||work FROM jpgmq.cleanup WHERE topic='${topic.config.name}' AND overdue_since<=now()")
@@ -33,11 +34,32 @@ internal class CleanupViewTest : CompactFixture() {
         }
     }
 
-    @Test fun `worker reports identify the failed topic and state without forwarding error text`() {
-        db.execute("UPDATE jpgmq.topics SET last_error='XX000 sensitive detail' WHERE id=${topic.id}")
-        val line = cleanupReport(source, DEFAULT_REQUEST_TIMEOUT).single()
-        assertTrue(topic.config.name in line && "XX000" in line)
-        assertFalse("sensitive" in line)
+    @Test fun `failed writes and cleanup report the constraint without quoting the row`() {
+        state()
+        put(item("first"))
+        rotate()
+        db.execute("""
+            CREATE TABLE restricted (v text CONSTRAINT no_customer CHECK (v IS NULL));
+            CREATE FUNCTION reject_row() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN INSERT INTO restricted VALUES ('customer 4711'); RETURN NEW; END $$;
+            CREATE TRIGGER reject BEFORE INSERT ON $log FOR EACH ROW EXECUTE FUNCTION reject_row();
+            CREATE TRIGGER reject BEFORE INSERT ON $latest FOR EACH ROW EXECUTE FUNCTION reject_row();
+            UPDATE jpgmq.cleanup_clock SET looked_at='-infinity', reported_at='-infinity'
+        """)
+        val failure = assertThrows(PublicationException::class.java) { put(item("second")) }
+        val cause = assertInstanceOf(PSQLException::class.java, failure.cause)
+        assertTrue("customer 4711" in cause.serverErrorMessage!!.detail!!)
+        val warnings = mutableListOf<String>()
+        CleanupSchedule(warn = warnings::add, pass = { _, _, _, _, _, _ -> throw cause }).run(source, null)
+        CleanupSchedule(warn = warnings::add).run(source, MaintenanceConfig())
+        assertEquals(2, warnings.size)
+        assertTrue("state" in warnings.last())
+        val stored = scalar("SELECT last_error FROM jpgmq.cleanup WHERE topic='state'")
+        for (text in warnings + stored + failure.message!! + CommitException(WriteOutcome.NOT_COMMITTED, cause).message!!) {
+            assertTrue("23514" in text && "no_customer" in text, text)
+            assertFalse("customer 4711" in text, text)
+            assertEquals(1, text.lines().size)
+        }
     }
 
     @Test fun `blocked heads and failed cleanup stay visible until recovery`() {

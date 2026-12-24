@@ -16,7 +16,6 @@ import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
 import io.opentelemetry.context.propagation.TextMapGetter
-import org.slf4j.LoggerFactory
 import java.lang.ref.WeakReference
 import java.sql.SQLException
 import java.time.Instant
@@ -91,9 +90,7 @@ private val warned = AtomicBoolean()
 // Nothing a provider throws may reach messaging. Errors of the JVM itself pass.
 private inline fun <T> guarded(action: () -> T): T? = try { action() } catch (error: Throwable) {
     if (error is VirtualMachineError) throw error
-    if (warned.compareAndSet(false, true)) runCatching {
-        LoggerFactory.getLogger(Telemetry::class.java).warn("OpenTelemetry failed. Messaging continues. Check the provider. {}", error.diagnostic())
-    }
+    if (warned.compareAndSet(false, true)) warning(Telemetry::class.java, "OpenTelemetry failed. Messaging continues.", error)
     null
 }
 

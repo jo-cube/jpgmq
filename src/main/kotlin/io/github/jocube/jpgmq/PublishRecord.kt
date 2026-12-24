@@ -48,16 +48,11 @@ public class PublicationException internal constructor(
     /** What the publisher could establish about storage. */
     public val outcome: WriteOutcome,
     cause: Throwable,
-    reason: String? = null,
-) : SQLException("$outcome. " + (reason ?: when {
-    outcome == WriteOutcome.UNKNOWN && (cause as? SQLException)?.sqlState == "01000" ->
-        "Check standby confirmation before retrying."
-    outcome == WriteOutcome.UNKNOWN -> "Check durable state before retrying. A retry may duplicate messages."
-    cause is OutOfMemoryError -> "Publication ran out of memory before commit. Check heap and outstanding calls."
-    cause is IllegalArgumentException || (cause as? SQLException)?.sqlState == "P0001" ->
-        "Check the record and use a writable READ COMMITTED connection. Roll back any caller transaction."
-    else -> "Check the cause before retrying. Roll back any caller transaction."
-}) + " ${cause.diagnostic()}", (cause as? SQLException)?.sqlState, cause)
+) : SQLException("${cause.diagnostic()} [$outcome]" + when {
+    outcome == WriteOutcome.UNKNOWN -> " Check durable state before retrying. A retry may duplicate messages."
+    cause is OutOfMemoryError -> " Publication ran out of memory before commit. Check heap and outstanding calls."
+    else -> ""
+}, (cause as? SQLException)?.sqlState, cause)
 
 /** The calling thread was interrupted during admission or while awaiting an immediate publication. */
 public class PublishInterruptedException internal constructor(

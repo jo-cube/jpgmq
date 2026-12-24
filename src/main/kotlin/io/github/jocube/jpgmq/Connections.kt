@@ -1,5 +1,7 @@
 package io.github.jocube.jpgmq
 
+import org.postgresql.util.PSQLException
+import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
@@ -35,12 +37,22 @@ internal inline fun <T> withCleanup(cleanup: () -> Unit, action: () -> T): T {
     }
 }
 
-// Pool, driver and provider messages can contain credentials, SQL or values.
+// PostgreSQL detail, hints and context can quote a row or the statement.
 internal fun Throwable.diagnostic(): String {
-    val state = (this as? SQLException)?.sqlState
-    return if (state != null && state.length == 5 && state.all { it in 'A'..'Z' || it in '0'..'9' }) {
-        "${javaClass.simpleName} (SQLSTATE $state)"
-    } else javaClass.simpleName
+    val server = (this as? PSQLException ?: cause as? PSQLException)?.serverErrorMessage
+    val reason = server?.message ?: message ?: javaClass.simpleName
+    val state = (this as? SQLException)?.sqlState ?: server?.sqlState
+    return if (state == null) reason else "$reason (SQLSTATE $state)"
+}
+
+internal fun warning(source: Class<*>, message: String, error: Throwable? = null, warn: ((String) -> Unit)? = null) {
+    runCatching {
+        val logger = LoggerFactory.getLogger(source)
+        val line = if (error == null) message else "${error.diagnostic()} — $message"
+        val summary = line.lineSequence().joinToString(" ")
+        if (warn == null) logger.warn(summary) else warn(summary)
+        if (error != null) logger.debug(message, error)
+    }
 }
 
 internal val DEFAULT_REQUEST_TIMEOUT: Duration = Duration.ofSeconds(30)

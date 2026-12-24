@@ -1071,11 +1071,7 @@ BEGIN
         END IF;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
-        -- A driver or server error can quote data. Only repeat our own fixed diagnostics.
-        failure := SQLSTATE;
-        IF SQLSTATE='P0001' AND SQLERRM ~
-            '^(Incomplete winner set|Compaction boundary changed|Expiry version changed in partition [0-9]+|(Gap|Missing log tail|Key identity collision( or incomplete fold)?) in partition [0-9]+ at offset [0-9]+)$'
-        THEN failure := failure || ' ' || SQLERRM; END IF;
+        failure := SQLSTATE || ' ' || SQLERRM;
         -- A late REVOKE or server-side refusal is local to this role.
         -- Never write its retry or error into another service's topic.
         IF SQLSTATE='42501' THEN EXIT step; END IF;
@@ -1191,8 +1187,8 @@ FROM due;
 -- The pass claims the interval. Only after commit may its winner read the view.
 CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET jit = off AS $$
 BEGIN
-    SELECT array_agg(format('Cleanup for %s needs %s since %s (%s), pending=%s, blocker=%s, SQLSTATE=%s. Inspect jpgmq.cleanup.',
-        topic, work, overdue_since, status, pending, blocked_on, substring(last_error FROM '^[0-9A-Z]{5}')))
+    SELECT array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
+        'SQLSTATE ' || last_error || ' — ', topic, work, overdue_since, status, pending, blocked_on))
     INTO diagnostics FROM jpgmq.cleanup
     WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
 END

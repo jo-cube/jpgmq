@@ -212,15 +212,14 @@ internal class AutomaticCleanupTest : StorageFixture() {
         val broken = object : DataSource by source {
             var offline = true
             override fun getConnection(): Connection {
-                if (offline) throw SQLException("unreachable", "08006")
+                if (offline) throw SQLException("database\r\nunreachable", "08006")
                 return source.connection
             }
         }
         val plan = CleanupSchedule(warn = { logs.add(it); error("broken backend") })
         repeat(2) { assertTrue(plan.run(broken, null) > 0) }
         assertEquals(1, logs.size)
-        assertTrue("08006" in logs.single())
-        assertFalse("unreachable" in logs.single())
+        assertTrue(logs.single().startsWith("database unreachable (SQLSTATE 08006)"))
         broken.offline = false
         Publisher(broken).use { p ->
             p.publish(PublishRecord(topic, null))

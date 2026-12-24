@@ -63,6 +63,16 @@ internal open class EffectsTest : StorageFixture() {
         }
     }
 
+    @Test fun `an effects violation preserves the driver cause but omits row detail`() {
+        consumer().use { c ->
+            val error = assertThrows(SQLException::class.java) { c.commit(c.poll(ZERO)) { it.insert(4711); it.insert(4711) } }
+            assertTrue("4711" in error.cause!!.message!!)
+            assertTrue("effects_pkey" in error.message!! && "23505" in error.message!!)
+            assertFalse("4711" in error.message!!)
+            assertEquals(0L, position())
+        }
+    }
+
     @Test fun `block failures keep their identity even when completion exceptions have no cause`() {
         consumer().use { c ->
             for (cause in listOf(null, IllegalStateException("inner"))) {

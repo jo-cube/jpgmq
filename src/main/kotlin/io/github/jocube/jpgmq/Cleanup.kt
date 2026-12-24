@@ -1,6 +1,5 @@
 package io.github.jocube.jpgmq
 
-import org.slf4j.LoggerFactory
 import java.lang.ref.WeakReference
 import java.sql.Connection
 import java.sql.SQLException
@@ -159,7 +158,7 @@ internal fun automaticCleanup(
     telemetry: Telemetry? = null,
 ): CleanupRegistry.Handle? =
     try { registry.register(source, telemetry = telemetry) } catch (error: Exception) {
-        runCatching { LoggerFactory.getLogger(Maintenance::class.java).warn("Automatic cleanup could not start. Check worker capacity or run Maintenance. {}", error.diagnostic()) }
+        warning(Maintenance::class.java, "Automatic cleanup could not start. Run Maintenance.", error)
         null
     }
 
@@ -169,7 +168,7 @@ internal class CleanupSchedule(
     private val timeout: Duration = Duration.ofSeconds(2),
     private val clock: () -> Long = System::nanoTime,
     private val pass: (DataSource, Long, Duration, Int, Boolean, Set<Long>) -> CleanupPass = ::cleanupPass,
-    private val warn: (String) -> Unit = { LoggerFactory.getLogger(Maintenance::class.java).warn(it) },
+    private val warn: ((String) -> Unit)? = null,
 ) {
     private var after = 0L
     private var ticket: Long? = null
@@ -212,8 +211,8 @@ internal class CleanupSchedule(
         } catch (error: Exception) {
             if (error is Retired) return idle
             telemetry?.cleanupFailed(error, System.nanoTime() - begun)
-            if (error is SQLException && error.sqlState == "42501") return missingRights()
-            if (!unavailable) warning("Cleanup unavailable. Check database and pool access. Will retry. ${error.diagnostic()}")
+            if (error is SQLException && error.sqlState == "42501") return missingRights(error)
+            if (!unavailable) warning("Cleanup unavailable. Will retry.", error)
             unavailable = true
             return idle
         }
@@ -231,21 +230,19 @@ internal class CleanupSchedule(
             // The last client closed between loans.
         } catch (error: Exception) {
             telemetry?.reported(null, error, System.nanoTime() - begun)
-            warning("Cannot inspect jpgmq.cleanup. Check read grants and connectivity. ${error.diagnostic()}")
+            warning("Cannot inspect jpgmq.cleanup.", error)
         }
     }
 
-    private fun missingRights(): Long {
-        if (!denied) warning("Cleanup permission denied. Grant cleanup rights or set automaticCleanup=false and run Maintenance with a privileged pool.")
+    private fun missingRights(error: SQLException? = null): Long {
+        if (!denied) warning("Cleanup permission denied. Grant cleanup rights or set automaticCleanup=false and run Maintenance with a privileged pool.", error)
         denied = true
         val delay = jitter(240000, 360000)
         retryAt = clock() + delay
         return delay
     }
 
-    private fun warning(message: String) {
-        runCatching { warn(message) }
-    }
+    private fun warning(message: String, error: Throwable? = null) = warning(Maintenance::class.java, message, error, warn)
 
     private fun jitter(min: Long, max: Long) = ThreadLocalRandom.current().nextLong(min, max) * 1_000_000
 }

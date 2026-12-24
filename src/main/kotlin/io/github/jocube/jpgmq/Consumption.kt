@@ -543,7 +543,7 @@ internal class Consumption(
 
     private fun reject(reason: String): Nothing {
         reset()
-        throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason), reason)
+        throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason))
     }
 
     private fun resolve(change: Change, failure: Throwable?) {

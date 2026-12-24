@@ -114,8 +114,10 @@ visible.
 Check for a publisher holding the named partition or a reader holding
 the named table. Finish long transactions and check disk headroom. A
 full time-based ring waits for the oldest segment to age out. Publishing continues
-in the current table. A failed step rolls back and records a SQLSTATE for retry with increasing delays.
-Check the server logs for details. Client warnings omit provider text.
+in the current table. A failed step rolls back and retries with increasing delays.
+Read the SQLSTATE and primary message in `last_error` or the worker warning.
+PostgreSQL detail can quote a row. Only enable debug logging where full
+exceptions can be stored safely.
 Check connectivity if the database cannot record the error. Never truncate a table or
 advance a segment by hand. See [storage](internals/storage.md).
 

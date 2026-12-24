@@ -44,13 +44,12 @@ internal class PublisherFailureTest {
         }
     }
 
-    @Test fun `write failures preserve the cause without repeating provider text`() {
-        val failure = SQLException("sensitive detail", "08006")
+    @Test fun `write failures lead with the cause and SQLSTATE`() {
+        val failure = SQLException("Pool exhausted", "08006")
         for (error in listOf(PublicationException(WriteOutcome.UNKNOWN, failure), CommitException(WriteOutcome.UNKNOWN, failure))) {
             assertSame(failure, error.cause)
             assertEquals("08006", error.sqlState)
-            assertTrue("08006" in error.message!!)
-            assertFalse("sensitive" in error.message!!)
+            assertTrue(error.message!!.startsWith("Pool exhausted (SQLSTATE 08006)"))
         }
     }
 

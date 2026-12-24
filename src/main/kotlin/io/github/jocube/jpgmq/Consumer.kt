@@ -1,6 +1,6 @@
 package io.github.jocube.jpgmq
 
-import org.slf4j.LoggerFactory
+import org.postgresql.util.PSQLException
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
@@ -81,10 +81,7 @@ public class Consumer(
                     val live = owner.get()
                     if (live == null) timer.shutdown()
                     else try { live.heartbeat() } catch (error: Exception) {
-                        runCatching {
-                            LoggerFactory.getLogger(Consumer::class.java)
-                                .warn("Heartbeat failed. Poll will check membership. Check pool and database access. {}", error.diagnostic())
-                        }
+                        warning(Consumer::class.java, "Heartbeat failed. Poll will check membership.", error)
                     }
                 }, interval, interval, NANOSECONDS)
             }
@@ -523,7 +520,9 @@ public class Consumer(
 // join rethrows a CompletionException verbatim. Always supply our own outer
 // exception so unwrapping it preserves even a user-thrown CompletionException.
 private fun CompletableFuture<*>.fail(error: Throwable) {
-    completeExceptionally(CompletionException(error))
+    val failure = if (error is PSQLException && error.serverErrorMessage != null)
+        SQLException(error.diagnostic(), error.sqlState, error) else error
+    completeExceptionally(CompletionException(failure))
 }
 
 private fun <T> CompletableFuture<T>.result(): T = try {

@@ -19,7 +19,7 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
-private fun failed(cause: Throwable, reason: String? = null) = PublicationException(WriteOutcome.NOT_COMMITTED, cause, reason)
+private fun failed(cause: Throwable) = PublicationException(WriteOutcome.NOT_COMMITTED, cause)
 
 internal fun executionFailure(cause: SQLException): PublicationException {
     // Only a positive rejection proves rollback after auto-commit execution starts.
@@ -116,7 +116,7 @@ public class Publisher @JvmOverloads constructor(
             }
         }
     } catch (error: IllegalArgumentException) {
-        throw failed(error, error.message)
+        throw failed(error)
     }
 
     /** Wait for one auto-commit write on a virtual thread. Throws [PublicationException] on rejection or uncertain storage. */
@@ -215,14 +215,13 @@ public class Publisher @JvmOverloads constructor(
                 }
             }
         } catch (error: Throwable) {
-            if (work.result.isDone) runCatching {
-                logger.warn("Publisher worker failed after completion. Check the pool and telemetry. {}", error.diagnostic())
-            } else work.reject(error)
+            if (work.result.isDone) warning(Publisher::class.java, "Publisher worker failed after completion.", error)
+            else work.reject(error)
         }
     }
 
     private fun ensureOpen() {
-        if (closing) throw failed(IllegalStateException(), "Publisher closed. Use an open publisher.")
+        if (closing) throw failed(IllegalStateException("Publisher closed."))
     }
 
     private fun awaitBuffer(message: Message, trace: TraceHeaders?, cost: Int) {
@@ -234,7 +233,7 @@ public class Publisher @JvmOverloads constructor(
                 break
             }
             open.values.forEach(::ready)
-            if (left <= 0) throw failed(TimeoutException(), "Buffer full for ${config.maxBlock}. Check send throughput.")
+            if (left <= 0) throw failed(TimeoutException("Buffer full for ${config.maxBlock}."))
             try {
                 left = changed.awaitNanos(left)
             } catch (_: InterruptedException) {
@@ -274,8 +273,8 @@ public class Publisher @JvmOverloads constructor(
     }
 
     private fun admit(record: PublishRecord, origin: Origin?): SendFuture {
-        val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error, error.message) }
-        if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException(), "Message exceeds bufferMemory.")
+        val message = try { Message(record) } catch (error: IllegalArgumentException) { throw failed(error) }
+        if (message.charge > config.bufferMemory) throw failed(IllegalArgumentException("Message exceeds bufferMemory."))
         val trace = origin?.headers
         val cost = if (trace == null) 0 else message.attach(trace, MAX_CALL_BYTES)
         return lock.withLock {
