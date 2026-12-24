@@ -197,16 +197,6 @@ val benchmark = sourceSets.create("benchmark") {
 for (suite in listOf("integrationTest", "benchmark")) {
     kotlin.sourceSets.named(suite) { kotlin.srcDir("src/fixtures/kotlin") }
 }
-// The standalone agent application requires the consumer and instrumentation APIs.
-kotlin.sourceSets.named("benchmark") { kotlin.exclude("**/AgentValidation.kt") }
-
-val validationAgent = configurations.create("validationAgent") {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-dependencies {
-    add(validationAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.33.1")
-}
 configurations[benchmark.implementationConfigurationName].extendsFrom(configurations.implementation.get())
 configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
 dependencies {
@@ -218,28 +208,17 @@ kotlin.target.compilations.named("benchmark") {
     associateWith(kotlin.target.compilations.getByName("main"))
 }
 
-tasks.register<JavaExec>("agentValidation") {
-    group = "verification"
-    description = "Runs an isolated PostgreSQL application with a real OpenTelemetry agent."
-    // Deliberately exclude the benchmark SDK/testing dependencies from this application.
-    classpath = sourceSets.main.get().output + benchmark.output + configurations.runtimeClasspath.get()
-    mainClass = "io.github.jocube.jpgmq.AgentValidation"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "256m"
-    val mode = providers.gradleProperty("agentMode").getOrElse("sampled")
-    require(mode in listOf("sampled", "unsampled", "disabled"))
-    args(mode)
-    doFirst { jvmArgs("-javaagent:${validationAgent.singleFile}") }
-    systemProperty("otel.service.name", "jpgmq-validation")
-    systemProperty("otel.traces.exporter", "logging-otlp")
-    systemProperty("otel.metrics.exporter", "console")
-    systemProperty("otel.logs.exporter", "none")
-    systemProperty("otel.traces.sampler", if (mode == "unsampled") "always_off" else "always_on")
-    systemProperty("otel.sdk.disabled", mode == "disabled")
-    systemProperty("otel.instrumentation.jdbc.enabled", "false")
-    systemProperty("otel.instrumentation.jdbc-datasource.enabled", "false")
-    systemProperty("otel.instrumentation.kotlinx-coroutines.enabled", "true")
-    systemProperty("otel.instrumentation.runtime-telemetry.enabled", "false")
+// The agent runs only against the installed standalone application.
+val validationAgent = configurations.create("validationAgent") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+dependencies {
+    add(validationAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.33.1")
+}
+tasks.register<Sync>("stageAgent") {
+    from(validationAgent)
+    into(layout.buildDirectory.dir("agent"))
 }
 
 tasks.register<JavaExec>("benchmark") {

@@ -11,12 +11,14 @@ import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
+import agent
 from fixture import database, root
 
 if not __debug__:
     raise SystemExit("Verification needs Python assertions.")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--version", default="0.1.0-SNAPSHOT")
+parser.add_argument("--agent", action="store_true", help="Also check the example under the Java agent.")
 args = parser.parse_args()
 version = args.version
 if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", version):
@@ -35,8 +37,10 @@ def gradle(name, arguments, env=None):
     print(f"{name}: passed ({log.relative_to(root)})", flush=True)
 
 
-gradle("publish", ["publishToMavenLocal", f"-Dmaven.repo.local={repository}",
-                   "dependencies", "--configuration", "runtimeClasspath"])
+tasks = ["publishToMavenLocal", f"-Dmaven.repo.local={repository}", "dependencies", "--configuration", "runtimeClasspath"]
+if args.agent:
+    tasks.append("stageAgent")
+gradle("publish", tasks)
 runtime = (output / "publish.log").read_text()
 assert "FAILED" not in runtime
 assert not any(module in runtime for module in ["opentelemetry-sdk", "opentelemetry-javaagent", "opentelemetry-exporter",
@@ -74,7 +78,7 @@ with zipfile.ZipFile(artifact) as jar:
     classes = [name for name in jar.namelist() if name.endswith(".class")]
     assert classes and all(name.startswith("io/github/jocube/jpgmq/") for name in classes), "Expected an unshaded library."
     assert all(struct.unpack(">H", jar.read(name)[6:8])[0] == 69 for name in classes)
-    assert not any(any(word in name for word in ["Benchmark", "Experiment", "IntegrationTest", "AgentValidation"]) for name in classes)
+    assert not any(any(word in name for word in ["Benchmark", "Experiment", "IntegrationTest"]) for name in classes)
     assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
     assert [p.name for p in migrations] == ["V1__initial_schema.sql"]
     assert {name for name in jar.namelist() if name.endswith(".sql")} == {"jpgmq/db/migration/V1__initial_schema.sql"}
@@ -93,7 +97,7 @@ with zipfile.ZipFile(documentation) as jar:
     assert jar.read("META-INF/LICENSE") == (root / "LICENSE").read_bytes()
     assert "index.html" in jar.namelist()
     assert any("publisher" in name.lower() and name.endswith(".html") for name in jar.namelist())
-    assert not any(any(part in name for part in ["/-compaction/", "/-delivery-benchmark/", "/-agent-validation/"]) for name in jar.namelist())
+    assert not any(any(part in name for part in ["/-compaction/", "/-delivery-benchmark/"]) for name in jar.namelist())
 
 publication_files = [artifact, sources, documentation, publication / f"jpgmq-{version}.pom", publication / f"jpgmq-{version}.module"]
 before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in publication_files}
@@ -106,9 +110,18 @@ for name, digest in before.items():
 
 example = ["-p", "examples/consumer", f"-PjpgmqRepository={repository}", f"-PjpgmqVersion={version}"]
 with database() as env:
-    gradle("seed", [*example, "run", "--args=seed"], env)
+    gradle("seed", [*example, "installDist", "run", "--args=seed", "--rerun-tasks"], env)
     # Force both compilers to run again with only the POM for jpgmq.
     gradle("resume", [*example, "-PpomOnly", "run", "--args=resume", "--rerun-tasks"], env)
+
+if args.agent:
+    jar, = (root / "build/agent").glob("opentelemetry-javaagent-*.jar")
+    reports = []
+    for mode in ("sampled", "unsampled", "disabled"):
+        result = agent.run(mode, version, jar)
+        print(json.dumps(result), flush=True)
+        reports.append(result)
+    (output / "agent.json").write_text(json.dumps(reports, indent=2) + "\n")
 
 release = output / "release"
 if release.exists():

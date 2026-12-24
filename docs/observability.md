@@ -45,7 +45,7 @@ which are still in development, so they can change with a later version.
 |---|---|---|---|
 | `messaging.client.operation.duration` | s | operation, topic, group, error | How long a call took, as a histogram. |
 | `messaging.client.sent.messages` | {message} | operation, topic | Messages known to be stored. |
-| `messaging.client.consumed.messages` | {message} | topic, group | Messages that `poll` returned, also repeated ones. |
+| `messaging.client.consumed.messages` | {message} | operation, topic, group | Messages that `poll` returned, also repeated ones. |
 | `jpgmq.consumer.last_poll` | s | topic, group | Time since the last poll attempt, including an attempt that is still blocked. |
 | `jpgmq.consumer.lag` | {message} | topic, group | Offsets between the next message for the application and the head at the last read. |
 | `jpgmq.consumer.partitions` | {partition} | topic, group | Partitions that the consumers of this process own. |
@@ -55,6 +55,13 @@ which are still in development, so they can change with a later version.
 | `jpgmq.cleanup.duration` | s | cleanup operation, topic, error | How long each step of the cleaner took, with its connection, as a histogram. |
 | `jpgmq.cleanup.messages` | {message} | cleanup operation, topic | Messages that were folded, expired or emptied. |
 | `jpgmq.cleanup.overdue_topics` | {topic} | | Topics whose cleanup is overdue by five minutes or failed, as of the last report. |
+
+The three `messaging.client` metrics carry `messaging.system.name=jpgmq`
+and `messaging.operation.name`. Duration also has `messaging.operation.type`.
+Topic and group mean `messaging.destination.name` and
+`messaging.consumer.group.name`. The cleanup step is `jpgmq.cleanup.operation`.
+All three histograms suggest upper bounds in seconds of 0.005, 0.01, 0.025,
+0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5 and 10.
 
 Last poll, partitions, lag, buffer messages and bytes, and overdue topics are
 gauges. For each topic and group, `last_poll` shows the **largest** elapsed
@@ -155,6 +162,30 @@ backdating it by the time spent working. JDBC reads therefore share the
 caller's context with that span. Without a caller span each read can start
 a trace of its own.
 
+### What the Java agent adds
+
+Spans use the same attributes as operation duration, plus the batch count
+where applicable. Agent 2.33.1 also added `thread.name` and `thread.id`.
+Look for the JDBC span **`UPDATE jpgmq.heads`** under a publish. The same
+statement allocates offsets and inserts into the log.
+
+With JDBC instrumentation on and every trace sampled, one idle minute with
+one publisher, one consumer polling an empty partition, HikariCP and the
+default intervals produced **241 JDBC spans in 241 traces**. We saw 123
+poll queries, 102 spans on the reader thread with an empty statement,
+3 heartbeats and 13 cleanup calls including one report. jpgmq emitted no
+spans of its own during this minute. Counts depend on pool validation,
+polling, scheduling and other users of the database.
+
+For fewer idle traces, set `OTEL_TRACES_SAMPLER=parentbased_traceidratio`
+and choose a fraction with `OTEL_TRACES_SAMPLER_ARG` (for example `0.01`).
+This samples new roots, including other operations. It keeps the parent's
+decision for child spans. If you want no JDBC spans anywhere in the process,
+`OTEL_INSTRUMENTATION_JDBC_ENABLED=false` disables them, including the
+statements under publishes and commits.
+
+### Processing a message
+
 Processing belongs to your application, so you start its span. The context of
 the message is in its headers:
 
@@ -196,7 +227,10 @@ Headers travel with the message. Reading `record.headers` decodes them once
 per record. Each record has its own byte arrays. A recording poll span also
 reads headers for links, skipping consecutive copies of the same text.
 `HeaderGetter.keys` lists names in order, including duplicates. The last value
-of a name wins.
+of a name wins. A local backlog of 200,000 messages with 256-byte values
+and one shared trace per thousand messages read at 554–571 thousand
+messages/s with headers and 601–616 thousand without, with no SDK. With
+all traces sampled these rates were 548–563 and 607–612 thousand/s.
 
 `tracestate` and baggage add their own length if your propagators use them.
 Anyone who can read the topic can read baggage.
