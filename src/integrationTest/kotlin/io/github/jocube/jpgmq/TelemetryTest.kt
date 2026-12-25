@@ -814,6 +814,7 @@ internal class GlobalTelemetryTest : StorageFixture() {
 
 /** The same trips, with everything sampled. */
 internal open class TelemetryTripTest : TripTest() {
+    override val telemetryOverhead = true
     private val seen = Observed()
 
     @BeforeEach fun observe() {
