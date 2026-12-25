@@ -49,7 +49,7 @@ public class Consumer(
     private val initialPause = minOf(10_000_000L, maxPause)
     private var backoff = initialPause
 
-    private enum class Phase { NEW, OPEN, CLOSING, STOPPING, LEAVING, CLOSED }
+    private enum class Phase { NEW, OPEN, CLOSING, STOPPING, LEAVING }
     private enum class Callback { NONE, LISTENER, NESTED }
 
     // Protected by lock; phase is volatile for telemetry's unlocked close check.
@@ -115,10 +115,6 @@ public class Consumer(
         fun markLeaving(future: CompletableFuture<Unit>) {
             leaving = future
             phase = Phase.LEAVING
-        }
-
-        fun markClosed() {
-            phase = Phase.CLOSED
         }
 
         private fun shouldStartLeave(): Boolean = phase == Phase.STOPPING && owner == null
@@ -552,11 +548,7 @@ public class Consumer(
     }
 
     private fun startLeave() {
-        val future = submit {
-            try { subscription?.leave() } finally {
-                lock.withLock { admission.markClosed() }
-            }
-        }
+        val future = submit { subscription?.leave() }
         admission.markLeaving(future)
         worker.shutdown()
     }

@@ -46,13 +46,9 @@ internal class PollState {
 
     fun acceptFetched(
         records: ArrayDeque<ArrayDeque<ConsumerRecord>>?,
-        drop: Set<TopicPartition>,
         expired: ExpiredMessagesException?,
     ) {
-        if (records != null) {
-            buffered = records
-            if (drop.isNotEmpty()) buffered.removeAll { it.first().topicPartition in drop }
-        }
+        if (records != null) buffered = records
         page = if (buffered.isEmpty()) PageStatus.NONE else PageStatus.UNCHECKED
         if (page == PageStatus.NONE && expired != null) readFailure = expired
     }
@@ -429,7 +425,6 @@ internal class Consumption(
             if (page.rows > 0) rowCharge = (page.charge / page.rows).toInt()
             poll.acceptFetched(
                 records = if (page.rows > 0) page.records else null,
-                drop = if (notices != null) deadlines.keys else emptySet(),
                 expired = page.expired,
             )
             giveUp()
