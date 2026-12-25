@@ -118,9 +118,13 @@ the first covering row. Stop before every discontinuity, even in the
 middle of a result.
 A page is private to the worker until a successful handoff moves the
 delivered cursor. Only an acknowledgement or seek moves the durable cursor.
-Gap and head errors belong to that same handoff. Resetting the cursors
-also discards any staged error. After a rollback, expiry must be checked
-from the saved position, including the previously delivered prefix.
+Gap and head errors belong to that same handoff. A page discarded because
+of a gap moves neither fetched nor any compacted skip for any partition.
+Resetting the cursors also discards any staged error. Pausing clears only
+the staged error for that partition without resolving the gap, so resuming
+or transferring it reports the gap again until an explicit seek. After a
+rollback, expiry must be checked from the saved position, including the
+previously delivered prefix.
 
 See [poll and acknowledge](../consuming.md#poll-and-acknowledge) for the
 idle retry schedule. A continuous long poll at the default cap costs
@@ -267,7 +271,9 @@ that fits. For a partial suffix rewind the fetched boundary to one past
 the last kept offset. For an empty one rewind to C. Release, reset and seek discard affected pages.
 
 A retained page proves the interval through its fetched boundary, including
-any observed markers. Pausing neither changes this proof nor extends it.
+any observed markers, and pausing keeps any already-allowed compacted skip
+until resume while never advancing across an unresolved gap. Pausing neither
+changes this proof nor extends it.
 A forgotten marker beyond that interval implies a larger F. It cannot
 certify readiness there, and the next fetch checks D and H before crossing
 the boundary. During an abandoned read coalesce pause changes against the
