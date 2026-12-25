@@ -44,6 +44,24 @@ internal class PublisherFailureTest {
         }
     }
 
+    @Test fun `shared receipts expose independent exceptions even after interruption`() {
+        val work = Work()
+        val error = SQLException("checkout", "08006")
+        Thread.currentThread().interrupt()
+        val pending = assertThrows(PublishInterruptedException::class.java) { Receipt(work, 0, 1).await(null) }.pending!!
+        work.reject(error)
+        val first = assertThrows(PublicationException::class.java) { Receipt(work, 1, 1).await(null) }
+        val second = assertThrows(PublicationException::class.java) { Receipt(work, 2, 1).await(null) }
+        val late = assertThrows(ExecutionException::class.java) { pending.get(3, SECONDS) }.cause
+        first.addSuppressed(IllegalStateException("caller cleanup"))
+        assertEquals(3, setOf(first, second, late).size)
+        for (other in listOf(second, assertInstanceOf(PublicationException::class.java, late))) {
+            assertEquals(WriteOutcome.NOT_COMMITTED, other.outcome)
+            assertSame(error, other.cause)
+            assertTrue(other.suppressed.isEmpty())
+        }
+    }
+
     @Test fun `write failures lead with the cause and SQLSTATE`() {
         val failure = SQLException("Pool exhausted", "08006")
         for (error in listOf(PublicationException(WriteOutcome.UNKNOWN, failure), CommitException(WriteOutcome.UNKNOWN, failure))) {

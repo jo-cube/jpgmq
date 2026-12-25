@@ -48,15 +48,25 @@ internal class Receipt(private val work: Work, private val start: Int, private v
         else -> all.subList(start, start + size).toList()
     }
 
+    // A caller may add suppressed exceptions while unwinding. Only the
+    // underlying cause of a failed statement belongs to all its callers.
+    private fun failure(error: Throwable): PublicationException {
+        val rejected = error as PublicationException
+        return PublicationException(rejected.outcome, rejected.cause!!)
+    }
+
     fun await(operation: Telemetry.Publication?): List<PublishedRecord> = try {
         own(work.result.get())
     } catch (_: InterruptedException) {
         if (operation != null) work.result.whenComplete { _, failure -> operation.finish(failure) }
-        val pending = work.result.thenApply(::own)
+        val pending = work.result.handle { records, error ->
+            if (error != null) throw failure(error)
+            own(records)
+        }
         throw PublishInterruptedException(object : Future<List<PublishedRecord>> by pending {
             override fun cancel(mayInterruptIfRunning: Boolean) = false
         })
-    } catch (failure: ExecutionException) {
-        throw failure.cause!!
+    } catch (error: ExecutionException) {
+        throw failure(error.cause!!)
     }
 }

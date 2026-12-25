@@ -14,7 +14,8 @@ Share a `Publisher` across threads.
 `publish` starts immediately on free partitions. Calls waiting on this
 publisher for the same partitions can share a commit. They take no connections
 while queued and never wait for linger. Input checks happen before admission.
-Each call stays whole. A shared failure reaches everyone in that statement.
+Each call stays whole. Each caller gets its own exception with the shared
+cause if the statement fails.
 A later `publish` can overtake a `send`. Wait for its receipt if order matters.
 
 ## Publish with application data
