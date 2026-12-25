@@ -109,7 +109,7 @@ internal open class CompactReadTest : CompactFixture() {
             assertEquals("0", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${topic.id}"))
             reader.commit(batch)
             reader.snapshot()
-            assertTrue(reader.caughtUp(TopicPartition(topic, 0)))
+            assertTrue(reader.view.caughtUp(TopicPartition(topic, 0)))
         } finally { reader.leave() }
     }
 }
