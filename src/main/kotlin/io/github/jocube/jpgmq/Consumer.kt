@@ -40,16 +40,87 @@ public class Consumer(
     private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-heartbeat").factory())
     private var maintenance: CleanupRegistry.Handle? = null
     private var subscription: Consumption? = null
-    private var busy: Thread? = null
-    private var callback: Thread? = null
-    private var closing = false
+    private val admission = Admission()
     private var wake = false
-    private var leaveWhenIdle = false
-    private var leaving: CompletableFuture<Unit>? = null
     private var reading: CompletableFuture<Unit>? = null
     private val maxPause = minOf(config.fetchMaxWait.toNanos(), config.maxPollInterval.toNanos() / 3)
     private val initialPause = minOf(10_000_000L, maxPause)
     private var backoff = initialPause
+
+    private enum class Phase { NEW, OPEN, CLOSING, STOPPING, LEAVING, CLOSED }
+    private enum class Callback { NONE, LISTENER, NESTED }
+
+    // Protected by lock; phase is volatile for telemetry's unlocked close check.
+    private class Admission {
+        @Volatile var phase: Phase = Phase.NEW
+            private set
+        var owner: Thread? = null
+            private set
+        var callback: Callback = Callback.NONE
+        var leaving: CompletableFuture<Unit>? = null
+            private set
+
+        val isClosing: Boolean get() = phase >= Phase.CLOSING
+        val isLeaving: Boolean get() = phase >= Phase.LEAVING
+
+        fun open() {
+            check(!isClosing) { "Consumer closed." }
+            check(phase == Phase.NEW) { "Already subscribed." }
+            phase = Phase.OPEN
+        }
+
+        fun enter(current: Thread, nested: Boolean): Boolean {
+            if (owner === current && callback == Callback.LISTENER) {
+                check(nested) { "Cannot poll, subscribe or close inside a rebalance callback." }
+                callback = Callback.NESTED
+                return true
+            }
+            check(!isClosing) { "Consumer closed." }
+            check(owner == null) { "Concurrent consumer use. Only wakeup and close can run during another call." }
+            owner = current
+            return false
+        }
+
+        fun exit(nested: Boolean): Boolean {
+            if (nested) {
+                callback = Callback.LISTENER
+                return false
+            }
+            owner = null
+            return shouldStartLeave()
+        }
+
+        fun beginClose(current: Thread) {
+            check(owner !== current) { "Cannot close inside a consumer call or rebalance callback." }
+            if (phase < Phase.CLOSING) phase = Phase.CLOSING
+        }
+
+        fun beginCloseCallbacks(current: Thread): Boolean {
+            if (isLeaving) return false
+            owner = current
+            return true
+        }
+
+        fun endCloseCallbacks() {
+            owner = null
+        }
+
+        fun beginStopping(): Boolean {
+            if (phase < Phase.STOPPING) phase = Phase.STOPPING
+            return shouldStartLeave()
+        }
+
+        fun markLeaving(future: CompletableFuture<Unit>) {
+            leaving = future
+            phase = Phase.LEAVING
+        }
+
+        fun markClosed() {
+            phase = Phase.CLOSED
+        }
+
+        private fun shouldStartLeave(): Boolean = phase == Phase.STOPPING && owner == null
+    }
 
     /** Subscribe once. The first poll joins the group. */
     public fun subscribe(topic: Topic): Unit = subscribe(listOf(topic))
@@ -68,8 +139,7 @@ public class Consumer(
             "Subscribe to one or more distinct topics."
         }
         lock.withLock {
-            check(!closing) { "Consumer closed." }
-            check(subscription == null) { "Already subscribed." }
+            admission.open()
             val state = Consumption(dataSource, config, ordered, listener, telemetry = telemetry)
             subscription = state
             val interval = config.heartbeatInterval
@@ -101,7 +171,7 @@ public class Consumer(
         val state = subscribed()
         rested = 0
         val batch = try { read(state, if (timeout.isZero) null else started + timeout.toNanos()) } catch (error: Throwable) {
-            if (error !is WakeupException && error !is InterruptedException && !closing) {
+            if (error !is WakeupException && error !is InterruptedException && !admission.isClosing) {
                 telemetry?.failed(Call.POLL, System.nanoTime() - started - rested, error)
             }
             throw error
@@ -159,11 +229,11 @@ public class Consumer(
     // The outer call keeps exclusive admission. Only this thread can
     // enter a nested operation, and that operation cannot itself reenter.
     private fun notify(state: Consumption, event: Notice, closing: Boolean = false) {
-        callback = Thread.currentThread()
+        admission.callback = Callback.LISTENER
         lock.unlock()
         try { state.notify(event, closing) } finally {
             lock.lock()
-            callback = null
+            admission.callback = Callback.NONE
         }
     }
 
@@ -187,7 +257,7 @@ public class Consumer(
     }
 
     private fun checkPoll() {
-        check(!closing) { "Consumer closed." }
+        check(!admission.isClosing) { "Consumer closed." }
         if (Thread.interrupted()) throw InterruptedException()
         if (wake) {
             wake = false
@@ -387,24 +457,10 @@ public class Consumer(
 
     private inline fun <T> exclusive(nested: Boolean = false, action: () -> T): T {
         val current = Thread.currentThread()
-        val inside = lock.withLock {
-            if (callback === current) {
-                check(nested) { "Cannot poll, subscribe or close inside a rebalance callback." }
-                callback = null
-                true
-            } else {
-                check(!closing) { "Consumer closed." }
-                check(busy == null) { "Concurrent consumer use. Only wakeup and close can run during another call." }
-                busy = current
-                false
-            }
-        }
+        val inside = lock.withLock { admission.enter(current, nested) }
         try { return action() } finally {
             lock.withLock {
-                if (inside) callback = current else {
-                    busy = null
-                    if (leaveWhenIdle) startLeave()
-                }
+                if (admission.exit(inside)) startLeave()
                 changed.signalAll()
             }
         }
@@ -419,7 +475,7 @@ public class Consumer(
     }
 
     private fun submit(action: () -> Unit): CompletableFuture<Unit> {
-        check(leaving == null) { "Consumer closed." }
+        check(!admission.isLeaving) { "Consumer closed." }
         val future = CompletableFuture<Unit>()
         val caller = telemetry?.current()
         worker.execute {
@@ -444,20 +500,16 @@ public class Consumer(
         val end = System.nanoTime() + timeout.toNanos()
         var failure: Throwable? = null
         val done = lock.withLock {
-            check(busy !== Thread.currentThread() && callback !== Thread.currentThread()) {
-                "Cannot close inside a consumer call or rebalance callback."
-            }
-            closing = true
+            admission.beginClose(Thread.currentThread())
             maintenance?.stop()
             telemetry?.close()
             changed.signalAll()
             try {
-                while (busy != null) awaitClose(end)
+                while (admission.owner != null) awaitClose(end)
                 val state = subscription
-                if (leaving == null && state?.notices != null) {
-                    busy = Thread.currentThread()
+                if (state?.notices != null && admission.beginCloseCallbacks(Thread.currentThread())) {
                     try { failure = notifyClose(state, end) } finally {
-                        busy = null
+                        admission.endCloseCallbacks()
                         changed.signalAll()
                     }
                 }
@@ -466,10 +518,9 @@ public class Consumer(
                 // shutdown. The active call may still need the worker.
                 subscription?.stopping = true
                 heartbeats.shutdown()
-                leaveWhenIdle = true
-                if (busy == null) startLeave()
+                if (admission.beginStopping()) startLeave()
             }
-            checkNotNull(leaving)
+            checkNotNull(admission.leaving)
         }
         if (!worker.awaitTermination(end - System.nanoTime(), NANOSECONDS) ||
             !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
@@ -484,8 +535,12 @@ public class Consumer(
     }
 
     private fun startLeave() {
-        if (leaving != null) return
-        leaving = submit { subscription?.leave() }
+        val future = submit {
+            try { subscription?.leave() } finally {
+                lock.withLock { admission.markClosed() }
+            }
+        }
+        admission.markLeaving(future)
         worker.shutdown()
     }
 
@@ -499,7 +554,7 @@ public class Consumer(
         val check = submit {
             // A different closer can stop heartbeats while this caller
             // still waits. Only a queued leave retires this check.
-            if (lock.withLock { leaving == null }) {
+            if (lock.withLock { !admission.isLeaving }) {
                 state.applyPauses()
                 state.prepareClose()
             }
