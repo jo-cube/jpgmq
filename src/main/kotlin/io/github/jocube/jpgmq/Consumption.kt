@@ -16,6 +16,12 @@ public class ConsumerBatch internal constructor(
     override fun get(index: Int): ConsumerRecord = records[index]
 }
 
+internal sealed interface MembershipState {
+    data object NeverJoined : MembershipState
+    class Joined(val member: Member) : MembershipState
+    class Left(val previous: Member) : MembershipState
+}
+
 internal class DeliveryRun {
     var token: Any = Any()
         private set
@@ -55,10 +61,11 @@ internal class Consumption(
     private val heads = if (chunks.size > 1) ReadGroup(emptyList(), false) else null
     private var turn = 0
     private val source = TimedSource(source, config.requestTimeout)
-    @Volatile private var member: Member? = null
-    private var previous: Member? = null
+    @Volatile private var membership: MembershipState = MembershipState.NeverJoined
     @Volatile private var lastPoll = System.nanoTime()
     private val run = DeliveryRun()
+
+    private val currentMember: Member? get() = (membership as? MembershipState.Joined)?.member
     private val positions = mutableMapOf<TopicPartition, Cursor>()
     private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     private val pauses = Pauses(config.fetchMaxBytes)
@@ -138,7 +145,7 @@ internal class Consumption(
 
     private fun finishRelease() {
         if (releasing.isEmpty()) return
-        group.release(checkNotNull(member), releasing)
+        group.release(checkNotNull(currentMember), releasing)
         releasing = emptyMap()
     }
 
@@ -243,7 +250,7 @@ internal class Consumption(
     @Volatile var stopping = false
 
     fun heartbeat() {
-        val current = member ?: return
+        val current = currentMember ?: return
         // Trigger an assignment read even if renewal blocks or fails.
         recheck = true
         val deadline = lastPoll + config.maxPollInterval.toNanos()
@@ -251,14 +258,13 @@ internal class Consumption(
     }
 
     fun leave() {
-        val current = member ?: return
+        val current = currentMember ?: return
         retire(current)
         group.rebalance(current)
     }
 
     private fun retire(current: Member) {
-        previous = current
-        member = null
+        membership = MembershipState.Left(current)
         if (notices != null) for (p in positions.keys) notices.forget(p, true)
         pauses.clear()
         deadlines.clear()
@@ -299,7 +305,7 @@ internal class Consumption(
     // A queued read may have finished after its caller stopped waiting.
     // Check ownership without fetching, joining or extending the poll window.
     fun prepareClose() {
-        val current = member ?: return
+        val current = currentMember ?: return
         if (notices?.lost?.isEmpty() == true) run.allowBareCommit()
         val page = try {
             pending?.let { resolve(it, null) }
@@ -330,17 +336,21 @@ internal class Consumption(
             finishRelease()
             if (canDrain()) return
         }
-        if (member != null && late()) {
+        if (currentMember != null && late()) {
             leave()
             if (notices != null) return
         }
-        if (!continuation || member == null) {
+        if (!continuation || currentMember == null) {
             lastPoll = System.nanoTime()
             telemetry?.polling()
         }
         var balanced = false
         repeat(7) {
-            val current = member ?: group.join(previous).also { member = it; previous = null }
+            val current = when (val state = membership) {
+                is MembershipState.Joined -> state.member
+                is MembershipState.NeverJoined -> group.join(null).also { membership = MembershipState.Joined(it) }
+                is MembershipState.Left -> group.join(state.previous).also { membership = MembershipState.Joined(it) }
+            }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
             val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else
@@ -486,7 +496,7 @@ internal class Consumption(
                 batch.ends[p]?.takeIf { it.cursor === cursor }?.end ?: return@mapNotNull null
             if (target <= cursor.saved) null else Move(p, cursor.generation, cursor.saved, target)
         }
-        if (moves.isNotEmpty()) operation?.start().during { save(Change(checkNotNull(member), moves)) }
+        if (moves.isNotEmpty()) operation?.start().during { save(Change(checkNotNull(currentMember), moves)) }
         return moves.isNotEmpty()
     }
 
@@ -505,7 +515,7 @@ internal class Consumption(
             if (cursor.saved !in start until end) reject("Commit effects for $p in order, exactly once per batch.")
             Move(p, cursor.generation, cursor.saved, end)
         }
-        transaction(Change(checkNotNull(member), moves), action)
+        transaction(Change(checkNotNull(currentMember), moves), action)
     }
 
     private fun transaction(change: Change, action: (java.sql.Connection) -> Unit) {
@@ -540,7 +550,7 @@ internal class Consumption(
             Move(p, cursor.generation, cursor.saved, offset ?: cursor.saved, cursor.restarts)
         }
         val clean = positions.values.none { it.lastRecordEnd > it.saved }
-        val change = Change(checkNotNull(member), moves, seek = true, boundary = boundary)
+        val change = Change(checkNotNull(currentMember), moves, seek = true, boundary = boundary)
         if (action == null) save(change) else transaction(change, action)
         // A seek retires every batch. Replay outstanding deliveries on
         // other partitions, otherwise keep their proven suffixes.
