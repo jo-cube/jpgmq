@@ -135,6 +135,7 @@ internal class Consumption(
 
     val notices = listener?.let(::Notifications)
     private val compacted = topics.any { it.compacted }
+    val view = ConsumerView(compacted)
     private val group = Membership(source, config, topics)
     private val chunks = topics.chunked(TOPICS_PER_READ).let { groups -> groups.map { ReadGroup(it, groups.size == 1, compacted) } }
     private val byTopic = buildMap { for (chunk in chunks) for (topic in chunk.topics) put(topic, chunk) }
@@ -252,66 +253,27 @@ internal class Consumption(
         }
     }
 
-    private var assigned = emptySet<TopicPartition>()
-    private var progress = emptyMap<TopicPartition, Progress>()
-    private var paused = emptySet<TopicPartition>()
-    private var ready = emptySet<TopicPartition>()
-    private var compactCount = 0
-
     // Publish only at the application handoff. A timed-out read can still
     // be mutating positions while the caller inspects the previous result.
     fun snapshot() {
-        if (assigned != positions.keys) {
-            assigned = java.util.Set.copyOf(positions.keys)
-            compactCount = assigned.count { it.topic.compacted }
-            progress = positions.mapValues { Progress() }
-        }
-        for ((p, cursor) in positions) progress.getValue(p).publish(cursor)
+        view.publish(positions, pauses.partitions, poll.suppressesReadiness)
         telemetry?.positions(positions)
-        if (paused != pauses.partitions) paused = java.util.Set.copyOf(pauses.partitions)
-        if (compacted) ready = if (poll.suppressesReadiness) emptySet() else buildSet {
-            for ((p, cursor) in positions) {
-                val target = cursor.target ?: continue
-                if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.floor) add(p)
-            }
-        }
     }
 
-    fun assignment(): Set<TopicPartition> = assigned
-    fun paused(): Set<TopicPartition> = paused
-    fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }
-
-    // Only the caller updates this picture during an abandoned read.
-    // Coalesce changes, then apply them on the next serial handoff.
-    private var deferred = false
-
-    fun deferPause(selected: Collection<TopicPartition>, pause: Boolean) {
-        paused = java.util.Set.copyOf(if (pause) paused + selected else paused - selected.toSet())
-        deferred = true
-    }
+    fun caughtUp(partition: TopicPartition?): Boolean = view.caughtUp(partition)
 
     fun applyPauses() {
-        if (!deferred) return
-        deferred = false
-        for ((p, previous) in progress) {
-            if (positions[p] === previous.owner && (p in paused) != (p in pauses.partitions)) {
-                pause(listOf(p), p in paused)
-            }
-        }
-        paused = java.util.Set.copyOf(pauses.partitions)
+        view.applyDeferredPauses(positions, pauses.partitions, ::applyPause)
     }
 
     fun pause(selected: Collection<TopicPartition>, pause: Boolean) {
-        for (p in selected) {
-            val cursor = positions[p] ?: continue
-            if (pause) poll.pause(p, cursor, pauses) else poll.resume(p, pauses)
-            cursor.suppressed = pause || notices != null && p in deadlines
-        }
+        for (p in selected) applyPause(p, pause)
     }
 
-    fun caughtUp(partition: TopicPartition?): Boolean {
-        check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
-        return if (partition == null) compactCount != 0 && ready.size == compactCount else partition in ready
+    private fun applyPause(p: TopicPartition, pause: Boolean) {
+        val cursor = positions[p] ?: return
+        if (pause) poll.pause(p, cursor, pauses) else poll.resume(p, pauses)
+        cursor.suppressed = pause || notices != null && p in deadlines
     }
 
     @Volatile var stopping = false

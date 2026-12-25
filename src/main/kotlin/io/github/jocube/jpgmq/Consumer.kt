@@ -196,16 +196,16 @@ public class Consumer(
     }
 
     /** Last observed assignment, empty before joining. Inspection is local and does not prove continued ownership. */
-    public fun assignment(): Set<TopicPartition> = inspect { assignment() }
+    public fun assignment(): Set<TopicPartition> = inspect { view.assignment() }
 
     /** Local next delivery offset for an assigned partition. */
-    public fun position(partition: TopicPartition): Long = inspect { progress(partition).position }
+    public fun position(partition: TopicPartition): Long = inspect { view.progress(partition).position }
 
     /** Last observed durable next offset for an assigned partition. */
-    public fun committed(partition: TopicPartition): Long = inspect { progress(partition).saved }
+    public fun committed(partition: TopicPartition): Long = inspect { view.progress(partition).saved }
 
     /** Last observed head minus local position for an assigned partition. May include gaps or be negative after a seek. */
-    public fun currentLag(partition: TopicPartition): Long = inspect { progress(partition).lag }
+    public fun currentLag(partition: TopicPartition): Long = inspect { view.progress(partition).lag }
 
     /** Query retained starting offsets without joining or moving. Throws [SQLException] on database failure. */
     @Throws(SQLException::class)
@@ -247,12 +247,12 @@ public class Consumer(
     /** Resume local delivery. An unassigned partition throws [IllegalArgumentException]. */
     public fun resume(partitions: Collection<TopicPartition>): Unit = changePause(partitions, false)
     /** Snapshot of paused partitions. No database access. */
-    public fun paused(): Set<TopicPartition> = inspect { paused() }
+    public fun paused(): Set<TopicPartition> = inspect { view.paused() }
 
     private fun changePause(partitions: Collection<TopicPartition>, pause: Boolean): Unit = exclusive(nested = true) {
         val state = subscribed()
-        require(state.assignment().containsAll(partitions)) { "Pause and resume require assigned partitions." }
-        if (reading != null) state.deferPause(partitions, pause)
+        require(state.view.assignment().containsAll(partitions)) { "Pause and resume require assigned partitions." }
+        if (reading != null) state.view.deferPause(partitions, pause)
         else {
             state.pause(partitions, pause)
             state.snapshot()
@@ -263,13 +263,13 @@ public class Consumer(
      * True for an assigned compacted partition acknowledged through its initial target and last observed fold.
      * Requires a subscription including a compacted topic.
      */
-    public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { caughtUp(partition) }
+    public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { view.caughtUp(partition) }
 
     /**
      * True when at least one compacted partition is assigned and all assigned compacted partitions are caught up.
      * Requires a subscription including a compacted topic.
      */
-    public fun isCaughtUp(): Boolean = inspect { caughtUp(null) }
+    public fun isCaughtUp(): Boolean = inspect { view.caughtUp(null) }
 
     private fun <T> inspect(action: Consumption.() -> T): T = exclusive(nested = true) {
         subscribed().action()

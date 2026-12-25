@@ -20,6 +20,66 @@ internal class Progress {
     }
 }
 
+// Caller-visible snapshot published only at serial handoffs. During an abandoned
+// read the caller may coalesce pause changes here until the worker applies them.
+internal class ConsumerView(private val compacted: Boolean) {
+    private var assigned = emptySet<TopicPartition>()
+    private var progress = emptyMap<TopicPartition, Progress>()
+    private var paused = emptySet<TopicPartition>()
+    private var ready = emptySet<TopicPartition>()
+    private var compactCount = 0
+    private var deferred = false
+
+    fun assignment(): Set<TopicPartition> = assigned
+    fun paused(): Set<TopicPartition> = paused
+    fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }
+
+    fun caughtUp(partition: TopicPartition?): Boolean {
+        check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }
+        return if (partition == null) compactCount != 0 && ready.size == compactCount else partition in ready
+    }
+
+    fun publish(
+        positions: Map<TopicPartition, Cursor>,
+        pausedPartitions: Set<TopicPartition>,
+        readySuppressed: Boolean,
+    ) {
+        if (assigned != positions.keys) {
+            assigned = java.util.Set.copyOf(positions.keys)
+            compactCount = assigned.count { it.topic.compacted }
+            progress = positions.mapValues { Progress() }
+        }
+        for ((p, cursor) in positions) progress.getValue(p).publish(cursor)
+        if (paused != pausedPartitions) paused = java.util.Set.copyOf(pausedPartitions)
+        if (compacted) ready = if (readySuppressed) emptySet() else buildSet {
+            for ((p, cursor) in positions) {
+                val target = cursor.target ?: continue
+                if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.floor) add(p)
+            }
+        }
+    }
+
+    fun deferPause(selected: Collection<TopicPartition>, pause: Boolean) {
+        paused = java.util.Set.copyOf(if (pause) paused + selected else paused - selected.toSet())
+        deferred = true
+    }
+
+    fun applyDeferredPauses(
+        positions: Map<TopicPartition, Cursor>,
+        pausedPartitions: Set<TopicPartition>,
+        apply: (TopicPartition, Boolean) -> Unit,
+    ) {
+        if (!deferred) return
+        deferred = false
+        for ((p, previous) in progress) {
+            if (positions[p] === previous.owner && (p in paused) != (p in pausedPartitions)) {
+                apply(p, p in paused)
+            }
+        }
+        paused = java.util.Set.copyOf(pausedPartitions)
+    }
+}
+
 internal class Pauses(private val limit: Int) {
     val partitions = mutableSetOf<TopicPartition>()
     private class Held(val records: ArrayDeque<ConsumerRecord>, val charge: Long)
