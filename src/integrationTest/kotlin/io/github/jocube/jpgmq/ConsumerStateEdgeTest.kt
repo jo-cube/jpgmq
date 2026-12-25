@@ -38,37 +38,46 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
     }
 
     @Test fun `reset clears a compacted skip left by an abandoned fetch`() {
+        // Five topics place compact in a second read group so a post-reset read of group 0 does not rescan compact.
+        val others = (0 until 4).map { create(TopicConfig("skip-other-$it", 1)) }
         val compact = create(TopicConfig("skip-reset", 1) {
             cleanupPolicy = CleanupPolicy.COMPACT
             deleteRetention = ZERO
         })
         topic = compact
-        db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
+        publish(others[0], 2)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
             writer.publish(PublishRecord(compact, byteArrayOf(0), byteArrayOf(1)))
-            writer.publish(PublishRecord(compact, byteArrayOf(1), byteArrayOf(2)))
-            writer.publish(PublishRecord(compact, null, byteArrayOf(2)))
+            writer.publish(PublishRecord(compact, null, byteArrayOf(1)))
         }
+        db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
         rotate()
         repeat(3) { assertEquals(compact.id, maintain(source)) }
-        db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
+        db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
         val switcher = Switch(source)
         Consumer(switcher, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
-            c.subscribe(compact)
+            c.subscribe(others + compact)
+            val p0 = TopicPartition(others[0], 0)
+            val cp = TopicPartition(compact, 0)
             val b0 = c.poll(short)
-            assertEquals(listOf(0L), b0.map { it.offset })
+            assertEquals(listOf(p0 to 0L), b0.map { it.topicPartition to it.offset })
+            assertEquals(0L, c.position(cp))
+            c.pause(listOf(p0))
             val gate = FetchGate(source)
             switcher.next = gate
             try {
                 assertTrue(c.poll(Duration.ofNanos(1)).isEmpty())
                 gate.entered.pass()
             } finally { gate.proceed.countDown() }
-            // Rollback queues behind the abandoned fetch that recorded skipTo = 3, then resets.
+            // Rollback queues behind the abandoned fetch that recorded skipTo = 2 on compact, then resets.
             assertThrows(IllegalStateException::class.java) {
                 c.commit(b0) { throw IllegalStateException("roll back") }
             }
+            // Resume p0 so the next poll reads group 0 only and must not apply the stale skipTo on compact.
+            c.resume(listOf(p0))
             val replay = c.poll(short)
-            assertEquals(listOf(0L), replay.map { it.offset })
+            assertEquals(listOf(p0 to 0L), replay.map { it.topicPartition to it.offset })
+            assertEquals(0L, c.position(cp))
         }
     }
 
@@ -246,12 +255,18 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             val other = peer.join()
             c.poll(ZERO) // revokes announced partition and latches deadline
             peer.rebalance(other)
+            val beforeGens = listOf(0, 1).map {
+                scalar("SELECT generation FROM jpgmq.assignments WHERE topic_id=${t.id} AND partition_id=$it").toLong()
+            }
             db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
             events.clear()
-            c.poll(ZERO) // retires and fires lost
-            c.poll(ZERO) // rejoins and fires assigned
+            c.poll(ZERO) // retires, fires lost, rejoins and fires assigned
+            assertEquals(listOf("lost:1", "assigned:2"), events)
             assertEquals(2, c.assignment().size)
-            assertFalse(events.any { it.startsWith("revoked:") })
+            val afterGens = listOf(0, 1).map {
+                scalar("SELECT generation FROM jpgmq.assignments WHERE topic_id=${t.id} AND partition_id=$it").toLong()
+            }
+            assertEquals(beforeGens.map { it + 1 }, afterGens)
             c.commit()
             assertTrue(c.poll(ZERO).isNotEmpty())
             assertEquals(2, c.assignment().size)
@@ -348,40 +363,46 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val t = create(TopicConfig("recheck-fail", 1))
         publish(t, 4)
         val beat = CountDownLatch(1)
+        val releaseBeat = CountDownLatch(1)
         val switcher = Switch(source)
-        val watching = object : Intercept(source) {
+        switcher.sticky = object : Intercept(source) {
             override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                val r = statement.executeQuery()
-                if (statement.toString().contains("UPDATE jpgmq.members")) beat.countDown()
-                return r
+                if (statement.toString().contains("UPDATE jpgmq.members")) {
+                    beat.countDown()
+                    releaseBeat.pass()
+                }
+                return statement.executeQuery()
             }
         }
-        switcher.sticky = watching
-        Consumer(switcher, config {
-            maxPollRecords = 1
-            sessionTimeout = Duration.ofMillis(90)
-            maxPollInterval = Duration.ofSeconds(10)
-        }).use { c ->
-            c.subscribe(t)
-            assertEquals(listOf(0L), c.poll(short).map { it.offset })
-            beat.pass() // heartbeat ran and set recheck = true
-            val peer = Membership(source, config(), listOf(t))
-            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
-            val other = peer.join()
-            try {
-                // Fail the recheck fetch once.
-                switcher.sticky = null
-                switcher.next = object : Intercept(source) {
-                    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet =
-                        connection.createStatement().use { it.executeQuery("SELECT 1/0") }
+        try {
+            Consumer(switcher, config {
+                maxPollRecords = 1
+                sessionTimeout = Duration.ofMillis(300)
+                maxPollInterval = Duration.ofSeconds(10)
+            }).use { c ->
+                c.subscribe(t)
+                assertEquals(listOf(0L), c.poll(short).map { it.offset })
+                // Wait for the first heartbeat to set recheck = true, then hold it so no second heartbeat fires.
+                beat.pass()
+                val peer = Membership(source, config(), listOf(t))
+                db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                val other = peer.join()
+                try {
+                    switcher.next = object : Intercept(source) {
+                        override fun execute(connection: Connection, statement: PreparedStatement): ResultSet =
+                            connection.createStatement().use { it.executeQuery("SELECT 1/0") }
+                    }
+                    assertThrows(SQLException::class.java) { c.poll(ZERO) }
+                    // Immediately poll within the refreshed heartbeatInterval: must recheck DB, not drain offset 1 locally.
+                    assertTrue(c.poll(ZERO).isEmpty())
+                    assertTrue(c.assignment().isEmpty())
+                } finally {
+                    releaseBeat.countDown()
+                    peer.rebalance(other)
                 }
-                assertThrows(SQLException::class.java) { c.poll(ZERO) }
-                // The following poll must recheck PostgreSQL and see loss, not drain offset 1 locally.
-                assertTrue(c.poll(ZERO).isEmpty())
-                assertTrue(c.assignment().isEmpty())
-            } finally {
-                peer.rebalance(other)
             }
+        } finally {
+            releaseBeat.countDown()
         }
     }
 
@@ -478,6 +499,7 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         var committedInRevoke = false
         lateinit var consumer: Consumer
         val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) = Unit
             override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
                 consumer.commit()
                 committedInRevoke = true
