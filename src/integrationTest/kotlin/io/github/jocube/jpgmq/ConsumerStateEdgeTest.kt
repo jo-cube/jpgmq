@@ -591,6 +591,32 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         }
     }
 
+    @Test fun `close with a positive timeout stops a waiting poll immediately`() {
+        val t = create(TopicConfig("close-wake", 1))
+        val gate = FetchGate(source)
+        val switcher = Switch(source)
+        Consumer(switcher, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
+            c.subscribe(t)
+            assertTrue(c.poll(ZERO).isEmpty()) // join
+            switcher.next = gate
+            val polling = java.util.concurrent.FutureTask {
+                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(10)) }
+            }
+            Thread.startVirtualThread(polling)
+            try {
+                gate.entered.pass()
+                val closing = java.util.concurrent.FutureTask { c.close(Duration.ofSeconds(3)) }
+                Thread.startVirtualThread(closing)
+                // Close must enter CLOSING and wake poll before close's own 3 s timeout expires.
+                polling.get(1, java.util.concurrent.TimeUnit.SECONDS)
+                gate.proceed.countDown()
+                closing.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            } finally {
+                gate.proceed.countDown()
+            }
+        }
+    }
+
     private class Switch(private val source: DataSource) : DataSource by source {
         var next: DataSource? = null
         var sticky: DataSource? = null
