@@ -16,6 +16,25 @@ public class ConsumerBatch internal constructor(
     override fun get(index: Int): ConsumerRecord = records[index]
 }
 
+internal class DeliveryRun {
+    var token: Any = Any()
+        private set
+    var bareCommitAllowed: Boolean = true
+        private set
+
+    fun isCurrent(batch: ConsumerBatch): Boolean = batch.epoch === token
+
+    fun allowBareCommit() {
+        bareCommitAllowed = true
+    }
+
+    // Retire every issued batch token. Discarding unsaved records also forbids a bare commit() until a new delivery.
+    fun retire(discardedUnsaved: Boolean) {
+        token = Any()
+        if (discardedUnsaved) bareCommitAllowed = false
+    }
+}
+
 // Only the serial database worker mutates this state, except for the handoff to
 // the waiting thread, after fetch completed and before it admits any more work.
 internal class Consumption(
@@ -39,7 +58,7 @@ internal class Consumption(
     @Volatile private var member: Member? = null
     private var previous: Member? = null
     @Volatile private var lastPoll = System.nanoTime()
-    private var epoch: Any? = Any()
+    private val run = DeliveryRun()
     private val positions = mutableMapOf<TopicPartition, Cursor>()
     private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     private val pauses = Pauses(config.fetchMaxBytes)
@@ -108,7 +127,7 @@ internal class Consumption(
         }
         if (ready.isEmpty()) return
         releasing = ready.mapValues { positions.getValue(it.key).generation }
-        if (ready.keys.any { positions.getValue(it).let { c -> c.lastRecordEnd > c.saved } }) reset()
+        if (ready.keys.any { positions.getValue(it).let { c -> c.lastRecordEnd > c.saved } }) retireRun()
         for (p in ready.keys) {
             forget(p, notices != null && p !in notices.revoked)
         }
@@ -123,19 +142,34 @@ internal class Consumption(
         releasing = emptyMap()
     }
 
-    private fun reset() {
-        // Invalidate every token. Only dropped deliveries make a bare commit unsafe.
-        epoch = if (epoch == null || positions.values.any { it.lastRecordEnd > it.saved }) null else Any()
+    // Every token retirement goes through this transition:
+    // - full reset (scope == null): rewind every cursor and drop all buffered/held pages and staged errors;
+    // - clean seek (scope != null): replace sought cursors and drop their pages and staged errors, keeping proven suffixes elsewhere.
+    private fun retireRun(
+        scope: Set<TopicPartition>? = null,
+        discardedUnsaved: Boolean = positions.values.any { it.lastRecordEnd > it.saved },
+    ) {
+        run.retire(discardedUnsaved)
         readFailure = null
-        buffered.clear()
-        pauses.clearBuffers()
-        staged = false
-        for (cursor in positions.values) {
-            cursor.lastRecordEnd = cursor.saved
-            cursor.delivered = cursor.saved
-            cursor.fetched = cursor.saved
-            cursor.skipTo = 0
-            cursor.target = null
+        if (scope == null) {
+            buffered.clear()
+            pauses.clearBuffers()
+            staged = false
+            for (cursor in positions.values) {
+                cursor.lastRecordEnd = cursor.saved
+                cursor.delivered = cursor.saved
+                cursor.fetched = cursor.saved
+                cursor.skipTo = 0
+                cursor.target = null
+            }
+        } else {
+            buffered.removeAll { it.first().topicPartition in scope }
+            for (p in scope) {
+                val cursor = positions.getValue(p)
+                pauses.discard(p)
+                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head,
+                    suppressed = cursor.suppressed)
+            }
         }
     }
 
@@ -229,7 +263,7 @@ internal class Consumption(
         pauses.clear()
         deadlines.clear()
         releasing = emptyMap()
-        reset()
+        retireRun()
         positions.clear()
     }
 
@@ -266,20 +300,20 @@ internal class Consumption(
     // Check ownership without fetching, joining or extending the poll window.
     fun prepareClose() {
         val current = member ?: return
-        if (epoch == null && notices?.lost?.isEmpty() == true) epoch = Any()
+        if (notices?.lost?.isEmpty() == true) run.allowBareCommit()
         val page = try {
             pending?.let { resolve(it, null) }
             if (late()) null else source.borrow {
                 readPage(it, current, config.groupId, positions, ReadGroup(emptyList(), false), 0, 0)
             }
         } catch (error: Throwable) {
-            reset()
+            retireRun()
             for (p in positions.keys.toList()) forget(p, true)
             throw error
         }
         val gone = positions.filter { (p, old) -> changed(p, old, page) }
         if (gone.isNotEmpty()) {
-            reset()
+            retireRun()
             for (p in gone.keys) forget(p, true)
         }
     }
@@ -287,7 +321,7 @@ internal class Consumption(
     private fun late() = System.nanoTime() - lastPoll >= config.maxPollInterval.toNanos()
 
     fun fetch(continuation: Boolean = false) {
-        if (!continuation && epoch == null && notices?.lost?.isEmpty() == true) epoch = Any()
+        if (!continuation && notices?.lost?.isEmpty() == true) run.allowBareCommit()
         pending?.let { resolve(it, null) }
         finishRelease()
         if (notices != null && notices.lost.isNotEmpty()) return
@@ -335,7 +369,7 @@ internal class Consumption(
                 return@repeat
             }
             if (positions.any { (p, old) -> changed(p, old, page) }) {
-                reset()
+                retireRun()
                 val gone = positions.filter { (p, old) -> changed(p, old, page) }
                 for (p in gone.keys) forget(p, true)
                 if (notices != null) return
@@ -344,7 +378,7 @@ internal class Consumption(
             updateCursors(page, chunk)
             observe(page.announced)
             page.loss?.let {
-                reset()
+                retireRun()
                 readFailure = it
                 giveUp()
                 return
@@ -434,19 +468,19 @@ internal class Consumption(
             }
         }
         staged = false
-        val token = epoch ?: Any().also { epoch = it }
+        run.allowBareCommit()
         // Bind to this ownership, not just the partition. An old acknowledged
         // token may outlive a handover, a successor's seek and a return.
         val ends = buildMap {
             for ((p, cursor) in positions) if (cursor.delivered > cursor.saved) put(p, Delivery(cursor, cursor.delivered))
         }
-        return ConsumerBatch(records, token, ends, starts ?: emptyMap())
+        return ConsumerBatch(records, run.token, ends, starts ?: emptyMap())
     }
 
     /** False if there was nothing to save. */
     fun commit(batch: ConsumerBatch?, operation: Telemetry.Settlement? = null): Boolean {
         if (batch != null && batch.ends.isEmpty()) return false
-        if (epoch == null || batch != null && batch.epoch !== epoch) reject("Batch is no longer valid.")
+        if (!run.bareCommitAllowed || batch != null && !run.isCurrent(batch)) reject("Batch is no longer valid.")
         val moves = positions.mapNotNull { (p, cursor) ->
             val target = if (batch == null) cursor.delivered else
                 batch.ends[p]?.takeIf { it.cursor === cursor }?.end ?: return@mapNotNull null
@@ -457,7 +491,7 @@ internal class Consumption(
     }
 
     fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {
-        if (batch.epoch !== epoch || batch.isEmpty() && batch.starts.isEmpty()) reject("Expected a current batch with progress.")
+        if (!run.isCurrent(batch) || batch.isEmpty() && batch.starts.isEmpty()) reject("Expected a current batch with progress.")
         val starts = if (compacted) batch.starts else buildMap {
             for (record in batch) putIfAbsent(record.topicPartition, record.offset)
         }
@@ -485,7 +519,7 @@ internal class Consumption(
             }
         } catch (failure: Throwable) {
             if (committing) return resolve(change, failure)
-            reset()
+            retireRun()
             throw failure
         }
         accepted(change)
@@ -511,17 +545,9 @@ internal class Consumption(
         // A seek retires every batch. Replay outstanding deliveries on
         // other partitions, otherwise keep their proven suffixes.
         if (positions.any { (key, other) -> key !in selected && other.lastRecordEnd > other.saved }) {
-            reset()
+            retireRun()
         } else {
-            epoch = if (clean && epoch != null) Any() else null
-            readFailure = null
-            buffered.removeAll { it.first().topicPartition in selected }
-            for (p in selected) {
-                val cursor = positions.getValue(p)
-                pauses.discard(p)
-                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head,
-                    suppressed = cursor.suppressed)
-            }
+            retireRun(scope = selected, discardedUnsaved = !clean)
         }
     }
 
@@ -529,7 +555,7 @@ internal class Consumption(
         val accepted = try {
             source.borrow { change.apply(it) }
         } catch (rejected: CommitException) {
-            reset()
+            retireRun()
             throw rejected
         } catch (error: Throwable) {
             resolve(change, error)
@@ -549,7 +575,7 @@ internal class Consumption(
     }
 
     private fun reject(reason: String): Nothing {
-        reset()
+        retireRun()
         throw CommitException(WriteOutcome.NOT_COMMITTED, IllegalStateException(reason))
     }
 
@@ -558,7 +584,7 @@ internal class Consumption(
             source.borrow { change.recover(it) }
         } catch (error: Throwable) {
             pending = change
-            reset()
+            retireRun()
             if (failure != null && failure !== error) error.addSuppressed(failure)
             throw CommitException(WriteOutcome.UNKNOWN, error)
         }
@@ -576,7 +602,7 @@ internal class Consumption(
             val seen = saved.getValue(it.partition)
             change.stored(it, seen)
         }
-        if (failure == null || !stored || saved.size != change.moves.size) reset()
+        if (failure == null || !stored || saved.size != change.moves.size) retireRun()
         if (failure != null && !stored) {
             val unchanged = retained.isNotEmpty() && retained.all { saved.getValue(it.partition).position == it.saved }
             throw CommitException(if (unchanged) WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN, failure)
