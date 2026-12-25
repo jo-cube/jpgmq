@@ -97,8 +97,40 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         // A standby can lose the join itself. Never sample LATEST twice
         // on a live handle, even when there are no surviving positions.
         val earliest = previous != null || config.autoOffsetReset == AutoOffsetReset.EARLIEST
+        val pending = if (topics.size <= TOPICS_PER_READ) topics else {
+            val present = c.prepareStatement("SELECT DISTINCT topic_id FROM jpgmq.assignments WHERE group_id=?").use {
+                it.setLong(1, member.group)
+                it.executeQuery().use { r -> buildSet { while (r.next()) add(r.getLong(1)) } }
+            }
+            topics.filter { it.id !in present }
+        }
         var inserted = 0
-        for (chunk in topics.chunked(TOPICS_PER_READ)) {
+        // Topics that only read heads and floors touch no log leaves, so insert them in one statement.
+        val (direct, scanning) = if (pending.size <= TOPICS_PER_READ) emptyList<Topic>() to pending
+            else pending.partition { !earliest || it.compacted }
+        if (direct.isNotEmpty()) {
+            c.prepareStatement("""
+                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,started_at,start_target,eligible,restarts)
+                SELECT ?,h.topic_id,h.partition_id,
+                       CASE WHEN f.topic_id IS NOT NULL AND ? THEN f.expired_to ELSE h.next_offset END,
+                       f.compacted_to,
+                       CASE WHEN f.topic_id IS NOT NULL THEN h.next_offset END,
+                       CASE WHEN f.topic_id IS NOT NULL THEN ? END,
+                       CASE WHEN f.topic_id IS NOT NULL THEN 0::bigint END
+                FROM jpgmq.heads h LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+                WHERE h.topic_id=ANY(?::bigint[]) AND NOT EXISTS (
+                    SELECT FROM jpgmq.assignments WHERE group_id=? AND topic_id=h.topic_id
+                )
+            """).use {
+                it.setLong(1, member.group)
+                it.setBoolean(2, earliest)
+                it.setBoolean(3, earliest)
+                it.setObject(4, direct.map { t -> t.id }.toLongArray(), Types.ARRAY)
+                it.setLong(5, member.group)
+                inserted += it.executeUpdate()
+            }
+        }
+        for (chunk in scanning.chunked(TOPICS_PER_READ)) {
             val starts = chunk.joinToString(" UNION ALL ") { initialPositions(member.group, it, earliest) }
             c.createStatement().use {
                 inserted += it.executeUpdate("""
