@@ -154,7 +154,15 @@ internal open class TripTest : StorageFixture() {
      * a missing index or full table scan visibly exceeds the per-operation page budget.
      */
     private fun seedBackground() {
+        // Keep the explicit ANALYZE snapshots stable through the held transaction.
+        // Only ordinary tables (including log leaves) in this disposable database.
         db.execute("""
+            DO $$ DECLARE t regclass;
+            BEGIN
+                FOR t IN SELECT oid FROM pg_class WHERE relnamespace='jpgmq'::regnamespace AND relkind='r' LOOP
+                    EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled=false)', t);
+                END LOOP;
+            END $$;
             INSERT INTO jpgmq.heads(topic_id, partition_id, next_offset)
             SELECT 900000 + t, p, 0 FROM generate_series(1, 150) t, generate_series(0, 9) p;
             INSERT INTO jpgmq.groups(name)
