@@ -24,12 +24,13 @@ public fun interface ConsumerEffects {
 }
 
 /**
- * One caller at a time except for [wakeup] and [close]. Overlapping calls throw [IllegalStateException], except that a
- * rebalance listener thread may nest local inspections, offset queries, pause/resume, commit or seek (not [poll],
- * [subscribe] or [close]). After close, [wakeup] and repeated [close] remain allowed while other calls throw
- * [IllegalStateException]. Database work runs on a serial virtual thread, with independent heartbeats. Listener and
- * effects callbacks run on the calling thread and can propagate their own errors. Set finite pool and driver timeouts.
- * Inspecting a position or lag for an unassigned partition throws [IllegalArgumentException].
+ * Use a consumer from one thread at a time. Only [wakeup] and [close] may run concurrently; other overlapping calls
+ * throw [IllegalStateException]. Inside a rebalance listener callback, the same thread may call inspection methods,
+ * offset queries, [pause], [resume], commit, or seek, but not [poll], [subscribe], or [close]. After close, only
+ * [wakeup] and repeated [close] are allowed; all other calls throw [IllegalStateException]. Database work runs on one
+ * background thread while heartbeats renew the lease separately. Listener and effects callbacks run on the calling
+ * thread and propagate any error they throw. Configure finite pool and driver timeouts. Asking for the position or lag
+ * of an unassigned partition throws [IllegalArgumentException].
  */
 public class Consumer(
     private val dataSource: DataSource,
@@ -331,15 +332,16 @@ public class Consumer(
     }
 
     /**
-     * True for an assigned, rebuild-eligible compacted partition whose observed initial target and fold boundary have
-     * been delivered and acknowledged. Pending recovery or a staged read error suppresses readiness until a fresh read
-     * observes the bounds again. Requires a subscription including a compacted topic.
+     * True when [partition] is an assigned compacted partition whose state has been read from the beginning through
+     * the latest observed head and compaction point, with every delivered record acknowledged. Returns false after an
+     * arbitrary seek until [seekToBeginning] restarts the partition, or while a read error or unresolved commit is
+     * pending. Requires a subscription with at least one compacted topic.
      */
     public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { view.caughtUp(partition) }
 
     /**
-     * True when at least one compacted partition is assigned and every assigned compacted partition is caught up under
-     * the eligibility and observed-bound rules of [isCaughtUp]. Requires a subscription including a compacted topic.
+     * True when at least one compacted partition is assigned and every assigned compacted partition satisfies
+     * [isCaughtUp]. Requires a subscription with at least one compacted topic.
      */
     public fun isCaughtUp(): Boolean = inspect { view.caughtUp(null) }
 
@@ -358,9 +360,9 @@ public class Consumer(
     public fun commit(): Unit = save(null)
 
     /**
-     * Save through this batch including everything delivered before it, even if this batch is empty (when returned by a
-     * completed poll with cumulative ends). An empty batch from an interrupted wait or deferred callback carries no
-     * ends and is a local no-op. [CommitException] reports rejection or uncertainty.
+     * Save progress through this batch and everything delivered before it, even if this batch is empty. An empty batch
+     * returned because a poll timed out or deferred a rebalance callback carries no progress and does nothing.
+     * [CommitException] reports a rejected or uncertain write.
      */
     @Throws(CommitException::class)
     public fun commit(batch: ConsumerBatch): Unit = save(batch)
@@ -381,11 +383,12 @@ public class Consumer(
     }
 
     /**
-     * Run effects on this thread and save progress atomically for the partitions in this batch (or skips in a wholly
-     * empty advancing batch). Use each nonempty batch in delivery order; an ordinary empty batch without new skips is
-     * rejected before the block runs. Unlike plain [commit], other partitions' unpaid deliveries are not saved, so do
-     * not mix effects commits with plain empty commits. Block failures roll back and propagate. Database failures throw
-     * [SQLException], including [CommitException] for a failed or uncertain move.
+     * Run [block] on this thread and save progress in the same transaction for the partitions in [batch] (or
+     * partitions that advanced past compacted gaps in an empty batch). Pass each batch with progress in delivery
+     * order; an empty batch with no new progress is rejected before [block] runs. Unlike plain [commit], uncommitted
+     * records on other partitions are not saved here, so do not mix this method with plain empty commits. Errors
+     * thrown by [block] roll back and propagate. Database failures throw [SQLException], including [CommitException]
+     * when the write fails or its outcome is unknown.
      */
     @Throws(SQLException::class)
     public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
