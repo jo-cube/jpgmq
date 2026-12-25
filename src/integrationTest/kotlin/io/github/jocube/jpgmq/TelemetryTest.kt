@@ -200,7 +200,7 @@ internal class TelemetryTest : CompactFixture() {
 
     @Test fun `shared publish keeps each span and trace header and counts only its own records`() {
         val gate = Gate(source)
-        publisher(gate).use { p ->
+        publisher(gate) { maxInFlightPerPartition = 1 }.use { p ->
             try {
                 val first = pendingPublish { p.publish(message()) }
                 gate.entered.pass()

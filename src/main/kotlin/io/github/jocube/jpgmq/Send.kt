@@ -24,8 +24,10 @@ public class PublisherConfig @JvmOverloads constructor(
         public var traceHeaders: Boolean = true
         /** Participate in the automatic cleaner shared by this pool. */
         public var automaticCleanup: Boolean = true
-        /** Request cancellation per library statement after this many whole milliseconds. Excludes pool checkout. */
+        /** Limit partition waits and request cancellation per statement after this many whole milliseconds. Excludes checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
+        /** Maximum concurrent shared publish statements on one partition of this publisher. Must be positive. */
+        public var maxInFlightPerPartition: Int = 5
         /** How long the oldest send can gather peers before its batch becomes ready. */
         public var linger: Duration = Duration.ofMillis(5)
         /** Total charged bytes for queued and in-flight sends, including 64 bytes per record. */
@@ -40,6 +42,8 @@ public class PublisherConfig @JvmOverloads constructor(
 
     public val automaticCleanup: Boolean
     public val requestTimeout: Duration
+    /** Maximum concurrent shared publish statements per partition, including checkout and release. */
+    public val maxInFlightPerPartition: Int
     public val openTelemetry: OpenTelemetry?
     public val traceHeaders: Boolean
     public val linger: Duration
@@ -55,6 +59,8 @@ public class PublisherConfig @JvmOverloads constructor(
         traceHeaders = options.traceHeaders
         requestTimeout = options.requestTimeout
         requestTimeout.requestMillis()
+        maxInFlightPerPartition = options.maxInFlightPerPartition
+        require(maxInFlightPerPartition > 0) { "maxInFlightPerPartition must be positive." }
         linger = options.linger
         bufferMemory = options.bufferMemory
         maxBlock = options.maxBlock

@@ -13,17 +13,22 @@ internal class AdmissionTest : StorageFixture() {
         val count = 32
         val slots = 2
         oneSlot(source) { maximumPoolSize = slots; connectionTimeout = 15000 }.use { pool ->
-            Publisher(pool, PublisherConfig { automaticCleanup = false; maxBlock = Duration.ZERO }).use { p ->
+            Publisher(pool, PublisherConfig {
+                automaticCleanup = false
+                maxInFlightPerPartition = 1
+                maxBlock = Duration.ZERO
+            }).use { p ->
                 source.connection.use { gate ->
                     gate.autoCommit = false
                     gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads WHERE partition_id=0 FOR UPDATE") }
                     val results = List(count) { i ->
                         FutureTask { runCatching { p.publish(PublishRecord(topic, byteArrayOf(i.toByte()), partition = 0)) } }
                     }
-                    val callers = results.map { Thread.startVirtualThread(it) }
                     try {
                         val stats = pool.hikariPoolMXBean
-                        waitForBlocker(gate)
+                        val callers = results.mapIndexed { i, task ->
+                            Thread.startVirtualThread(task).also { if (i == 0) waitForBlocker(gate) }
+                        }
                         eventually { callers.all { it.state == Thread.State.WAITING } }
                         assertEquals(1, stats.activeConnections)
                         assertEquals(0, stats.threadsAwaitingConnection)

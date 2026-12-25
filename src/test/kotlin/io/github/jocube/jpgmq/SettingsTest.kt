@@ -28,6 +28,10 @@ class SettingsTest {
     }
 
     @Test fun `publishing limits follow the topic and pool`() {
+        assertEquals(5, PublisherConfig().maxInFlightPerPartition)
+        for (invalid in listOf(0, -1)) {
+            assertThrows(IllegalArgumentException::class.java) { PublisherConfig { maxInFlightPerPartition = invalid } }
+        }
         assertEquals(2, PublisherConfig().maxInFlightRequests)
         assertThrows(IllegalArgumentException::class.java) { PublisherConfig { maxInFlightRequests = 0 } }
         assertEquals(MIB, TopicConfig("t", 1).maxMessageBytes)

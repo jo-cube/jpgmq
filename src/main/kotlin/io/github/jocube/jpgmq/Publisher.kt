@@ -14,6 +14,7 @@ import java.util.function.BiConsumer
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.Condition
 import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
@@ -92,9 +93,9 @@ public class Publisher @JvmOverloads constructor(
     private val dataSource = TimedSource(dataSource, config.requestTimeout)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
-    private val running = mutableMapOf<TopicPartition, Immediate>()
-    private val waiting = linkedMapOf<Immediate, MutableSet<Immediate>?>()
-    private val reserved = mutableSetOf<TopicPartition>()
+    private val immediate = mutableSetOf<Immediate>()
+    private val groups = mutableMapOf<TopicPartition, Group>()
+
     private var callers = 0
     private var closing = false
     private val next = AtomicInteger()
@@ -154,53 +155,80 @@ public class Publisher @JvmOverloads constructor(
         return stored
     }
 
-    // Under lock: a call waits in one batch, runs as the owner of all its
-    // partitions, and is done when work.result settles (even during recycling).
+    // Reserve in admission order, before starting the workers. Only the tail
+    // can grow, even while it waits for a place or a connection.
+    private inner class Group {
+        var open: Immediate? = null
+        private var active = 0
+        private val waiting = linkedMapOf<Immediate, Condition>()
+
+        fun register(batch: Immediate) {
+            open = batch.takeIf { it.shareable }
+            if (active < config.maxInFlightPerPartition && waiting.isEmpty()) active++
+            else waiting[batch] = lock.newCondition()
+        }
+
+        fun enter(batch: Immediate, deadline: Long): Boolean = lock.withLock {
+            val turn = waiting[batch] ?: return !batch.work.result.isDone
+            while (!batch.work.result.isDone) {
+                val left = deadline - System.nanoTime()
+                if (left <= 0) throw TimeoutException("Partition busy for ${config.requestTimeout}.")
+                if (active < config.maxInFlightPerPartition && waiting.keys.first() === batch) {
+                    waiting.remove(batch)
+                    active++
+                    wakeNext()
+                    return true
+                }
+                turn.awaitNanos(left)
+            }
+            false
+        }
+
+        private fun wakeNext() {
+            if (active < config.maxInFlightPerPartition) waiting.values.firstOrNull()?.signal()
+        }
+
+        fun leave(batch: Immediate) {
+            if (open === batch) open = null
+            if (waiting.remove(batch) == null) active--
+            if (active == 0 && waiting.isEmpty()) groups.remove(batch.partition)
+            else wakeNext()
+        }
+
+        fun wakeAll() = waiting.values.forEach { it.signal() }
+    }
+
     private fun admit(call: Immediate): Receipt {
-        val busy = call.partitions.any { it in running || it in reserved }
-        if (busy) {
-            val tail = waiting.keys.lastOrNull { it.partitions == call.partitions }
-            if (tail != null && tail.canJoin(call)) return tail.join(call)
+        val group = call.partition?.let { groups.getOrPut(it) { Group() } }
+        val tail = group?.open
+        if (tail != null && call.shareable && !tail.work.result.isDone && tail.accepts(call.messages.size, call.bytes)) {
+            return tail.join(call)
         }
         val receipt = Receipt(call.work, 0, call.messages.size)
-        if (busy) {
-            // Only a multi-partition call can miss its turn on one head
-            // while waiting for another. Remember the writers it met.
-            waiting[call] = if (call.partitions.size == 1) null else call.partitions.mapNotNullTo(mutableSetOf(), running::get)
-        } else start(call)
+        immediate.add(call)
+        group?.register(call)
+        val deadline = System.nanoTime() + config.requestTimeout.toNanos()
+        try {
+            Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-publish").start {
+                try {
+                    if (group == null || group.enter(call, deadline)) execute(call, call.operation, group)
+                } catch (error: Throwable) {
+                    call.work.reject(error)
+                } finally {
+                    lock.withLock { finished(call, group) }
+                }
+            }
+        } catch (error: Throwable) {
+            finished(call, group)
+            call.work.reject(error)
+        }
         return receipt
     }
 
-    private fun start(batch: Immediate) {
-        try {
-            for (partition in batch.partitions) running[partition] = batch
-            Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-publish").start {
-                try { execute(batch, batch.operation, batch.sticky) } finally { finished(batch) }
-            }
-        } catch (error: Throwable) {
-            for (partition in batch.partitions) running.remove(partition)
-            batch.work.reject(error)
-        }
-    }
-
-    private fun finished(batch: Immediate) = lock.withLock {
-        for (partition in batch.partitions) running.remove(partition)
-        reserved.clear()
-        val iterator = waiting.iterator()
-        while (iterator.hasNext()) {
-            val (candidate, predecessors) = iterator.next()
-            predecessors?.remove(batch)
-            if (candidate.partitions.any { it in reserved }) continue
-            if (candidate.partitions.none { it in running }) {
-                iterator.remove()
-                start(candidate)
-            } else if (predecessors != null && predecessors.isEmpty()) {
-                // A fresh writer slipped in while a different head was busy.
-                // Let it finish but prevent endless alternating refills.
-                reserved.addAll(candidate.partitions)
-            }
-        }
-        if (closing && running.isEmpty()) changed.signalAll()
+    private fun finished(batch: Immediate, group: Group?) {
+        immediate.remove(batch)
+        group?.leave(batch)
+        if (closing && immediate.isEmpty()) changed.signalAll()
     }
 
     /**
@@ -233,13 +261,17 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    private fun execute(batch: Batch, operation: Telemetry.Publication?, sticky: Int? = null) {
+    private fun execute(batch: Batch, operation: Telemetry.Publication?, group: Group? = null) {
         val work = batch.work
         try {
             // Admission has handed the caller a result. Even attaching the context can fail.
             operation?.context.during {
-                val append = Append(batch.messages, next, sticky)
+                val prepared = if (group == null) Append(batch.messages, next, (batch as? Immediate)?.sticky) else null
                 dataSource.borrow { loan ->
+                    val append = prepared ?: run {
+                        lock.withLock { if (group?.open === batch) group.open = null }
+                        Append(batch.messages, next, (batch as Immediate).partition!!.partition)
+                    }
                     work.result.complete(append.execute(loan, work::execute, ::warn))
                 }
             }
@@ -445,13 +477,11 @@ public class Publisher @JvmOverloads constructor(
             telemetry?.close()
             sealAll()
             changed.signalAll()
-            while (running.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
+            while (immediate.isNotEmpty() || callers != 0 || executing.isNotEmpty() || queue.isNotEmpty()) {
                 if (left <= 0) {
                     val error = TimeoutException("Publisher still closing. Call close again to join remaining work.")
-                    running.values.forEach { it.work.reject(error) }
-                    waiting.keys.forEach { it.work.reject(error) }
-                    reserved.clear()
-                    waiting.clear()
+                    immediate.forEach { it.work.reject(error) }
+                    groups.values.forEach { it.wakeAll() }
                     executing.values.forEach { it.work.reject(error) }
                     queue.forEach { it.work.reject(error) }
                     queue.clear()

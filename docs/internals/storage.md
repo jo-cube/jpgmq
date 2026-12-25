@@ -36,32 +36,25 @@ and NUL are encoded before binding the text array. Topic creation and opening
 also return whether the server uses UTF8. On other encodings a non-ASCII
 header could still fail conversion, so that `publish` call executes alone.
 
-Each `publish` picks one rotating partition for its unrouted null keys.
-The publisher hashes keys once, before taking the lock. An immediate call
-can be waiting, running or done. The publisher lock protects scheduling.
-The shared result signals completion.
+Each immediate call hashes keys once and picks one rotating partition for
+its unrouted null keys. Multi-partition lists and calls too large to fit
+twice run independently. There is no reservation across heads.
 
-1. **Waiting.** If any required partition is busy, try the newest waiting
-   batch for exactly the same set. Never add a lock dependency. The sticky
-   choices must agree. Append a whole call only if the combined count
-   and actual bytes, including trace headers, fit 8,192 and 16 MiB.
-   Otherwise queue another batch. No waiting batch checks out a connection.
-2. **Running.** Free partitions go straight to a new virtual thread without
-   linger. On release, scan waiters in order, starting every eligible batch.
-   A call needing A and B lets B run while the original writer on A is
-   blocked. Once all writers it initially encountered have finished, reserve
-   its turn ahead of fresh refills. Otherwise alternating A and B could
-   keep it waiting forever. Disjoint writers continue.
-3. **Done.** A single result settles the whole statement. Each caller gets
-   its own consecutive slice in input order, including through the pending
-   future after interruption. A server rejection, lost reply or close
-   deadline applies to the whole statement. Never split and retry.
-   Keep the worker registered through loan release so close can join it.
+1. **Waiting.** Under the publisher lock, join a partition's open batch
+   if all 8,192-record and 16 MiB limits still hold. Otherwise start a new
+   batch. Its worker waits at most one request timeout for a place, without
+   a loan. Only the newest batch grows, through checkout.
+2. **Running.** Reserve up to `maxInFlightPerPartition` places on each
+   partition. Queue excess batches in admission order before starting
+   their workers. Only the oldest waiter can claim the next place, even
+   if newer workers run first. Seal under the lock after checkout and
+   before building the append.
+3. **Done.** Each receipt returns its own consecutive slice or a distinct
+   exception with the same cause, even after interruption. Track the worker
+   through release. Wake the next waiter when a place is available.
 
-These reservations are local to one publisher's immediate writes. A
-caller-owned transaction goes straight to PostgreSQL and retains its locks
-until transaction end. Other publishers and the send queue coordinate
-through the same database locks.
+Other publishers, caller-owned transactions and sends coordinate through
+PostgreSQL locks.
 
 For `send` there is one growing batch per topic. A replacement starts a new linger
 interval. Reaching a byte target queues a batch once. It can keep growing

@@ -16,6 +16,15 @@ timeout. jpgmq closes its loans. You close the pool.
 | Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
 
+A held partition can occupy up to `maxInFlightPerPartition` connections
+per publisher for shared `publish` statements (default 5). If transactions
+can hold partitions for a long time, set this below the pool size. Use
+1 for a pool of two. Allow separately for the holder itself, other
+publishers and sends. Multi-partition lists and calls over 4,096 records
+or 8 MiB can each take another connection, even on that partition.
+More places help overlap round trips to a distant database. Fewer let
+more calls gather into each shared statement.
+
 Reserve a second slot for overlapping cleanup or renewal, and a third for
 simultaneous foreground, heartbeat and cleanup requests. Schedule enough
 headroom for the longest transaction and pool queue. For tighter isolation
@@ -47,6 +56,17 @@ statement on a borrowed connection. It does not bound a complete call.
 A call may include a wait for a partition, several loans, recovery,
 callbacks or an earlier queued read. Bound each pool checkout, socket and
 application callback separately.
+
+An immediate batch can wait up to one `requestTimeout` for a place on
+its partition. An expired wait fails as `NOT_COMMITTED` before checkout.
+A late joiner inherits the remaining wait and can fail in less than a
+full `requestTimeout`. Then allow one pool checkout and one statement
+with its own timeout. The budget through a cancellation request is
+`2 × requestTimeout + checkout timeout`. With 30 s requests
+and 5 s checkout, allow 65 s plus scheduling, driver work and the
+cancellation and socket waits below.
+Independent lists skip the partition wait.
+
 A virtual thread calls JDBC `Statement.cancel()` through the pool wrapper.
 Simultaneous timeouts can open simultaneous cancel connections. Allow for
 that burst and check that your proxy forwards cancels. Before returning a
@@ -188,7 +208,7 @@ Durations use `java.time.Duration`. Kafka names indicate the closest match.
 `sessionTimeout`, `maxPollInterval` and `fetchMaxWait` take positive whole milliseconds up to
 one day. `linger` and `maxBlock` can be zero. [Compaction](compaction.md)
 explains topic duration constraints. The publisher settings below govern
-`send` except for telemetry, cleanup and the statement timeout.
+`send` except for telemetry, cleanup, `maxInFlightPerPartition` and `requestTimeout`.
 
 | Setting | Kafka | Default | Change when |
 |---|---|---|---|
@@ -215,7 +235,8 @@ explains topic duration constraints. The publisher settings below govern
 | batchSize | batch.size | 16 KiB | Raise the ready threshold for bursts. |
 | bufferMemory | buffer.memory | 32 MiB | Allow more queued sends or constrain memory. |
 | maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
-| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Allow more send topics to write concurrently when the pool has capacity. |
+| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Limit parallel send topics. |
+| maxInFlightPerPartition | — | 5 | Limit shared `publish` statements on each partition. Use a positive integer. |
 | automaticCleanup | — | true | Both PublisherConfig and ConsumerConfig participate by default. |
 | Maintenance passTarget | — | requestTimeout / 4 | Round down to at least 1 ms. Choose positive whole milliseconds up to requestTimeout. |
 | Maintenance interval | — | 5 s | Look for due topics more often for short retention. |

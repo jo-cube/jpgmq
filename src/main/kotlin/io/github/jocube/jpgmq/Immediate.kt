@@ -9,30 +9,28 @@ internal class Immediate(
     next: AtomicInteger,
     val operation: Telemetry.Publication?,
 ) : Batch(records.first().topic, records) {
-    var sticky: Int? = null
-        private set
-    val partitions = mutableSetOf<TopicPartition>()
-    private val shareable = topic.utf8 || records.none { message -> message.headers?.any { it.code > 127 } == true }
+    val sticky: Int?
+    val partition: TopicPartition?
+    // Header conversion can still fail on a non-UTF8 server. Isolate that call.
+    val shareable = topic.utf8 || records.none { message -> message.headers?.any { it.code > 127 } == true }
 
     init {
-        var previous = -1
+        var assigned: Int? = null
+        var first = -1
+        var single = true
         for (message in records) {
-            val partition = message.partition ?: sticky
-                ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { sticky = it }
-            if (partition != previous) partitions.add(TopicPartition(topic, partition))
-            previous = partition
+            val route = message.partition ?: assigned
+                ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { assigned = it }
+            if (first < 0) first = route else if (route != first) single = false
             bytes += message.bytes
         }
+        sticky = assigned
+        // A list larger than half a statement cannot join another of its size.
+        partition = if (single && accepts(records.size, bytes)) TopicPartition(topic, first) else null
     }
-
-    // Never widen the lock set. On a non-UTF8 server an otherwise valid
-    // header may fail character conversion, so keep that call on its own.
-    fun canJoin(call: Immediate): Boolean = shareable && call.shareable &&
-        (sticky == null || call.sticky == null || sticky == call.sticky) && accepts(call.messages.size, call.bytes)
 
     fun join(call: Immediate): Receipt {
         val receipt = Receipt(work, messages.size, call.messages.size)
-        if (sticky == null) sticky = call.sticky
         if (call.messages.size == 1) messages.add(call.messages.first()) else messages.addAll(call.messages)
         bytes += call.bytes
         return receipt
