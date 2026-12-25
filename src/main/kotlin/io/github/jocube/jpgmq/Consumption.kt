@@ -16,6 +16,86 @@ public class ConsumerBatch internal constructor(
     override fun get(index: Int): ConsumerRecord = records[index]
 }
 
+internal enum class PageStatus {
+    NONE,
+    UNCHECKED,
+    CHECKED,
+}
+
+internal class PollState {
+    var page: PageStatus = PageStatus.NONE
+        private set
+    var buffered: ArrayDeque<ArrayDeque<ConsumerRecord>> = ArrayDeque()
+        private set
+    var readFailure: SQLException? = null
+    var pending: Change? = null
+    var releasing: Map<TopicPartition, Long> = emptyMap()
+    @Volatile var recheck: Boolean = false
+    var checkedAt: Long = 0L
+
+    val hasRecords: Boolean get() = buffered.isNotEmpty()
+    val canDrainLocally: Boolean get() = page == PageStatus.CHECKED && !recheck && releasing.isEmpty()
+    val suppressesReadiness: Boolean get() = pending != null || readFailure != null
+
+    fun beginFetch() {
+        // A failed recheck must not make an old suffix locally deliverable.
+        page = PageStatus.UNCHECKED
+        recheck = false
+        checkedAt = System.nanoTime()
+    }
+
+    fun acceptFetched(
+        records: ArrayDeque<ArrayDeque<ConsumerRecord>>?,
+        drop: Set<TopicPartition>,
+        expired: ExpiredMessagesException?,
+    ) {
+        if (records != null) {
+            buffered = records
+            if (drop.isNotEmpty()) buffered.removeAll { it.first().topicPartition in drop }
+        }
+        page = if (buffered.isEmpty()) PageStatus.NONE else PageStatus.UNCHECKED
+        if (page == PageStatus.NONE && expired != null) readFailure = expired
+    }
+
+    fun markDelivered() {
+        page = if (buffered.isEmpty()) PageStatus.NONE else PageStatus.CHECKED
+    }
+
+    fun clearAll() {
+        readFailure = null
+        buffered.clear()
+        page = PageStatus.NONE
+    }
+
+    fun clearFor(partitions: Set<TopicPartition>, clearFailure: Boolean = false) {
+        if (clearFailure) readFailure = null
+        buffered.removeAll { it.first().topicPartition in partitions }
+        if (buffered.isEmpty() && page == PageStatus.CHECKED) page = PageStatus.NONE
+    }
+
+    fun clearExpiredFor(p: TopicPartition) {
+        if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
+    }
+
+    fun consumeFailure(): SQLException? {
+        val error = readFailure ?: return null
+        if (error is DataLossException) readFailure = null
+        return error
+    }
+
+    fun pause(p: TopicPartition, cursor: Cursor, pauses: Pauses) {
+        pauses.pause(p, cursor, buffered)
+        clearExpiredFor(p)
+        if (buffered.isEmpty() && page == PageStatus.CHECKED) page = PageStatus.NONE
+    }
+
+    fun resume(p: TopicPartition, pauses: Pauses) {
+        val wasEmpty = buffered.isEmpty()
+        pauses.resume(p, buffered)
+        if (wasEmpty && buffered.isNotEmpty() && page == PageStatus.NONE) page = PageStatus.CHECKED
+    }
+}
+
 internal sealed interface MembershipState {
     data object NeverJoined : MembershipState
     class Joined(val member: Member) : MembershipState
@@ -67,16 +147,10 @@ internal class Consumption(
 
     private val currentMember: Member? get() = (membership as? MembershipState.Joined)?.member
     private val positions = mutableMapOf<TopicPartition, Cursor>()
-    private var buffered = ArrayDeque<ArrayDeque<ConsumerRecord>>()
     private val pauses = Pauses(config.fetchMaxBytes)
     private var rowCharge = (64 * topics.first().rowLimit).takeIf { it <= config.fetchMaxBytes } ?: 64
-    private var checkedAt = 0L
-    @Volatile private var recheck = false
-    private var staged = false
-    private var readFailure: SQLException? = null
-    private var pending: Change? = null
+    private val poll = PollState()
     private val deadlines = mutableMapOf<TopicPartition, Long>()
-    private var releasing: Map<TopicPartition, Long> = emptyMap()
 
     // Stop delivery at observation, even with a partly drained local page.
     // A withdrawn announcement resumes from the delivered boundary.
@@ -93,9 +167,9 @@ internal class Consumption(
             cursor.skipTo = 0
             cursor.fetched = cursor.delivered
             cursor.target = null
-            if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
+            poll.clearExpiredFor(p)
         }
-        buffered.removeAll { it.first().topicPartition in announced }
+        poll.clearFor(announced)
     }
 
     fun notice(closing: Boolean = false): Notice? {
@@ -112,7 +186,7 @@ internal class Consumption(
 
     fun notify(which: Notice, closing: Boolean) {
         snapshot()
-        recheck = true
+        poll.recheck = true
         checkNotNull(notices).notify(which, giving(closing))
     }
 
@@ -126,14 +200,14 @@ internal class Consumption(
     // Notification is final even on failure. Open deliveries still
     // prevent release until acknowledged or the original deadline.
     private fun giveUp() {
-        if (deadlines.isEmpty() || releasing.isNotEmpty()) return
+        if (deadlines.isEmpty() || poll.releasing.isNotEmpty()) return
         val now = clock()
         val ready = deadlines.filter { (p, end) ->
             val cursor = positions.getValue(p)
             now - end >= 0 || (notices == null || p in notices.revoked) && cursor.lastRecordEnd <= cursor.saved
         }
         if (ready.isEmpty()) return
-        releasing = ready.mapValues { positions.getValue(it.key).generation }
+        poll.releasing = ready.mapValues { positions.getValue(it.key).generation }
         if (ready.keys.any { positions.getValue(it).let { c -> c.lastRecordEnd > c.saved } }) retireRun()
         for (p in ready.keys) {
             forget(p, notices != null && p !in notices.revoked)
@@ -144,9 +218,9 @@ internal class Consumption(
     }
 
     private fun finishRelease() {
-        if (releasing.isEmpty()) return
-        group.release(checkNotNull(currentMember), releasing)
-        releasing = emptyMap()
+        if (poll.releasing.isEmpty()) return
+        group.release(checkNotNull(currentMember), poll.releasing)
+        poll.releasing = emptyMap()
     }
 
     // Every token retirement goes through this transition:
@@ -157,11 +231,9 @@ internal class Consumption(
         discardedUnsaved: Boolean = positions.values.any { it.lastRecordEnd > it.saved },
     ) {
         run.retire(discardedUnsaved)
-        readFailure = null
         if (scope == null) {
-            buffered.clear()
+            poll.clearAll()
             pauses.clearBuffers()
-            staged = false
             for (cursor in positions.values) {
                 cursor.lastRecordEnd = cursor.saved
                 cursor.delivered = cursor.saved
@@ -170,7 +242,7 @@ internal class Consumption(
                 cursor.target = null
             }
         } else {
-            buffered.removeAll { it.first().topicPartition in scope }
+            poll.clearFor(scope, clearFailure = true)
             for (p in scope) {
                 val cursor = positions.getValue(p)
                 pauses.discard(p)
@@ -197,7 +269,7 @@ internal class Consumption(
         for ((p, cursor) in positions) progress.getValue(p).publish(cursor)
         telemetry?.positions(positions)
         if (paused != pauses.partitions) paused = java.util.Set.copyOf(pauses.partitions)
-        if (compacted) ready = if (pending != null || readFailure != null) emptySet() else buildSet {
+        if (compacted) ready = if (poll.suppressesReadiness) emptySet() else buildSet {
             for ((p, cursor) in positions) {
                 val target = cursor.target ?: continue
                 if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.floor) add(p)
@@ -232,12 +304,7 @@ internal class Consumption(
     fun pause(selected: Collection<TopicPartition>, pause: Boolean) {
         for (p in selected) {
             val cursor = positions[p] ?: continue
-            if (pause) {
-                pauses.pause(p, cursor, buffered)
-                if ((readFailure as? ExpiredMessagesException)?.topicPartition == p) readFailure = null
-            } else {
-                pauses.resume(p, buffered)
-            }
+            if (pause) poll.pause(p, cursor, pauses) else poll.resume(p, pauses)
             cursor.suppressed = pause || notices != null && p in deadlines
         }
     }
@@ -252,7 +319,7 @@ internal class Consumption(
     fun heartbeat() {
         val current = currentMember ?: return
         // Trigger an assignment read even if renewal blocks or fails.
-        recheck = true
+        poll.recheck = true
         val deadline = lastPoll + config.maxPollInterval.toNanos()
         if (deadline - System.nanoTime() > 0) group.heartbeat(current, deadline) { stopping }
     }
@@ -268,18 +335,18 @@ internal class Consumption(
         if (notices != null) for (p in positions.keys) notices.forget(p, true)
         pauses.clear()
         deadlines.clear()
-        releasing = emptyMap()
+        poll.releasing = emptyMap()
         retireRun()
         positions.clear()
     }
 
     // Called under the consumer lock, after any previous worker has finished.
     fun canDrain(): Boolean {
-        if (staged || buffered.isEmpty() || recheck || releasing.isNotEmpty()) return false
+        if (!poll.canDrainLocally) return false
         if (notice() != null) return false
         if (deadlines.any { (p, end) -> clock() - end >= 0 || positions.getValue(p).let { it.lastRecordEnd <= it.saved } }) return false
         val now = System.nanoTime()
-        if (now - checkedAt >= config.heartbeatInterval) return false
+        if (now - poll.checkedAt >= config.heartbeatInterval) return false
         lastPoll = now
         telemetry?.polling()
         return true
@@ -308,7 +375,7 @@ internal class Consumption(
         val current = currentMember ?: return
         if (notices?.lost?.isEmpty() == true) run.allowBareCommit()
         val page = try {
-            pending?.let { resolve(it, null) }
+            poll.pending?.let { resolve(it, null) }
             if (late()) null else source.borrow {
                 readPage(it, current, config.groupId, positions, ReadGroup(emptyList(), false), 0, 0)
             }
@@ -328,7 +395,7 @@ internal class Consumption(
 
     fun fetch(continuation: Boolean = false) {
         if (!continuation && notices?.lost?.isEmpty() == true) run.allowBareCommit()
-        pending?.let { resolve(it, null) }
+        poll.pending?.let { resolve(it, null) }
         finishRelease()
         if (notices != null && notices.lost.isNotEmpty()) return
         if (notices == null && deadlines.isNotEmpty()) {
@@ -353,12 +420,9 @@ internal class Consumption(
             }
             // Estimate physical rows independently of the exact SQL byte window.
             val budget = config.fetchMaxBytes
-            val limit = if (buffered.isNotEmpty() || readFailure != null) 0 else
+            val limit = if (poll.hasRecords || poll.readFailure != null) 0 else
                 minOf(16_384, 1 + (budget - 1) / rowCharge)
-            // A failed recheck must not make an old suffix locally deliverable.
-            staged = true
-            recheck = false
-            checkedAt = System.nanoTime()
+            poll.beginFetch()
             val chunk = when {
                 limit == 0 && heads != null -> heads
                 else -> nextGroup()
@@ -389,25 +453,24 @@ internal class Consumption(
             observe(page.announced)
             page.loss?.let {
                 retireRun()
-                readFailure = it
+                poll.readFailure = it
                 giveUp()
                 return
             }
             if (page.expired?.topicPartition?.topic?.compacted == true) {
-                readFailure = page.expired
+                poll.readFailure = page.expired
                 giveUp()
                 return
             }
             if (chunk !== heads && limit > 0) turn = (chunks.indexOf(chunk) + 1) % chunks.size
-            if (page.rows > 0) {
-                rowCharge = (page.charge / page.rows).toInt()
-                buffered = page.records
-                if (notices != null && deadlines.isNotEmpty()) buffered.removeAll { it.first().topicPartition in deadlines }
-            }
-            staged = buffered.isNotEmpty()
-            if (!staged && page.expired != null) readFailure = page.expired
+            if (page.rows > 0) rowCharge = (page.charge / page.rows).toInt()
+            poll.acceptFetched(
+                records = if (page.rows > 0) page.records else null,
+                drop = if (notices != null) deadlines.keys else emptySet(),
+                expired = page.expired,
+            )
             giveUp()
-            if (chunk === heads && limit > 0 && releasing.isEmpty() && nextGroup() !== heads) return@repeat
+            if (chunk === heads && limit > 0 && poll.releasing.isEmpty() && nextGroup() !== heads) return@repeat
             return
         }
         error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
@@ -441,10 +504,7 @@ internal class Consumption(
     fun deliver(): ConsumerBatch {
         // A timed-out fetch can finish before a seek. Only hand off an error
         // that still belongs to this position, just like a staged record.
-        readFailure?.let {
-            if (it is DataLossException) readFailure = null
-            throw it
-        }
+        poll.consumeFailure()?.let { throw it }
         val starts = if (compacted) mutableMapOf<TopicPartition, Long>() else null
         if (starts != null) {
             for ((p, cursor) in positions) {
@@ -453,15 +513,15 @@ internal class Consumption(
                     // A skip alone must not tie another partition's effects
                     // to this ownership. Still allow explicitly saving a
                     // wholly empty batch, as with a plain commit.
-                    if (buffered.isEmpty()) starts[p] = maxOf(cursor.saved, cursor.lastRecordEnd)
+                    if (!poll.hasRecords) starts[p] = maxOf(cursor.saved, cursor.lastRecordEnd)
                     cursor.delivered = cursor.skipTo
                 }
                 cursor.skipTo = 0
             }
         }
         val records = buildList {
-            while (size < config.maxPollRecords && buffered.isNotEmpty()) {
-                val partition = buffered.removeFirst()
+            while (size < config.maxPollRecords && poll.hasRecords) {
+                val partition = poll.buffered.removeFirst()
                 val p = partition.first().topicPartition
                 val cursor = positions.getValue(p)
                 starts?.putIfAbsent(p, maxOf(cursor.saved, cursor.lastRecordEnd))
@@ -470,14 +530,14 @@ internal class Consumption(
                     add(record)
                     cursor.delivered = record.offset + 1
                 }
-                if (partition.isNotEmpty()) buffered.addLast(partition)
+                if (partition.isNotEmpty()) poll.buffered.addLast(partition)
                 else cursor.delivered = cursor.fetched
                 cursor.lastRecordEnd = cursor.delivered
                 val chunk = byTopic.getValue(p.topic)
                 chunk.first = checkNotNull(chunk.index(p)) + 1
             }
         }
-        staged = false
+        poll.markDelivered()
         run.allowBareCommit()
         // Bind to this ownership, not just the partition. An old acknowledged
         // token may outlive a handover, a successor's seek and a return.
@@ -541,7 +601,7 @@ internal class Consumption(
         offset: Long? = null,
         action: ((java.sql.Connection) -> Unit)? = null,
     ) {
-        check(pending == null) { "Unresolved write. Poll before seeking." }
+        check(poll.pending == null) { "Unresolved write. Poll before seeking." }
         val selected = partitions.toSet()
         require(selected.isNotEmpty()) { "Seek requires at least one partition." }
         require(offset == null || offset >= 0) { "Negative position." }
@@ -593,12 +653,12 @@ internal class Consumption(
         val saved = try {
             source.borrow { change.recover(it) }
         } catch (error: Throwable) {
-            pending = change
+            poll.pending = change
             retireRun()
             if (failure != null && failure !== error) error.addSuppressed(failure)
             throw CommitException(WriteOutcome.UNKNOWN, error)
         }
-        pending = null
+        poll.pending = null
         for (move in change.moves) {
             val cursor = positions.getValue(move.partition)
             saved[move.partition]?.let {
