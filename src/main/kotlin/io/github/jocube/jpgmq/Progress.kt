@@ -30,6 +30,8 @@ internal class ConsumerView(private val compacted: Boolean) {
     private var compactCount = 0
     private var deferred = false
 
+    val hasDeferredPauses: Boolean get() = deferred
+
     fun assignment(): Set<TopicPartition> = assigned
     fun paused(): Set<TopicPartition> = paused
     fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }

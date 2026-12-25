@@ -263,6 +263,7 @@ internal class Consumption(
     fun caughtUp(partition: TopicPartition?): Boolean = view.caughtUp(partition)
 
     fun applyPauses() {
+        if (!view.hasDeferredPauses) return
         view.applyDeferredPauses(positions, pauses.partitions, ::applyPause)
     }
 
