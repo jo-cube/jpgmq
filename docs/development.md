@@ -20,6 +20,14 @@ For focused runs use `just postgres-up`, then
 `just postgres-down`, including on failure. Unit tests need only
 `./gradlew --offline test --warning-mode=fail`.
 
+To repeat a consumer state failure on the disposable stack, run
+`./gradlew --offline integrationTest --tests '*ConsumerStateTest' -PconsumerSeeds=29`.
+Use comma-separated integer seeds to extend the run. Each runs all six
+subscription and listener combinations. The failure prints the seed and
+numbered steps. To reduce it, keep the failing combination, remove whole
+scenarios first and then remove calls, preserving the token producer and
+any gates. Compare with the [state table](internals/consumer-states.md).
+
 Quote Kotlin and Java guide blocks verbatim from the standalone example
 or integration tests. `scripts/test_guides.py` allows a change of common
 indentation. Both source sets compile in `just verify`.

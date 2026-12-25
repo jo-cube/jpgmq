@@ -162,6 +162,7 @@ testing {
             targets.all {
                 testTask.configure {
                     shouldRunAfter(tasks.test)
+                    providers.gradleProperty("consumerSeeds").orNull?.let { systemProperty("consumerSeeds", it) }
                     // Database state is external to Gradle's inputs.
                     outputs.upToDateWhen { false }
                     testLogging {
