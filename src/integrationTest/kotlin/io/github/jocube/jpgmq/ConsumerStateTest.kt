@@ -24,18 +24,16 @@ internal class ConsumerStateTest : StorageFixture() {
         @JvmStatic fun sequences(): List<Arguments> = buildList {
             for (seed in System.getProperty("consumerSeeds", "29,83").split(',')) {
                 for (kind in listOf("time", "keys", "mixed")) {
-                    for (listen in listOf(false, true)) add(Arguments.of(seed.toLong(), kind, listen))
+                    for (listen in listOf(false, true)) {
+                        for (buffered in listOf(false, true)) add(Arguments.of(seed.toLong(), kind, listen, buffered))
+                    }
                 }
             }
         }
     }
 
-    private val config = ConsumerConfig("model") {
-        autoOffsetReset = AutoOffsetReset.EARLIEST
-        automaticCleanup = false
-        maxPollRecords = 1
-        fetchMaxBytes = 1
-    }
+    private lateinit var config: ConsumerConfig
+    private var buffered = false
     private lateinit var model: ConsumerStateModel
     private lateinit var reader: Consumer
     private lateinit var audit: Connection
@@ -71,12 +69,19 @@ internal class ConsumerStateTest : StorageFixture() {
         }
     }
 
-    @ParameterizedTest(name = "seed={0} {1} listener={2}")
+    @ParameterizedTest(name = "seed={0} {1} listener={2} buffered={3}")
     @MethodSource("sequences")
-    fun sequence(seed: Long, kind: String, listen: Boolean) {
-        val label = "seed=$seed $kind listener=$listen"
-        random = Random(seed xor kind.hashCode().toLong() xor if (listen) 256L else 0L)
+    fun sequence(seed: Long, kind: String, listen: Boolean, buffered: Boolean) {
+        val label = "seed=$seed $kind listener=$listen buffered=$buffered"
+        random = Random(seed xor kind.hashCode().toLong() xor (if (listen) 256L else 0L) xor if (buffered) 512L else 0L)
         listening = listen
+        this.buffered = buffered
+        config = ConsumerConfig("model") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            automaticCleanup = false
+            maxPollRecords = 1
+            fetchMaxBytes = if (buffered) MIB else 1
+        }
         val topics = buildList {
             if (kind != "keys") add(create(TopicConfig("orders", 1)))
             if (kind != "time") add(create(TopicConfig("prices", 1) {
@@ -84,7 +89,7 @@ internal class ConsumerStateTest : StorageFixture() {
                 deleteRetention = ZERO
             }))
         }
-        model = ConsumerStateModel(topics.map { History(TopicPartition(it, 0)) })
+        model = ConsumerStateModel(topics.map { History(TopicPartition(it, 0)) }, buffered = buffered)
         db.execute("CREATE TABLE effects(id int); UPDATE jpgmq.topics SET next_run='infinity'")
         oneSlot(source).use { loans ->
             pool = loans
@@ -247,7 +252,11 @@ internal class ConsumerStateTest : StorageFixture() {
 
     private fun pause(h: History, paused: Boolean) = step("pause ${h.p}=$paused") {
         if (paused) reader.pause(listOf(h.p)) else reader.resume(listOf(h.p))
-        h.paused = paused
+        model.pause(h, paused)
+    }
+
+    private fun drainBuffered() {
+        while (model.hasBuffered) poll()
     }
 
     private fun resumeAll() = parts.filter { it.paused }.forEach { pause(it, false) }
@@ -335,6 +344,7 @@ internal class ConsumerStateTest : StorageFixture() {
     private fun interruptions() {
         poll()
         val earlier = tokens.lastIndex
+        drainBuffered()
         val gate = FetchGate(pool)
         input.next = gate
         try {
@@ -456,7 +466,9 @@ internal class ConsumerStateTest : StorageFixture() {
 
     private fun membership() {
         for (lease in listOf(true, false).shuffled(random)) {
+            if (buffered) seek(Seek.BEGIN)
             poll()
+            if (lease) drainBuffered()
             step(if (lease) "expire lease" else "change server incarnation") {
                 val field = if (lease) "lease_until" else "server_started"
                 db.execute("UPDATE jpgmq.members SET $field='-infinity'")
@@ -503,6 +515,7 @@ internal class ConsumerStateTest : StorageFixture() {
         val one = setOf(h.p)
         seek(Seek.END, listOf(parts.first()))
         poll()
+        drainBuffered()
         val peer = Membership(source, config, all.map { it.topic })
         lateinit var member: Member
         step("request while the old snapshot is in flight") {
@@ -546,7 +559,8 @@ internal class ConsumerStateTest : StorageFixture() {
             topic = h.p.topic
             seek(Seek.END)
             seek(Seek.BEGIN, listOf(h))
-            poll() // leave offset zero outstanding when its history disappears
+            if (!buffered) poll() // leave offset zero outstanding when its history disappears
+            val gapStart = if (buffered) 0L else 1L
             step("clean ${h.p}") {
                 rotate()
                 if (topic.compacted) {
@@ -563,7 +577,7 @@ internal class ConsumerStateTest : StorageFixture() {
                 step("report gap ${h.p}") {
                     val error = assertThrows(ExpiredMessagesException::class.java) { reader.poll(ZERO) }
                     assertEquals(h.p, error.topicPartition)
-                    assertEquals(1L, error.from)
+                    assertEquals(gapStart, error.from)
                     assertEquals(HEAD, error.until)
                     h.reported.addAll(error.from until error.until)
                     parts.forEach { it.observed = false }
