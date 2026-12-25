@@ -11,7 +11,11 @@ import java.sql.SQLException
 import java.time.Duration
 import java.time.Duration.ZERO
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 
 internal class ConsumerStateEdgeTest : StorageFixture() {
@@ -576,22 +580,374 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             c.subscribe(t)
             assertTrue(c.poll(ZERO).isEmpty()) // join
             switcher.next = gate
-            val polling = java.util.concurrent.FutureTask {
+            val polling = FutureTask {
                 assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
             }
             Thread.startVirtualThread(polling)
             try {
                 gate.entered.pass()
-                val closing = java.util.concurrent.FutureTask { c.close(Duration.ofSeconds(30)) }
+                val closing = FutureTask { c.close(Duration.ofSeconds(30)) }
                 Thread.startVirtualThread(closing)
                 // Close must enter CLOSING and wake poll while the gated fetch is still blocked.
-                polling.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                polling.get(15, SECONDS)
                 assertFalse(closing.isDone)
                 gate.proceed.countDown()
-                closing.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                closing.get(15, SECONDS)
             } finally {
                 gate.proceed.countDown()
             }
+        }
+    }
+
+    @Test fun `close during a running poll still runs rebalance callbacks before leaving`() {
+        val t = create(TopicConfig("close-cb", 2))
+        val revoked = mutableSetOf<TopicPartition>()
+        val lost = mutableSetOf<TopicPartition>()
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) { revoked.addAll(partitions) }
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) { lost.addAll(partitions) }
+        }
+        val gate = FetchGate(source)
+        val switcher = Switch(source)
+        Consumer(switcher, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
+            c.subscribe(t, listener)
+            assertTrue(c.poll(ZERO).isEmpty())
+            val assigned = c.assignment()
+            assertEquals(2, assigned.size)
+            switcher.next = gate
+            val polling = FutureTask {
+                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
+            }
+            Thread.startVirtualThread(polling)
+            try {
+                gate.entered.pass()
+                val closing = FutureTask { c.close(Duration.ofSeconds(30)) }
+                Thread.startVirtualThread(closing)
+                polling.get(15, SECONDS)
+                gate.proceed.countDown()
+                closing.get(15, SECONDS)
+            } finally {
+                gate.proceed.countDown()
+            }
+            assertEquals(assigned, revoked)
+            assertTrue(lost.isEmpty())
+            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.members"))
+        }
+    }
+
+    @Test fun `timed-out close during a rebalance callback still lets the callback commit`() {
+        val t = create(TopicConfig("close-busy", 2))
+        publish(t, 2)
+        val inRevoke = CountDownLatch(1)
+        val proceedRevoke = CountDownLatch(1)
+        val commitError = AtomicReference<Throwable?>()
+        val revoked = mutableSetOf<TopicPartition>()
+        lateinit var consumer: Consumer
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                revoked.addAll(partitions)
+                inRevoke.countDown()
+                proceedRevoke.pass()
+                try { consumer.commit() } catch (e: Throwable) { commitError.set(e) }
+            }
+        }
+        val peer = Membership(source, config(), listOf(t))
+        var other: Member? = null
+        try {
+            Consumer(source, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
+                consumer = c
+                c.subscribe(t, listener)
+                assertEquals(1, c.poll(short).size)
+                assertEquals(1, c.poll(short).size)
+                other = peer.join()
+                val polling = FutureTask {
+                    assertThrows(IllegalStateException::class.java) { c.poll(ZERO) }
+                }
+                Thread.startVirtualThread(polling)
+                inRevoke.pass()
+                assertThrows(TimeoutException::class.java) { c.close(ZERO) }
+                proceedRevoke.countDown()
+                polling.get(15, SECONDS)
+                c.close(Duration.ofSeconds(15))
+            }
+            assertNull(commitError.get())
+            val partition = revoked.single()
+            assertEquals(
+                "1",
+                scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${t.id} AND partition_id=${partition.partition}"),
+            )
+        } finally {
+            proceedRevoke.countDown()
+            other?.let { peer.rebalance(it) }
+        }
+    }
+
+    @Test fun `read seeing a lost partition retires the old batch and buffered page`() {
+        val t = create(TopicConfig("lost-retire", 2))
+        publish(t, 4)
+        val beat = CountDownLatch(1)
+        val releaseBeat = CountDownLatch(1)
+        val switcher = Switch(source)
+        switcher.sticky = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if (statement.toString().contains("UPDATE jpgmq.members")) {
+                    beat.countDown()
+                    releaseBeat.pass()
+                }
+                return statement.executeQuery()
+            }
+        }
+        val lost = mutableSetOf<TopicPartition>()
+        var rejectedInLost = false
+        lateinit var consumer: Consumer
+        lateinit var staleBatch: ConsumerBatch
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                lost.addAll(partitions)
+                assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { consumer.commit(staleBatch) }.outcome)
+                rejectedInLost = true
+            }
+        }
+        try {
+            Consumer(switcher, config {
+                maxPollRecords = 1
+                sessionTimeout = Duration.ofMillis(600)
+                maxPollInterval = Duration.ofSeconds(10)
+            }).use { c ->
+                consumer = c
+                c.subscribe(t, listener)
+                val b0 = c.poll(short)
+                val b1 = c.poll(short)
+                val p0 = b0.single().topicPartition
+                val p1 = b1.single().topicPartition
+                staleBatch = b1
+                db.execute("UPDATE jpgmq.members SET lease_until=now() + interval '1 minute'")
+                beat.pass()
+                db.execute("UPDATE jpgmq.assignments SET member_id=NULL, generation=generation+1 WHERE topic_id=${t.id} AND partition_id=${p0.partition}")
+                val afterLoss = c.poll(ZERO)
+                assertEquals(setOf(p0), lost)
+                assertTrue(rejectedInLost)
+                assertEquals(listOf(p1 to 0L), afterLoss.map { it.topicPartition to it.offset })
+                assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit(b0) }.outcome)
+            }
+        } finally {
+            releaseBeat.countDown()
+        }
+    }
+
+    @Test fun `close seeing a lost partition retires the old batch before callbacks`() {
+        val t = create(TopicConfig("close-lost", 2))
+        publish(t, 2)
+        val lost = mutableSetOf<TopicPartition>()
+        val revoked = mutableSetOf<TopicPartition>()
+        var rejectedInLost = false
+        var rejectedInRevoked = false
+        lateinit var consumer: Consumer
+        lateinit var staleBatch: ConsumerBatch
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                lost.addAll(partitions)
+                assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { consumer.commit(staleBatch) }.outcome)
+                rejectedInLost = true
+            }
+
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                revoked.addAll(partitions)
+                assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { consumer.commit(staleBatch) }.outcome)
+                rejectedInRevoked = true
+            }
+        }
+        lateinit var p0: TopicPartition
+        lateinit var p1: TopicPartition
+        Consumer(source, config { maxPollRecords = 1 }).use { c ->
+            consumer = c
+            c.subscribe(t, listener)
+            val b0 = c.poll(short)
+            val b1 = c.poll(short)
+            p0 = b0.single().topicPartition
+            p1 = b1.single().topicPartition
+            staleBatch = b1
+            db.execute("UPDATE jpgmq.assignments SET member_id=NULL, generation=generation+1 WHERE topic_id=${t.id} AND partition_id=${p0.partition}")
+            c.close()
+        }
+        assertEquals(setOf(p0), lost)
+        assertEquals(setOf(p1), revoked)
+        assertTrue(rejectedInLost)
+        assertTrue(rejectedInRevoked)
+        assertEquals("0", scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${t.id} AND partition_id=${p1.partition}"))
+    }
+
+    @Test fun `bare commit is rejected in onPartitionsLost after losing unfinished work`() {
+        val t = create(TopicConfig("lost-bare", 1))
+        publish(t, 2)
+        var lostCalled = false
+        lateinit var consumer: Consumer
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                lostCalled = true
+                assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { consumer.commit() }.outcome)
+            }
+        }
+        val switcher = Switch(source)
+        Consumer(switcher, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
+            consumer = c
+            c.subscribe(t, listener)
+            assertEquals(listOf(0L), c.poll(short).map { it.offset })
+            db.execute("UPDATE jpgmq.assignments SET member_id=NULL, generation=generation+1 WHERE topic_id=${t.id}")
+            val gate = FetchGate(source)
+            switcher.next = gate
+            try {
+                assertTrue(c.poll(Duration.ofNanos(1)).isEmpty())
+                gate.entered.pass()
+            } finally {
+                gate.proceed.countDown()
+            }
+            c.poll(ZERO)
+            assertTrue(lostCalled)
+        }
+    }
+
+    @Test fun `local drain stops after one heartbeat interval when heartbeats hang`() {
+        val t = create(TopicConfig("drain-hb", 1))
+        publish(t, 5)
+        val beat = CountDownLatch(1)
+        val releaseBeat = CountDownLatch(1)
+        val switcher = Switch(source)
+        switcher.sticky = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if (statement.toString().contains("UPDATE jpgmq.members")) {
+                    beat.countDown()
+                    releaseBeat.pass()
+                }
+                return statement.executeQuery()
+            }
+        }
+        val peer = Membership(source, config(), listOf(t))
+        var other: Member? = null
+        try {
+            Consumer(switcher, config {
+                maxPollRecords = 1
+                sessionTimeout = Duration.ofMillis(300)
+                maxPollInterval = Duration.ofSeconds(10)
+            }).use { c ->
+                c.subscribe(t)
+                assertEquals(listOf(0L), c.poll(short).map { it.offset })
+                beat.pass()
+                // Run one fetch to clear recheck while leaving buffered records and the heartbeat thread hung.
+                assertEquals(1, c.poll(ZERO).size)
+                val checkedAt = System.nanoTime()
+                db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                other = peer.join()
+                val waitNanos = Duration.ofMillis(120).toNanos()
+                while (System.nanoTime() - checkedAt < waitNanos) Thread.sleep(5)
+                assertTrue(c.poll(ZERO).isEmpty())
+                assertTrue(c.assignment().isEmpty())
+            }
+        } finally {
+            releaseBeat.countDown()
+            other?.let { peer.rebalance(it) }
+        }
+    }
+
+    @Test fun `resuming a paused partition does not mark an abandoned fetch page checked`() {
+        val t = create(TopicConfig("resume-unchk", 2))
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(t, byteArrayOf(0), null, partition = 0))
+            for (i in 0 until 4) writer.publish(PublishRecord(t, byteArrayOf(i.toByte()), null, partition = 1))
+        }
+        val switcher = Switch(source)
+        val peer = Membership(source, config(), listOf(t))
+        var other: Member? = null
+        try {
+            Consumer(switcher, config { maxPollRecords = 1 }).use { c ->
+                c.subscribe(t)
+                val b0 = c.poll(short)
+                val p0 = b0.single().topicPartition
+                assertEquals(0, p0.partition)
+                val p1 = TopicPartition(t, 1)
+                c.pause(listOf(p1))
+                Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                    writer.publish(PublishRecord(t, byteArrayOf(1), null, partition = 0))
+                    writer.publish(PublishRecord(t, byteArrayOf(2), null, partition = 0))
+                }
+                val gate = FetchGate(source)
+                switcher.next = gate
+                try {
+                    assertTrue(c.poll(Duration.ofNanos(1)).isEmpty())
+                    gate.entered.pass()
+                    c.resume(listOf(p1))
+                    db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                    other = peer.join()
+                } finally {
+                    gate.proceed.countDown()
+                }
+                assertTrue(c.poll(ZERO).isEmpty())
+                assertTrue(c.assignment().isEmpty())
+            }
+        } finally {
+            other?.let { peer.rebalance(it) }
+        }
+    }
+
+    @Test fun `records fetched alongside a gap on another partition are delivered before the gap`() {
+        val t = create(TopicConfig("gap-order", 2))
+        db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
+        Consumer(source, config { maxPollRecords = 1 }).use { c ->
+            c.subscribe(t)
+            assertTrue(c.poll(ZERO).isEmpty())
+            publish(t, 2)
+            db.execute("DELETE FROM jpgmq.log_${t.id} WHERE partition_id=1")
+            val p0 = TopicPartition(t, 0)
+            val p1 = TopicPartition(t, 1)
+            assertEquals(listOf(p0 to 0L), c.poll(ZERO).map { it.topicPartition to it.offset })
+            assertEquals(listOf(p0 to 1L), c.poll(ZERO).map { it.topicPartition to it.offset })
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(p1, gap.topicPartition)
+            assertEquals(0L, gap.from)
+            assertEquals(2L, gap.until)
+        }
+    }
+
+    @Test fun `resuming inside a rebalance callback still rechecks membership before draining`() {
+        val t = create(TopicConfig("notify-chk", 2))
+        publish(t, 4)
+        val peer = Membership(source, config(), listOf(t))
+        var other: Member? = null
+        val lost = mutableSetOf<TopicPartition>()
+        lateinit var kept: TopicPartition
+        var triggered = false
+        lateinit var consumer: Consumer
+        val listener = object : ConsumerRebalanceListener {
+            override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                if (triggered) return
+                triggered = true
+                val revoked = partitions.single()
+                kept = TopicPartition(t, 1 - revoked.partition)
+                consumer.resume(listOf(kept))
+                db.execute("UPDATE jpgmq.members SET lease_until='-infinity' WHERE member_id<>'${other!!.id}'")
+                peer.rebalance()
+                throw IllegalStateException("stop callback")
+            }
+
+            override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                lost.addAll(partitions)
+            }
+        }
+        try {
+            Consumer(source, config { maxPollRecords = 1 }).use { c ->
+                consumer = c
+                c.subscribe(t, listener)
+                assertEquals(1, c.poll(short).size)
+                assertEquals(1, c.poll(short).size)
+                c.pause(c.assignment())
+                other = peer.join()
+                assertThrows(IllegalStateException::class.java) { c.poll(ZERO) }
+                assertTrue(c.poll(ZERO).isEmpty())
+                assertTrue(c.assignment().isEmpty())
+                assertTrue(kept in lost)
+            }
+        } finally {
+            other?.let { peer.rebalance(it) }
         }
     }
 
