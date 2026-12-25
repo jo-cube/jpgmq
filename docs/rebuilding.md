@@ -53,7 +53,9 @@ For arbitrary bytes use a key with content equality, such as a hex string.
 A partition qualifies once every delivery is acknowledged and the local
 position has reached both the initial head and the last observed compaction
 boundary. A later read can raise that boundary. This proves a snapshot per
-partition. Writes can already be ahead, and an isolated member can miss a
+partition if every saved delivery was applied. A plain commit of a
+later batch, even an empty one, can make a reader appear ready with
+missing state. Writes can already be ahead, and an isolated member can miss a
 takeover until its next membership check. Use fenced database writes for
 authoritative decisions.
 
@@ -82,7 +84,9 @@ Grant the reader SELECT, INSERT, UPDATE and DELETE. Apply nonempty batches
 in order in a [commit block](consuming.md#saving-results-with-the-acknowledgement).
 Upsert each non-null value by `(part, k)` and delete the row for a null value.
 On a gap stop serving and clear the affected partition in the same transaction
-that resets its position.
+that resets its position. Do not seek over the gap to preserve the
+table. This can both skip earlier unprocessed records and leave a stale
+value for a forgotten delete marker.
 
 ```kotlin
 reader.seekToBeginning(gap.topicPartition) { db ->

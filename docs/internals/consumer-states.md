@@ -2,7 +2,9 @@
 
 Read the three parts of this table together. A handle admits a call, the
 poll determines what is visible, and each partition determines what can
-move. The [protocol](consuming.md) explains the SQL and lock ordering.
+move. Use Closing/Closed before Busy and Busy before Open/New. Poll rows
+describe stages and obligations that can overlap. For example, an abandoned
+read can be resolving a write. The [protocol](consuming.md) explains the SQL and lock ordering.
 
 | Scope and state | Evidence today | Entry and exit |
 |---|---|---|
@@ -11,15 +13,15 @@ move. The [protocol](consuming.md) explains the SQL and lock ordering.
 | Handle · Busy | `busy` owns admission | Return or throw → New/Open unless closing. A listener lends its thread one nested call at a time via `callback`. |
 | Handle · Closing | `closing`, possibly still busy | Close signals poll and waits for user code. Check ownership for listeners. Even on timeout set `stopping` and `leaveWhenIdle`. Last caller queues one `leaving` future. |
 | Handle · Closed | Leave finished, executors and cleanup stopped | Terminal, including failed leave. Further close waits on the same result. |
-| Poll · Idle | No outstanding read or required recovery | First read joins (`member` null, `previous` identifies a retired join). A checked buffer can deliver locally. |
+| Poll · Idle | No read, check, handoff or recovery due | First read joins (`member` null, `previous` identifies a retired join). A checked buffer can deliver locally. |
 | Poll · Reading | `reading` future, even if done | Submit fetch. Timeout, wake or interrupt can leave it here. Next poll awaits it, including any error, then checks ownership again before delivery. |
 | Poll · Checking | `staged`, `recheck`, old check, notice or transfer due | Revalidate before draining. Retry `releasing` generations before reading. Notify lost → revoked → assigned, refetch after each. A repeated or earlier stage ends this poll empty. |
 | Poll · Handoff | Caller owns completed read | Throw `readFailure` or hand out skips and records, then publish a snapshot. A quiet timed poll may wait and loop. |
 | Poll · Unresolved | `pending` change after failed recovery | Poll fences it before reading. Retry failure stays here. Success resets to recovered positions. Listener close also tries recovery. |
 | Partition · Absent | No local cursor | Join or acquisition loads assignment generation, saved offset K and rebuild bounds. Database ownership can already differ from this picture. |
-| Partition · Active | Cursor in `positions` | Fetch ahead, deliver at C, acknowledge to K. Loss resets the run and removes lost cursors. |
+| Partition · Active | Cursor in `positions`, neither paused nor giving up | Fetch ahead, deliver at C, acknowledge to K. Loss resets the run and removes lost cursors. |
 | Partition · Paused | In `pauses`, possibly a held suffix | Pause/resume locally. Defer during Reading, apply only to the same owner. Still checks membership. |
-| Partition · Giving up | `next_member_id` observed, `deadlines` entry | Drop suffix and freeze. Can also be paused. Withdrawal can resume without a listener. Poll releases after revoke (if applicable) and settlement, or forces reset for unpaid work at deadline. Absent locally even if release needs retry. |
+| Partition · Giving up | `next_member_id` observed, `deadlines` entry | Drop suffix and freeze. Can also be paused. Withdrawal can resume without a listener. Poll releases after revoke (if applicable) and settlement, or forces reset for unsaved work at deadline. Absent locally even if release needs retry. |
 
 ## Apply admission first
 
@@ -27,8 +29,9 @@ Ordinary calls return Unit unless a result is listed. Rejection here is
 local, preserves batches and throws IllegalStateException.
 
 * New permits subscribe, offset queries, wakeup and close. Open permits all
-  except resubscription. Empty or duplicate subscriptions are illegal
-  arguments. Subscribe schedules renewal and optionally cleanup, no join.
+  except resubscription. Empty lists and repeated topic IDs throw
+  IllegalArgumentException before the subscription check. Subscribe
+  schedules renewal and optionally cleanup. It does not join.
 * Busy, Closing and Closed refuse ordinary calls. Only the listener thread
   can inspect, query, pause/resume, commit or seek, even during close.
   An effects block cannot nest these. A caller cannot close inside its own call.
@@ -40,8 +43,10 @@ local, preserves batches and throws IllegalStateException.
   then revokes remaining known owners. Leave uses SQL if joined. Timeout
   or interruption can skip callbacks, never preempts one already running,
   and calls for another close. A close can throw callback, check or leave
-  errors. A failed leave relies on lease expiry. Negative waits are illegal
-  arguments and overflowing nanoseconds throw ArithmeticException.
+  errors, TimeoutException or InterruptedException. A failed leave relies
+  on lease expiry. Negative poll or close
+  waits throw IllegalArgumentException and overflowing nanoseconds throw
+  ArithmeticException.
 
 ## Then apply the call
 
@@ -64,21 +69,24 @@ a snapshot even on failure. Local calls see the last published picture.
 
 ### What survives
 
-* A completed poll includes **all** outstanding ends even if empty. A
+* A completed delivery includes **all** outstanding ends even if empty. A
   timeout while waiting for SQL or a callback order stop returns no ends.
   Empty skips alone need no acknowledgement. Without moves, plain commits
   use no SQL. Otherwise writes check member, generation and K atomically.
 * Rejection (even local token rejection), transaction rollback, forced
-  release of unsaved work, loss and DataLossException reset all deliveries to K, drop
-  pages and staged errors and retire tokens. A block error escapes unchanged.
+  release of unsaved work, loss and DataLossException reset all deliveries
+  to K, drop pages and staged errors and retire tokens. A block error
+  escapes unchanged.
   CommitException reports NOT_COMMITTED or UNKNOWN. A lost reply triggers
   SQL recovery. Proof of success can preserve the run, partial ownership
-  resets it. UNKNOWN need not mean a fence is still pending.
+  resets it. UNKNOWN need not mean a fence is still pending. With a
+  pending fence, seek is blocked and old tokens stay retired. A bare
+  commit still follows the unsafe check and cannot advance K.
 * Discarding unsaved records makes bare commit unsafe (`epoch == null`).
   Delivery restores it, even empty. With a listener a non-continuation
   fetch or close check can restore it earlier if no loss notice waits.
   Old tokens never revive. A plain commit cannot save a private page.
-* Transport failure alone preserves deliveries. ExpiredMessagesException
+* Read transport failure alone preserves deliveries. ExpiredMessagesException
   preserves earlier tokens and can repeat until reset, pause or transfer.
   A head violation resets and is consumed on throw. A failed assignment
   callback retries. Loss and revocation are consumed before entry.
@@ -86,6 +94,11 @@ a snapshot even on failure. Local calls see the last published picture.
   the observed fold, and K through the last real delivery. Pending recovery
   or a staged read error suppresses all readiness. Reset clears observed
   targets. A new read can restore or withdraw readiness.
+* Reads check membership, writes check the affected owners. A buffered suffix can
+  miss takeover until a heartbeat or the independent check deadline.
+  Lease expiry stops a database read, but the old owner can still write
+  until removal or a server change. Any changed generation or K at read
+  invalidates the run. A recovered fence installs its own generation first.
 
 ### Combinations ruled out
 

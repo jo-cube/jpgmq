@@ -31,9 +31,11 @@ Keep polling, even with every partition paused. Use a
 ## Joining a group
 
 Subscribe once with a topic or a nonempty collection of distinct topics.
+To change the subscription, close this handle and create another. There
+is no manual assignment or unsubscribe step.
 The consumer copies the collection. A subscription can mix cleanup policies.
-[Automatic cleanup](cleanup.md) starts on subscription. Joining waits for the
-first poll. Group and topic names use 1–249 ASCII letters, digits, dots,
+[Automatic cleanup](cleanup.md) starts on subscription by default.
+Joining waits for the first poll. Group and topic names use 1–249 ASCII letters, digits, dots,
 underscores or hyphens, excluding `.` and `..`.
 
 Only the first use of each group and topic establishes starting positions.
@@ -56,7 +58,9 @@ across the subscription.
 empty batch while a read continues. Database limits still apply to the read.
 Interrupt the caller or call `wakeup()` from another thread to stop waiting.
 Catch `InterruptedException` or `WakeupException`. An early wakeup affects
-the next poll.
+the next poll. Neither action cancels the SQL. A later poll can receive
+its error. Local inspection stays available while a read finishes, but
+offset queries and writes queue behind it.
 
 After an empty read the pause starts at 10 ms and doubles up to the smallest
 of `fetchMaxWait`, one third of `maxPollInterval` and the time left. The
@@ -64,12 +68,29 @@ connection returns to the pool during pauses. A fetch can feed several polls.
 `maxPollRecords` limits each delivery. `fetchMaxBytes` limits the fetch with
 room for a final crossing row. See [memory and limits](production.md#distance-and-memory).
 
-`commit(batch)` certifies **all** deliveries through the batch across all
-affected partitions. `commit()` covers everything delivered. Earlier or
-repeated commits within the same run do nothing. After invalidation old
-batch tokens are retired. If unsaved deliveries were discarded, `commit()`
-fails until a successful poll establishes a new delivery position. A read
-timeout cannot do that. With nothing outstanding, a bare commit is local.
+There is no auto-commit, including on close. `commit()` saves everything
+delivered. `commit(batch)` saves through that poll across the subscription.
+After a plain commit, repeating it or committing an earlier batch in the
+same run does nothing.
+
+**Never drop a batch and keep committing.** Suppose you poll A, leave it
+unprocessed, then receive an empty B. Even `commit(B)` can save A. A
+completed empty poll carries earlier progress. A timeout while SQL is
+running carries none. You cannot tell which by counting records.
+A seek past A also saves the new position immediately, even when you are
+only trying to cross a later gap.
+
+For database effects, commit each nonempty batch in order with
+[`commit(batch, block)`](#saving-results-with-the-acknowledgement) and
+ignore empty batches. If you abandon work, stop and reopen from the saved
+positions before continuing. Do not switch to a plain commit to make
+progress.
+
+Rejection, rollback, loss and seeks retire old tokens. After discarded
+deliveries a bare commit can fail until you poll again. A listener can
+make a bare commit possible as soon as the next fetch starts, even if
+the poll fails. A successful commit with nothing to save is local and
+does not establish that work was processed or that you still own it.
 
 Within one database history, use topic, partition and offset to recognize
 repeats. See [crash and failover](production.md#crash-and-failover) before
@@ -149,9 +170,11 @@ elsewhere can change hands without invalidating that work.
 | Other `SQLException` | Inspect SQLSTATE, connectivity, pool deadlines and grants before retrying. |
 | Invalid arguments or concurrent use | Correct the caller. Use only assigned partitions for position, lag, pause and seek. |
 
-On DELETE save earlier outstanding batches in order before deciding, keeping
-them across transport errors. After a rollback or ownership change poll for
-the current gap. It may now include earlier uncommitted records. Stop, replay
+On DELETE finish and save earlier outstanding batches in order before
+seeking. Keep them across read transport errors. If you already dropped
+them, reopen from saved positions and inspect the gap again. Never assume
+the reported range includes uncommitted deliveries. After a rollback
+or ownership change poll for the current gap. It may now include earlier uncommitted records. Stop, replay
 retained history or deliberately skip with `seek(error.topicPartition, error.until)`.
 
 On a compacted topic the range can include skipped offsets. A forgotten
@@ -177,11 +200,15 @@ reader.commit(batch) { db ->
 }
 ```
 
-Use this overload in delivery order, once per nonempty batch. The start
-on each affected partition must equal its saved position. It cannot
-certify an earlier unprocessed batch. The consumer borrows one connection
-and runs the block on your thread. Use that connection synchronously,
-including for publishing. Do not keep it or its statements. Do not
+Use this overload in delivery order, once per nonempty batch. An earlier
+unacknowledged record on a partition in this batch makes the call fail.
+Work on other partitions can still commit independently. A skipped
+compacted interval can already be partly saved. An empty batch with only
+new skips can run a block for those skips. An empty batch with no such
+progress is rejected, retiring outstanding tokens.
+
+The consumer borrows one connection and runs the block on your thread.
+Use that connection synchronously, including for publishing. Do not keep it or its statements. Do not
 change transaction boundaries or settings, including through SQL.
 Savepoints inside the block are allowed. Releasing or rolling back your
 own savepoint leaves the rest of the transaction intact.
@@ -198,21 +225,29 @@ refuses to acknowledge an ended transaction. Close it outside the block.
 ## Local progress
 
 `assignment()` returns the last observed set of `TopicPartition` values,
-empty before joining. `position(p)` is the next local offset. `committed(p)`
-is the last observed saved position. `currentLag(p)` subtracts position from
-the last observed head. This can include gaps or be negative after a seek.
+empty after subscription until the first assignment. Before subscribing,
+these local calls throw `IllegalStateException`. `position(p)` is the next
+local offset. `committed(p)` is the last observed saved position.
+`currentLag(p)` subtracts position from the last observed head. This can include gaps or be negative after a seek.
 All three require an assigned partition. They never wait for a timed-out
-read or prove continued ownership.
+read or prove continued ownership. Unlike a Kafka committed-offset query,
+`committed(p)` does not consult the server.
 
 `isCaughtUp(p)` tests [rebuild readiness](rebuilding.md#what-ready-means)
 locally. It returns false for unassigned or time-based partitions.
 `isCaughtUp()` requires at least one assigned compacted partition and checks
 all of them. Both reject a subscription without a compacted topic.
+A pending recovery or a staged gap can make even an unaffected partition
+report false. After a reset, poll to refresh the rebuild bounds.
 
 ## Seeking a collection
 
-A seek **saves immediately** and invalidates outstanding batches across
-the subscription. `seek(p, offset)` sets a nonnegative next offset.
+Unlike Kafka's local seek, a seek here **saves immediately** and
+invalidates outstanding batches across the subscription. Outstanding
+records on unselected partitions will be replayed. An empty collection
+is invalid. Pass a nonempty `assignment()` to select all assigned partitions.
+
+`seek(p, offset)` sets a nonnegative next offset.
 `seekToBeginning` and `seekToEnd` sample and save the retention floor or
 exclusive head for one assigned partition or a nonempty collection. Each
 distinct partition moves once, atomically. The block form of
@@ -224,7 +259,8 @@ Call pause(partitions) and resume(partitions) with assigned partitions.
 They are local, idempotent operations even while a timed-out read finishes. paused() returns an immutable set.
 Continue polling even when all partitions are paused. No paused records
 are delivered. Membership, last observed heads and transfers still advance.
-A new assignment starts unpaused. These methods also work in callbacks.
+A new assignment starts unpaused. A partition that stays assigned
+can remain paused through a transfer elsewhere. These methods also work in callbacks.
 
 The consumer keeps buffered suffixes up to fetchMaxBytes in total for
 paused partitions, in addition to its active fetch. Larger suffixes can
