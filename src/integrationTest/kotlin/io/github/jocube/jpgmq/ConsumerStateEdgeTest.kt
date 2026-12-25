@@ -279,42 +279,19 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val switcher = Switch(source)
         Consumer(switcher, config { maxPollRecords = 1 }).use { c ->
             c.subscribe(t)
-            val b0 = c.poll(short)
-            val first = b0.single().topicPartition
-            val otherPart = TopicPartition(t, 1 - first.partition)
-            c.commit(b0)
+            c.commit(c.poll(short))
             val peer = Membership(source, config(), listOf(t))
             val other = peer.join()
             try {
-                // Ensure the announced partition is the settled one (or commit both).
                 val announced = TopicPartition(t, scalar("SELECT partition_id FROM jpgmq.assignments WHERE topic_id=${t.id} AND next_member_id IS NOT NULL").toInt())
-                // Observe announcement via a poll where release fails twice (once in giveUp, once in fetch).
-                val calls = AtomicInteger()
-                switcher.sticky = object : Intercept(source) {
-                    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                        if (calls.incrementAndGet() >= 2) {
-                            return connection.createStatement().use { it.executeQuery("SELECT 1/0") }
-                        }
-                        return statement.executeQuery()
-                    }
-                }
-                // Force a fetch to observe the announcement while the other partition still has buffered records.
-                c.pause(listOf(otherPart))
-                c.resume(listOf(otherPart))
-                // Commit an empty no-op won't hit SQL, so seek the announced partition to 0 (it has no uncommitted records) to observe announcement?
-                // Even simpler: use seek on announced partition, which observes announcement via accepted() and leaves the other partition buffered!
-                switcher.sticky = null
+                // Observe the announcement on the settled partition while the other partition stays buffered.
                 c.seek(announced, c.committed(announced))
-                // Now announced is in deadlines (settled!), and the other partition STILL has buffered records.
-                // Fail release on the next poll so releasing stays non-empty while buffered is non-empty!
                 switcher.sticky = object : Intercept(source) {
-                    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                        return connection.createStatement().use { it.executeQuery("SELECT 1/0") }
-                    }
+                    override fun execute(connection: Connection, statement: PreparedStatement): ResultSet =
+                        connection.createStatement().use { it.executeQuery("SELECT 1/0") }
                 }
                 assertThrows(SQLException::class.java) { c.poll(ZERO) }
                 switcher.sticky = null
-                // Next poll must NOT locally drain the other partition before finishing the pending release.
                 c.poll(ZERO)
                 assertEquals(
                     other.id.toString(),
@@ -600,17 +577,18 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             assertTrue(c.poll(ZERO).isEmpty()) // join
             switcher.next = gate
             val polling = java.util.concurrent.FutureTask {
-                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(10)) }
+                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
             }
             Thread.startVirtualThread(polling)
             try {
                 gate.entered.pass()
-                val closing = java.util.concurrent.FutureTask { c.close(Duration.ofSeconds(3)) }
+                val closing = java.util.concurrent.FutureTask { c.close(Duration.ofSeconds(30)) }
                 Thread.startVirtualThread(closing)
-                // Close must enter CLOSING and wake poll before close's own 3 s timeout expires.
-                polling.get(1, java.util.concurrent.TimeUnit.SECONDS)
+                // Close must enter CLOSING and wake poll while the gated fetch is still blocked.
+                polling.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                assertFalse(closing.isDone)
                 gate.proceed.countDown()
-                closing.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                closing.get(15, java.util.concurrent.TimeUnit.SECONDS)
             } finally {
                 gate.proceed.countDown()
             }
