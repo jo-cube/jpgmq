@@ -447,8 +447,8 @@ internal class Consumption(
                 cursor.restarts = seen.restarts
             }
             if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
-            if (cursor.suppressed || chunk.index(p) == null) continue
-            if (page.expired?.topicPartition?.topic?.compacted != true) cursor.fetched = seen.fetched
+            if (cursor.suppressed || chunk.index(p) == null || page.expired != null) continue
+            cursor.fetched = seen.fetched
             if (p.topic.compacted) {
                 // An abandoned empty read can advance fetched before
                 // delivery. Its successor starts beyond the skipped tail.

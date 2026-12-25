@@ -23,7 +23,7 @@ internal class ConsumerStateTest : StorageFixture() {
     companion object {
         @JvmStatic fun sequences(): List<Arguments> = buildList {
             for (seed in System.getProperty("consumerSeeds", "29,83").split(',')) {
-                for (kind in listOf("time", "keys", "mixed")) {
+                for (kind in listOf("time", "keys", "mixed", "wide")) {
                     for (listen in listOf(false, true)) {
                         for (buffered in listOf(false, true)) add(Arguments.of(seed.toLong(), kind, listen, buffered))
                     }
@@ -51,12 +51,18 @@ internal class ConsumerStateTest : StorageFixture() {
     private var closing = false
     private var closed = false
     private var pending: Pair<History, Long>? = null
+    private var pauseOnAssign: Set<TopicPartition> = emptySet()
     private var effectCalls = 0
 
     private val listener = object : ConsumerRebalanceListener {
         override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
             assertTrue(reader.assignment().containsAll(partitions))
             assertThrows(IllegalStateException::class.java) { reader.poll(ZERO) }
+            val toPause = partitions.filter { it in pauseOnAssign }
+            if (toPause.isNotEmpty()) {
+                reader.pause(toPause)
+                for (p in toPause) model.pause(parts.single { it.p == p }, true)
+            }
             notices.add("assigned" to partitions.toSet())
         }
         override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
@@ -83,20 +89,47 @@ internal class ConsumerStateTest : StorageFixture() {
             fetchMaxBytes = if (buffered) MIB else 1
         }
         val topics = buildList {
-            if (kind != "keys") add(create(TopicConfig("orders", 1)))
-            if (kind != "time") add(create(TopicConfig("prices", 1) {
-                cleanupPolicy = CleanupPolicy.COMPACT
-                deleteRetention = ZERO
-            }))
+            when (kind) {
+                "time" -> add(create(TopicConfig("orders", 1)))
+                "keys" -> add(create(TopicConfig("prices", 2) {
+                    cleanupPolicy = CleanupPolicy.COMPACT
+                    deleteRetention = ZERO
+                }))
+                "mixed" -> {
+                    add(create(TopicConfig("orders", 1)))
+                    add(create(TopicConfig("prices", 1) {
+                        cleanupPolicy = CleanupPolicy.COMPACT
+                        deleteRetention = ZERO
+                    }))
+                }
+                "wide" -> {
+                    for (i in 0 until 4) add(create(TopicConfig("orders-$i", 1)))
+                    add(create(TopicConfig("prices", 2) {
+                        cleanupPolicy = CleanupPolicy.COMPACT
+                        deleteRetention = ZERO
+                    }))
+                }
+            }
         }
-        model = ConsumerStateModel(topics.map { History(TopicPartition(it, 0)) }, buffered = buffered)
+        model = ConsumerStateModel(
+            topics.flatMap { t -> (0 until t.config.partitions).map { p -> History(TopicPartition(t, p)) } },
+            buffered = buffered,
+        )
         db.execute("CREATE TABLE effects(id int); UPDATE jpgmq.topics SET next_run='infinity'")
         oneSlot(source).use { loans ->
             pool = loans
             Publisher(pool, PublisherConfig { automaticCleanup = false }).use { writer ->
-                for (t in topics) for (i in 0L until HEAD) {
-                    val value = if (t.compacted && i == HEAD - 1) null else byteArrayOf(i.toByte())
-                    writer.publish(PublishRecord(t, value, byteArrayOf(42)))
+                for (t in topics) {
+                    for (p in 0 until t.config.partitions) {
+                        val key = if (t.compacted) {
+                            generateSequence(0) { it + 1 }.map { byteArrayOf(it.toByte()) }
+                                .first { (murmur2(it) and Int.MAX_VALUE) % t.config.partitions == p }
+                        } else byteArrayOf(42)
+                        for (i in 0L until HEAD) {
+                            val value = if (t.compacted && i == HEAD - 1) null else byteArrayOf(i.toByte())
+                            writer.publish(PublishRecord(t, value, key, partition = p.takeUnless { t.compacted }))
+                        }
+                    }
                 }
             }
             input = Switch(pool)
@@ -126,7 +159,7 @@ internal class ConsumerStateTest : StorageFixture() {
         val scenarios = mutableListOf<() -> Unit>(
             ::commits, ::interruptions, ::lostReply, ::cancel, ::membership, ::badHead, ::takeover,
         )
-        if (parts.size > 1) scenarios.add(::handover)
+        if (parts.size == 2) scenarios.add(::handover)
         for (scenario in scenarios.shuffled(random)) {
             repeat(12) { randomStep() }
             resumeAll()
@@ -188,31 +221,32 @@ internal class ConsumerStateTest : StorageFixture() {
                     assertThrows(IllegalArgumentException::class.java) { reader.committed(p) }
                     assertThrows(IllegalArgumentException::class.java) { reader.currentLag(p) }
                 }
-                if (parts.any { it.p.topic.compacted }) assertEquals(h in owners && h.ready, reader.isCaughtUp(p), "ready $p")
+                if (parts.any { it.p.topic.compacted }) assertEquals(h in owners && model.ready(h), reader.isCaughtUp(p), "ready $p")
                 else assertThrows(IllegalStateException::class.java) { reader.isCaughtUp(p) }
             }
-            if (parts.any { it.p.topic.compacted }) assertEquals(keys.isNotEmpty() && keys.all { it.ready }, reader.isCaughtUp())
+            if (parts.any { it.p.topic.compacted }) assertEquals(keys.isNotEmpty() && keys.all { model.ready(it) }, reader.isCaughtUp())
             else assertThrows(IllegalStateException::class.java) { reader.isCaughtUp() }
         }
         audit.createStatement().use { s ->
             s.executeQuery("""
-                SELECT topic_id,position,generation,coalesce(restarts,0),eligible,start_target,member_id
-                FROM jpgmq.assignments ORDER BY topic_id
+                SELECT topic_id,partition_id,position,generation,coalesce(restarts,0),eligible,start_target,member_id
+                FROM jpgmq.assignments ORDER BY topic_id,partition_id
             """).use { rows ->
                 if (joined) for (h in parts) {
                     assertTrue(rows.next())
                     assertEquals(h.p.topic.id, rows.getLong(1))
-                    val stored = rows.getLong(2)
+                    assertEquals(h.p.partition, rows.getInt(2))
+                    val stored = rows.getLong(3)
                     for (offset in 0L until minOf(HEAD, stored)) {
                         assertTrue(offset in h.accounted, "undelivered ${h.p} offset $offset behind $stored")
                     }
                     val expected = pending?.takeIf { it.first == h }?.second ?: h.saved
                     assertEquals(expected, stored, "row ${h.p}")
-                    assertEquals(h.generation, rows.getLong(3), "generation ${h.p}")
-                    assertEquals(h.restarts, rows.getLong(4))
-                    assertEquals(h.eligible.takeIf { h.p.topic.compacted }, rows.getObject(5))
-                    assertEquals(HEAD.takeIf { h.p.topic.compacted }, rows.getObject(6))
-                    assertEquals(closed, rows.getObject(7) == null)
+                    assertEquals(h.generation, rows.getLong(4), "generation ${h.p}")
+                    assertEquals(h.restarts, rows.getLong(5))
+                    assertEquals(h.eligible.takeIf { h.p.topic.compacted }, rows.getObject(6))
+                    assertEquals(HEAD.takeIf { h.p.topic.compacted }, rows.getObject(7))
+                    assertEquals(closed, rows.getObject(8) == null)
                 }
                 assertFalse(rows.next())
             }
@@ -250,9 +284,9 @@ internal class ConsumerStateTest : StorageFixture() {
         assertEquals(all.associateWith { null }, reader.offsetsForTimes(all.associateWith { Instant.MAX }))
     }
 
-    private fun pause(h: History, paused: Boolean) = step("pause ${h.p}=$paused") {
+    private fun pause(h: History, paused: Boolean, deferred: Boolean = false) = step("pause ${h.p}=$paused") {
         if (paused) reader.pause(listOf(h.p)) else reader.resume(listOf(h.p))
-        model.pause(h, paused)
+        model.pause(h, paused, deferred = deferred)
     }
 
     private fun drainBuffered() {
@@ -362,6 +396,7 @@ internal class ConsumerStateTest : StorageFixture() {
         save(earlier)
         poll()
         for (wake in listOf(false, true).shuffled(random)) {
+            drainBuffered()
             step(if (wake) "wake waiting poll" else "interrupt waiting poll") {
                 waiting { thread, result ->
                     assertThrows(IllegalStateException::class.java) { reader.commit() }
@@ -496,6 +531,7 @@ internal class ConsumerStateTest : StorageFixture() {
                 reader.wakeup()
                 assertInstanceOf(WakeupException::class.java, result.get(5, SECONDS).exceptionOrNull())
             }
+            model.advanceChunk()
         }
         model.reset()
         parts.forEach { it.owned = false }
@@ -531,7 +567,10 @@ internal class ConsumerStateTest : StorageFixture() {
         h.generation++
         h.owned = false
         poll()
-        assertEquals(member.id.toString(), scalar("SELECT member_id FROM jpgmq.assignments WHERE topic_id=${h.p.topic.id}"))
+        assertEquals(
+            member.id.toString(),
+            scalar("SELECT member_id FROM jpgmq.assignments WHERE topic_id=${h.p.topic.id} AND partition_id=${h.p.partition}"),
+        )
         step("peer leaves") {
             peer.rebalance(member)
             h.generation++
@@ -555,50 +594,213 @@ internal class ConsumerStateTest : StorageFixture() {
     }
 
     private fun gaps() {
-        for (h in parts.shuffled(random)) {
-            topic = h.p.topic
+        val allTopics = parts.map { it.p.topic }.distinct()
+        // In wide subscriptions keep the extra DELETE topics intact so another read group always has live records.
+        val targets = buildList {
+            allTopics.filter { it.compacted }.forEach(::add)
+            allTopics.firstOrNull { !it.compacted }?.let(::add)
+        }.shuffled(random)
+        for (t in targets) {
+            topic = t
+            val affected = parts.filter { it.p.topic == t }
+            val others = parts.filter { it.p.topic != t && it.beginning < HEAD }
             seek(Seek.END)
-            seek(Seek.BEGIN, listOf(h))
-            if (!buffered) poll() // leave offset zero outstanding when its history disappears
-            val gapStart = if (buffered) 0L else 1L
-            step("clean ${h.p}") {
+            seek(Seek.BEGIN, affected)
+            if (others.isNotEmpty()) seek(Seek.BEGIN, others)
+            // Deliver one record on each affected partition so position = 1 < HEAD before cleaning,
+            // leaving an unresolved gap when history is cleaned.
+            for (h in affected) {
+                if (!buffered) {
+                    for (o in parts) if (o != h && !o.paused) pause(o, true)
+                    if (h.paused) pause(h, false)
+                    poll()
+                    save()
+                }
+            }
+            resumeAll()
+            step("clean ${t.config.name}") {
                 rotate()
-                if (topic.compacted) {
-                    repeat(3) { assertEquals(topic.id, maintain(source)) }
-                    assertEquals("4", scalar("SELECT forgotten_to FROM jpgmq.floors WHERE topic_id=${topic.id}"))
+                if (t.compacted) {
+                    repeat(6) {
+                        if (scalar("SELECT bool_and(forgotten_to=$HEAD) FROM jpgmq.floors WHERE topic_id=${t.id}") != "t") {
+                            maintain(source)
+                        }
+                    }
+                    assertEquals("t", scalar("SELECT bool_and(forgotten_to=$HEAD) FROM jpgmq.floors WHERE topic_id=${t.id}"))
                 } else {
                     expire(0)
-                    assertEquals(topic.id, maintain(source))
-                    h.beginning = HEAD
+                    assertEquals(t.id, maintain(source))
+                    affected.forEach { it.beginning = HEAD }
                 }
                 db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
+                affected.forEach { it.gapUntil = HEAD }
             }
-            repeat(2) {
-                step("report gap ${h.p}") {
-                    val error = assertThrows(ExpiredMessagesException::class.java) { reader.poll(ZERO) }
-                    assertEquals(h.p, error.topicPartition)
-                    assertEquals(gapStart, error.from)
-                    assertEquals(HEAD, error.until)
-                    h.reported.addAll(error.from until error.until)
-                    parts.forEach { it.observed = false }
+            // Exercise unresolved gaps across pause/resume, set-aside, timed-out poll, callback pause, and partial seek.
+            val first = affected.first()
+            val modes = buildList {
+                add("report-pause-resume")
+                add("timed-out-pause")
+                if (listening) add("callback-pause")
+                if (affected.size > 1) add("two-gaps-resolve-one")
+            }.shuffled(random)
+            for (mode in modes) {
+                if (!first.hasGap) continue
+                when (mode) {
+                    "report-pause-resume" -> {
+                        // Pause non-affected so poll hits the gap, then pause/resume or set aside and deliver elsewhere.
+                        for (o in others) if (!o.paused) pause(o, true)
+                        if (first.paused) pause(first, false)
+                        gapPoll()
+                        pause(first, true)
+                        for (o in others) if (o.paused) pause(o, false)
+                        if (others.isNotEmpty()) {
+                            seek(Seek.BEGIN, others)
+                            gapPoll()
+                            save()
+                        } else if (affected.size > 1) {
+                            val sibling = affected.last()
+                            if (!sibling.hasGap) {
+                                gapPoll()
+                                save()
+                            }
+                        }
+                        pause(first, false)
+                        gapPoll()
+                        save()
+                    }
+                    "timed-out-pause" -> {
+                        resumeAll()
+                        if (others.isNotEmpty()) seek(Seek.BEGIN, others)
+                        val gate = FetchGate(pool)
+                        input.next = gate
+                        try {
+                            step("time out with gap fetch held") {
+                                val empty = reader.poll(Duration.ofNanos(1))
+                                gate.entered.pass()
+                                assertTrue(empty.isEmpty())
+                                tokens.add(Ticket(emptyMap(), null) to empty)
+                            }
+                            pause(first, true, deferred = true)
+                        } finally {
+                            gate.proceed.countDown()
+                        }
+                        gapPoll()
+                        save()
+                        pause(first, false)
+                        gapPoll()
+                        save()
+                    }
+                    "callback-pause" -> {
+                        resumeAll()
+                        if (others.isNotEmpty()) seek(Seek.BEGIN, others)
+                        step("expire lease before callback pause") {
+                            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+                        }
+                        model.reset()
+                        parts.forEach { it.generation++ }
+                        pauseOnAssign = setOf(first.p)
+                        try {
+                            gapPoll()
+                        } finally {
+                            pauseOnAssign = emptySet()
+                        }
+                        save()
+                        pause(first, false)
+                        gapPoll()
+                        save()
+                    }
+                    "two-gaps-resolve-one" -> {
+                        resumeAll()
+                        if (others.isNotEmpty()) seek(Seek.BEGIN, others)
+                        val reported = gapPoll()
+                        val toResolve = reported ?: first
+                        if (t.compacted) seek(Seek.CLEAR, listOf(toResolve)) else seek(Seek.OFFSET, listOf(toResolve), HEAD)
+                        // The other gapped partition must still remain at its gap across polls and commits.
+                        repeat(3) {
+                            gapPoll()
+                            save()
+                        }
+                    }
                 }
             }
-            if (topic.compacted) {
-                val covered = h.accounted + h.reported
-                seek(Seek.CLEAR, listOf(h))
-                // Restarting with an empty map makes the entire folded
-                // interval safe to skip. No record is owed for that range.
-                h.accounted.addAll(covered)
-                poll(skip = h)
-                save(tokens.lastIndex, Save.EFFECTS)
-            } else {
-                seek(Seek.OFFSET, listOf(h), HEAD) // also saves the abandoned first record
-                poll()
+            // Random steps while any gap remains unresolved: pause, resume, poll, commit, seek non-gapped.
+            repeat(6) {
+                val h = parts.random(random)
+                when (random.nextInt(5)) {
+                    0, 1 -> gapPoll()
+                    2 -> save()
+                    3 -> pause(h, !h.paused)
+                    4 -> {
+                        val safe = parts.filter { !it.hasGap && it.beginning < HEAD }
+                        if (safe.isNotEmpty()) seek(Seek.BEGIN, listOf(safe.random(random)))
+                    }
+                }
+            }
+            // Now resolve every remaining gap on affected partitions and confirm allowed skip works.
+            resumeAll()
+            for (h in affected.filter { it.hasGap }) {
+                for (o in parts) if (o != h && !o.paused) pause(o, true)
+                val seen = gapPoll()
+                assertEquals(h, seen, "unresolved gap on ${h.p} was not reported before seek")
+                resumeAll()
+                if (t.compacted) {
+                    val covered = h.accounted + h.reported
+                    seek(Seek.CLEAR, listOf(h))
+                    h.accounted.addAll(covered)
+                    if (random.nextBoolean()) {
+                        pause(h, true)
+                        gapPoll()
+                        pause(h, false)
+                    }
+                    for (o in parts) if (o != h && !o.paused) pause(o, true)
+                    step("allowed skip after restart ${h.p}") {
+                        val batch = reader.poll(ZERO)
+                        assertTrue(batch.isEmpty())
+                        tokens.add(model.observeDelivery(null, skips = listOf(h)) to batch)
+                    }
+                    save(tokens.lastIndex, Save.EFFECTS)
+                    resumeAll()
+                } else {
+                    seek(Seek.OFFSET, listOf(h), HEAD)
+                    gapPoll()
+                }
             }
         }
     }
 
+    private fun gapPoll(): History? {
+        var reported: History? = null
+        step("gapPoll token=${tokens.size}") {
+            try {
+                val batch = reader.poll(ZERO)
+                notices.clear()
+                val rec = batch.singleOrNull()?.let { r ->
+                    parts.single { it.p == r.topicPartition } to r.offset
+                }
+                val skips = parts.filter {
+                    it.p.topic.compacted && it.owned && !it.paused && !it.hasGap &&
+                        it.position < HEAD && reader.position(it.p) == HEAD && rec?.first != it
+                }
+                tokens.add(model.observeDelivery(rec, skips = skips) to batch)
+            } catch (error: ExpiredMessagesException) {
+                notices.clear()
+                if (listening) model.allowBareCommit()
+                model.owners.forEach { it.observed = true }
+                val h = parts.single { it.p == error.topicPartition }
+                assertTrue(h.hasGap, "unexpected ExpiredMessagesException on non-gapped ${h.p}")
+                assertEquals(h.position, error.from, "gap from mismatch on ${h.p}")
+                assertEquals(h.gapUntil, error.until, "gap until mismatch on ${h.p}")
+                h.reported.addAll(error.from until error.until)
+                model.stagedGap = h
+                reported = h
+            }
+        }
+        return reported
+    }
+
     private fun shortClose() {
+        // Ensure buffered records from earlier scenarios do not satisfy waiting()'s poll locally.
+        seek(Seek.END)
         step("close behind a held reply") {
             waiting { _, result ->
                 assertThrows(TimeoutException::class.java) { reader.close(ZERO) }

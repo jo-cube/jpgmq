@@ -17,7 +17,8 @@ internal class History(val p: TopicPartition) {
     var paused = false
     var owned = true
     var beginning = 0L
-    val ready get() = owned && observed && eligible && position == HEAD && saved >= lastDelivery
+    var gapUntil: Long? = null
+    val hasGap get() = gapUntil != null
     var lastDelivery = 0L
     var fetched = 0L
 
@@ -41,17 +42,26 @@ internal enum class Save { PLAIN, EFFECTS, THROW }
 internal enum class Seek { OFFSET, BEGIN, END, CLEAR, THROW }
 
 internal class ConsumerStateModel(val parts: List<History>, private val buffered: Boolean = false) {
+    private val chunks: List<List<History>> = parts.groupBy { it.p.topic }.values.chunked(TOPICS_PER_READ) { it.flatten() }
+    private val first = IntArray(chunks.size)
+    private var chunkTurn = 0
     private val current = mutableSetOf<Ticket>()
     private val queue = ArrayDeque<History>()
     private val held = mutableSetOf<History>()
     private var unsafe = false
-    private var turn = 0
+    var stagedGap: History? = null
     var effects = 0
     val owners get() = parts.filter { it.owned }
     val hasBuffered get() = queue.isNotEmpty()
 
-    fun pause(h: History, paused: Boolean) {
+    fun ready(h: History): Boolean =
+        stagedGap == null && h.owned && h.observed && h.eligible && !h.hasGap && h.position == HEAD && h.saved >= h.lastDelivery
+
+    private fun chunkOf(h: History): Int = chunks.indexOfFirst { h in it }
+
+    fun pause(h: History, paused: Boolean, deferred: Boolean = false) {
         h.paused = paused
+        if (paused && !deferred && stagedGap == h) stagedGap = null
         if (!buffered) return
         if (paused) {
             if (queue.remove(h)) held.add(h)
@@ -62,6 +72,7 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
 
     fun reset() {
         retire()
+        stagedGap = null
         queue.clear()
         held.clear()
         for (h in owners) {
@@ -79,8 +90,24 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
 
     fun allowBareCommit() { unsafe = false }
 
+    /** Account for a background fetch that completed and rotated chunks before a later reset discarded its page. */
+    fun advanceChunk() {
+        val ci = nextChunk(null) ?: return
+        chunkTurn = (ci + 1) % chunks.size
+    }
+
+    private fun nextChunk(frozen: History?): Int? {
+        if (chunks.size == 1) return 0
+        for (i in chunks.indices) {
+            val idx = (chunkTurn + i) % chunks.size
+            if (chunks[idx].any { it.owned && it != frozen && !it.paused && (it.fetched < HEAD || it.hasGap) }) return idx
+        }
+        return null
+    }
+
     fun delivery(frozen: History? = null, skip: History? = null): Ticket {
         unsafe = false
+        stagedGap = null
         if (frozen != null) {
             queue.remove(frozen)
             held.remove(frozen)
@@ -89,28 +116,42 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
         }
         val record = if (!buffered) {
             owners.forEach { it.observed = it != frozen }
-            val next = (parts.drop(turn) + parts.take(turn)).firstOrNull {
-                it.owned && it != frozen && !it.paused && it.position < HEAD && it != skip
-            }
-            next?.let {
-                turn = parts.indexOf(it) + 1
-                it.accounted.add(it.position)
-                it.lastDelivery = it.position + 1
-                it to it.position++
-            }
+            val ci = nextChunk(frozen)
+            if (ci != null) {
+                val chunk = chunks[ci]
+                chunkTurn = (ci + 1) % chunks.size
+                val start = first[ci] % chunk.size
+                val next = (chunk.drop(start) + chunk.take(start)).firstOrNull {
+                    it.owned && it != frozen && !it.paused && !it.hasGap && it.position < HEAD && it != skip
+                }
+                next?.let {
+                    first[ci] = chunk.indexOf(it) + 1
+                    it.accounted.add(it.position)
+                    it.lastDelivery = it.position + 1
+                    it.fetched = it.position + 1
+                    it to it.position++
+                }
+            } else null
         } else {
             if (queue.isEmpty()) {
                 owners.forEach { it.observed = it != frozen }
-                for (h in parts.drop(turn) + parts.take(turn)) {
-                    if (h.owned && h != frozen && !h.paused && h.position < HEAD && h != skip) {
-                        h.fetched = HEAD
-                        queue.addLast(h)
+                val ci = nextChunk(frozen)
+                if (ci != null) {
+                    val chunk = chunks[ci]
+                    chunkTurn = (ci + 1) % chunks.size
+                    val start = first[ci] % chunk.size
+                    for (h in chunk.drop(start) + chunk.take(start)) {
+                        if (h.owned && h != frozen && !h.paused && !h.hasGap && h.position < HEAD && h != skip) {
+                            h.fetched = HEAD
+                            queue.addLast(h)
+                        }
                     }
                 }
             }
             if (queue.isNotEmpty()) {
                 val h = queue.removeFirst()
-                turn = parts.indexOf(h) + 1
+                val ci = chunkOf(h)
+                first[ci] = chunks[ci].indexOf(h) + 1
                 h.accounted.add(h.position)
                 h.lastDelivery = h.position + 1
                 val offset = h.position++
@@ -123,6 +164,35 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
             skip.fetched = HEAD
         }
         return Ticket(ends(), record, skip).also { current.add(it) }
+    }
+
+    /** Record an observed delivery during gap exploration without predicting chunk rotation. */
+    fun observeDelivery(record: Pair<History, Long>?, skips: List<History> = emptyList()): Ticket {
+        unsafe = false
+        stagedGap = null
+        owners.forEach { it.observed = true }
+        if (record != null) {
+            val (h, offset) = record
+            check(!h.hasGap) { "Delivered from gapped partition ${h.p}" }
+            check(offset == h.position) { "Expected offset ${h.position} on ${h.p}, got $offset" }
+            h.accounted.add(offset)
+            h.position = offset + 1
+            h.lastDelivery = h.position
+            h.fetched = maxOf(h.fetched, h.position)
+            val ci = chunkOf(h)
+            first[ci] = chunks[ci].indexOf(h) + 1
+            if (buffered) {
+                queue.remove(h)
+                if (h.position < HEAD) queue.addLast(h)
+            }
+        }
+        for (skip in skips) {
+            check(!skip.hasGap) { "Skipped gapped partition ${skip.p}" }
+            skip.position = HEAD
+            skip.fetched = HEAD
+            skip.accounted.addAll(0L until HEAD)
+        }
+        return Ticket(ends(), record, skips.singleOrNull()).also { current.add(it) }
     }
 
     private fun ends() = owners.filter { it.position > it.saved }.associateWith { it.position }
@@ -147,6 +217,7 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
     fun seek(selected: List<History>, how: Seek, offset: Long): Any {
         if (how == Seek.THROW) return rollback()
         if (how == Seek.CLEAR) effects++
+        stagedGap = null
         if (owners.any { it !in selected && it.lastDelivery > it.saved }) reset() else {
             retire()
             queue.removeAll(selected)
@@ -166,6 +237,9 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
             val restart = how == Seek.BEGIN || how == Seek.CLEAR
             h.eligible = h.p.topic.compacted && restart
             if (restart) h.restarts++
+            val resolved = if (h.p.topic.compacted) restart || h.position >= (h.gapUntil ?: 0L)
+            else h.position >= (h.gapUntil ?: 0L)
+            if (resolved) h.gapUntil = null
         }
         return Unit
     }

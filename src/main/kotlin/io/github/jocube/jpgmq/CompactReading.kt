@@ -44,10 +44,12 @@ internal fun decodePage(
                 val forgotten = getLong(19)
                 val expired = getLong(20)
                 if (expired > start || forgotten > maxOf(start, getLong(21))) {
-                    page.expired = ExpiredMessagesException(groupId, p, start, maxOf(expired, forgotten))
+                    if (page.expired == null) {
+                        page.expired = ExpiredMessagesException(groupId, p, start, maxOf(expired, forgotten))
+                    }
                     stopped = true
                 }
-                if (limit == 0) continue
+                if (limit == 0 || stopped) continue
                 tail = getLong(22).let { if (wasNull()) -1 else it }
                 if (start > tail && start < cursor.floor) {
                     cursor.fetched = cursor.floor

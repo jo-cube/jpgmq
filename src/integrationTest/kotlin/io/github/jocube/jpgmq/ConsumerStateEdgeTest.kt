@@ -964,6 +964,367 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         }
     }
 
+    private fun keyFor(t: Topic, partition: Int): ByteArray =
+        generateSequence(0) { it + 1 }.map { "k-$it".toByteArray() }
+            .first { (murmur2(it) and Int.MAX_VALUE) % t.config.partitions == partition }
+
+    private fun forgetCompacted(t: Topic, partitions: Collection<Int>, until: Long) {
+        topic = t
+        db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
+        rotate()
+        val list = partitions.joinToString(",")
+        repeat(12) {
+            if (scalar("SELECT bool_and(forgotten_to=$until) FROM jpgmq.floors WHERE topic_id=${t.id} AND partition_id IN ($list)") == "t") {
+                db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
+                return
+            }
+            maintain(source)
+        }
+        assertEquals(
+            "t",
+            scalar("SELECT bool_and(forgotten_to=$until) FROM jpgmq.floors WHERE topic_id=${t.id} AND partition_id IN ($list)"),
+        )
+        db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
+    }
+
+    private fun assertGapStays(
+        c: Consumer,
+        p: TopicPartition,
+        last: ConsumerBatch,
+        group: String,
+        topics: List<Topic>,
+        expectedPos: Long = 1L,
+        expectedUntil: Long = 2L,
+    ) {
+        assertEquals(expectedPos, c.position(p), "position moved past unresolved gap on $p")
+        assertFalse(c.isCaughtUp(p), "isCaughtUp falsely true on unresolved gap $p")
+        c.commit(last)
+        assertEquals(expectedPos, c.committed(p), "committed moved past unresolved gap on $p")
+        assertEquals(
+            expectedPos.toString(),
+            scalar("SELECT position FROM jpgmq.assignments WHERE topic_id=${p.topic.id} AND partition_id=${p.partition}"),
+            "saved DB position moved past unresolved gap on $p",
+        )
+        var reported: ExpiredMessagesException? = null
+        for (i in 0 until 6) {
+            try {
+                c.commit(c.poll(ZERO))
+            } catch (error: ExpiredMessagesException) {
+                if (error.topicPartition == p) {
+                    reported = error
+                    break
+                }
+            }
+        }
+        assertNotNull(reported, "gap on $p was not reported again")
+        assertEquals(expectedPos, reported!!.from)
+        assertEquals(expectedUntil, reported.until)
+        c.close()
+
+        Consumer(source, config(group) { maxPollRecords = 1 }).use { successor ->
+            successor.subscribe(topics)
+            var successorGap: ExpiredMessagesException? = null
+            for (i in 0 until 6) {
+                try {
+                    successor.commit(successor.poll(ZERO))
+                } catch (error: ExpiredMessagesException) {
+                    if (error.topicPartition == p) {
+                        successorGap = error
+                        break
+                    }
+                }
+            }
+            assertNotNull(successorGap, "successor did not meet gap on $p")
+            assertEquals(expectedPos, successorGap!!.from)
+            assertEquals(expectedUntil, successorGap.until)
+            assertEquals(expectedPos, successor.position(p))
+            assertFalse(successor.isCaughtUp(p))
+        }
+    }
+
+    @Test fun `unresolved compacted gap stays after pause and resume across read groups`() {
+        val others = (0 until 4).map { create(TopicConfig("gap-a-other-$it", 1)) }
+        val compact = create(TopicConfig("gap-a-compact", 1) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val all = others + compact
+        val p = TopicPartition(compact, 0)
+        val other = TopicPartition(others[0], 0)
+        publish(others[0], 2)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
+        }
+        Consumer(source, config("gap-a") { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
+            c.subscribe(all)
+            c.commit(c.poll(ZERO))
+            c.commit(c.poll(ZERO))
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+            }
+            forgetCompacted(compact, listOf(0), 2)
+            c.pause(listOf(other))
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(p, gap.topicPartition)
+            assertEquals(1L, gap.from)
+            assertEquals(2L, gap.until)
+            c.pause(listOf(p))
+            c.resume(listOf(p, other))
+            val last = c.poll(ZERO)
+            assertGapStays(c, p, last, "gap-a", all)
+        }
+    }
+
+    @Test fun `unresolved compacted gap stays when set aside and resumed with local buffer`() {
+        val compact = create(TopicConfig("gap-b", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val k0 = keyFor(compact, 0)
+        val k1 = keyFor(compact, 1)
+        val p0 = TopicPartition(compact, 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+        }
+        Consumer(source, config("gap-b") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(compact)
+            c.commit(c.poll(ZERO))
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, null, k0))
+            }
+            forgetCompacted(compact, listOf(0), 2)
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+            }
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(p0, gap.topicPartition)
+            c.pause(listOf(p0))
+            c.commit(c.poll(ZERO))
+            c.resume(listOf(p0))
+            val last = c.poll(ZERO)
+            assertGapStays(c, p0, last, "gap-b", listOf(compact))
+        }
+    }
+
+    @Test fun `restarting one of two compacted gaps in one read does not skip the other`() {
+        val others = (0 until 4).map { create(TopicConfig("gap-c-other-$it", 1)) }
+        val compact = create(TopicConfig("gap-c-compact", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val all = others + compact
+        val k0 = keyFor(compact, 0)
+        val k1 = keyFor(compact, 1)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k1))
+        }
+        val switcher = Switch(source)
+        Consumer(switcher, config("gap-c") { maxPollRecords = 10 }).use { c ->
+            c.subscribe(all)
+            c.commit(c.poll(ZERO))
+            c.commit(c.poll(ZERO))
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, null, k0))
+                writer.publish(PublishRecord(compact, null, k1))
+            }
+            forgetCompacted(compact, listOf(0, 1), 2)
+            var published = false
+            switcher.sticky = object : Intercept(source) {
+                override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                    if (!published && "jpgmq.latest_${compact.id}" in statement.toString()) {
+                        published = true
+                        publish(others[0], 1)
+                    }
+                    return statement.executeQuery()
+                }
+            }
+            val reported = try {
+                assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }.topicPartition
+            } finally {
+                switcher.sticky = null
+            }
+            assertTrue(published)
+            c.seekToBeginning(reported)
+            val other = TopicPartition(compact, 1 - reported.partition)
+            val last = c.poll(ZERO)
+            assertGapStays(c, other, last, "gap-c", all)
+        }
+    }
+
+    @Test fun `compacted gap paused in onPartitionsAssigned stays unresolved after resume`() {
+        val compact = create(TopicConfig("gap-d", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val k0 = keyFor(compact, 0)
+        val k1 = keyFor(compact, 1)
+        val p0 = TopicPartition(compact, 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+        }
+        Consumer(source, config("gap-d") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(compact)
+            c.commit(c.poll(ZERO))
+        }
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, null, k0))
+        }
+        forgetCompacted(compact, listOf(0), 2)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+        }
+        Consumer(source, config("gap-d") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(listOf(compact), object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    if (p0 in partitions) c.pause(listOf(p0))
+                }
+            })
+            c.commit(c.poll(ZERO))
+            c.resume(listOf(p0))
+            val last = c.poll(ZERO)
+            assertGapStays(c, p0, last, "gap-d", listOf(compact))
+        }
+    }
+
+    @Test fun `compacted gap paused after timed-out poll stays unresolved after resume`() {
+        val compact = create(TopicConfig("gap-e", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val k0 = keyFor(compact, 0)
+        val k1 = keyFor(compact, 1)
+        val p0 = TopicPartition(compact, 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+        }
+        val switcher = Switch(source)
+        Consumer(switcher, config("gap-e") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(compact)
+            c.commit(c.poll(ZERO))
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, null, k0))
+            }
+            forgetCompacted(compact, listOf(0), 2)
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+            }
+            val gate = FetchGate(source)
+            switcher.next = gate
+            try {
+                assertTrue(c.poll(Duration.ofNanos(1)).isEmpty())
+                gate.entered.pass()
+                c.pause(listOf(p0))
+            } finally {
+                gate.proceed.countDown()
+            }
+            c.commit(c.poll(ZERO))
+            c.resume(listOf(p0))
+            val last = c.poll(ZERO)
+            assertGapStays(c, p0, last, "gap-e", listOf(compact))
+        }
+    }
+
+    @Test fun `allowed compacted skip still happens after pause in onPartitionsAssigned`() {
+        val compact = create(TopicConfig("gap-f", 1) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val p = TopicPartition(compact, 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
+            writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+        }
+        forgetCompacted(compact, listOf(0), 2)
+        Consumer(source, config("gap-f") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(listOf(compact), object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    c.pause(partitions)
+                }
+            })
+            c.poll(ZERO)
+            c.resume(listOf(p))
+            repeat(4) { c.commit(c.poll(ZERO)) }
+            assertEquals(2L, c.position(p))
+            assertTrue(c.isCaughtUp(p))
+        }
+    }
+
+    @Test fun `allowed compacted skip happens without pause`() {
+        val compact = create(TopicConfig("gap-g", 1) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val p = TopicPartition(compact, 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
+            writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+        }
+        forgetCompacted(compact, listOf(0), 2)
+        Consumer(source, config("gap-g") { maxPollRecords = 1 }).use { c ->
+            c.subscribe(compact)
+            repeat(4) { c.commit(c.poll(ZERO)) }
+            assertEquals(2L, c.position(p))
+            assertTrue(c.isCaughtUp(p))
+        }
+    }
+
+    @Test fun `thrown-away gap page does not latch a sibling partition skip ahead of fetched`() {
+        val others = (0 until 4).map { create(TopicConfig("gap-sib-other-$it", 1)) }
+        val compact = create(TopicConfig("gap-sib-compact", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = ZERO
+            segments = 3
+        })
+        val all = others + compact
+        val k0 = keyFor(compact, 0)
+        val k1 = keyFor(compact, 1)
+        val p0 = TopicPartition(compact, 0)
+        val p1 = TopicPartition(compact, 1)
+        val other = TopicPartition(others[0], 0)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+            writer.publish(PublishRecord(compact, null, k0))
+            writer.publish(PublishRecord(compact, byteArrayOf(1), k1))
+        }
+        Consumer(source, config("gap-sib") { maxPollRecords = 10 }).use { c ->
+            c.subscribe(all)
+            c.commit(c.poll(ZERO))
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, null, k1))
+            }
+            forgetCompacted(compact, listOf(0, 1), 2)
+            // Restart p0 so p0 has an allowed skip [0, 2) plus a record at offset 2, while p1 still has gap [1, 2).
+            c.seekToBeginning(p0)
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                writer.publish(PublishRecord(compact, byteArrayOf(9), k0))
+            }
+            publish(others[0], 1)
+            c.pause(listOf(other))
+            val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
+            assertEquals(p1, gap.topicPartition)
+            c.pause(listOf(p1))
+            c.resume(listOf(other))
+            // Deliver from group 0 only: p0 must not advance via a leaked skipTo from the thrown-away group 1 page.
+            val batch = c.poll(ZERO)
+            assertEquals(listOf(other to 0L), batch.map { it.topicPartition to it.offset })
+            assertEquals(0L, c.position(p0))
+            // Now read group 1: p0 performs its allowed skip and delivers offset 2 cleanly.
+            val next = c.poll(ZERO)
+            assertEquals(listOf(p0 to 2L), next.map { it.topicPartition to it.offset })
+            c.commit(next)
+            assertEquals(3L, c.position(p0))
+            assertTrue(c.isCaughtUp(p0))
+        }
+    }
+
     private class Switch(private val source: DataSource) : DataSource by source {
         var next: DataSource? = null
         var sticky: DataSource? = null
