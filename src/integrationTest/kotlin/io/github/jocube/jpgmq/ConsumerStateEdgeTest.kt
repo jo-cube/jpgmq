@@ -574,27 +574,39 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
 
     @Test fun `close with a positive timeout stops a waiting poll immediately`() {
         val t = create(TopicConfig("close-wake", 1))
-        val gate = FetchGate(source)
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val gate = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                val rows = statement.executeQuery()
+                if ("WITH me AS" in statement.toString()) {
+                    entered.countDown()
+                    check(proceed.await(30, SECONDS)) { "Gate timed out" }
+                }
+                return rows
+            }
+        }
         val switcher = Switch(source)
         Consumer(switcher, config { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
             c.subscribe(t)
             assertTrue(c.poll(ZERO).isEmpty()) // join
             switcher.next = gate
             val polling = FutureTask {
-                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
+                val error = assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
+                assertTrue("Consumer closed" in error.message.orEmpty(), error.message)
             }
             Thread.startVirtualThread(polling)
             try {
-                gate.entered.pass()
+                entered.pass()
                 val closing = FutureTask { c.close(Duration.ofSeconds(30)) }
                 Thread.startVirtualThread(closing)
                 // Close must enter CLOSING and wake poll while the gated fetch is still blocked.
                 polling.get(15, SECONDS)
                 assertFalse(closing.isDone)
-                gate.proceed.countDown()
+                proceed.countDown()
                 closing.get(15, SECONDS)
             } finally {
-                gate.proceed.countDown()
+                proceed.countDown()
             }
         }
     }
@@ -616,7 +628,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             assertEquals(2, assigned.size)
             switcher.next = gate
             val polling = FutureTask {
-                assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
+                val error = assertThrows(IllegalStateException::class.java) { c.poll(Duration.ofSeconds(60)) }
+                assertTrue("Consumer closed" in error.message.orEmpty(), error.message)
             }
             Thread.startVirtualThread(polling)
             try {
