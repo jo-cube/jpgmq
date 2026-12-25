@@ -256,8 +256,9 @@ the write after fencing. Neither ordinary polls nor commits send the UUID.
 
 ## Pause and position
 
-At handoff publish C, K and N minus C alongside the immutable assignment.
-Only the next handoff can update this picture. A negative input offset
+At handoff publish C, K and N minus C alongside the immutable assignment
+in `ConsumerView`. Only handoffs (delivery, write completion, callback entry,
+failed fetch) and local pause changes update this picture. A negative input offset
 suppresses candidates for a paused or revoking owner while retaining the
 membership row, head and announcement. Pause moves the suffix to a separate
 budget. Charge at least 64 bytes per record, key and value lengths, and

@@ -24,10 +24,12 @@ public fun interface ConsumerEffects {
 }
 
 /**
- * One caller at a time except for [wakeup] and [close]. Calls that overlap or use a closed handle throw
- * [IllegalStateException]. Database work runs on a serial virtual thread, with independent heartbeats. Listener
- * and effects callbacks run on the calling thread and can propagate their own errors. Set finite pool and driver
- * timeouts. Inspecting a position or lag for an unassigned partition throws [IllegalArgumentException].
+ * One caller at a time except for [wakeup] and [close]. Overlapping calls throw [IllegalStateException], except that a
+ * rebalance listener thread may nest local inspections, offset queries, pause/resume, commit or seek (not [poll],
+ * [subscribe] or [close]). After close, [wakeup] and repeated [close] remain allowed while other calls throw
+ * [IllegalStateException]. Database work runs on a serial virtual thread, with independent heartbeats. Listener and
+ * effects callbacks run on the calling thread and can propagate their own errors. Set finite pool and driver timeouts.
+ * Inspecting a position or lag for an unassigned partition throws [IllegalArgumentException].
  */
 public class Consumer(
     private val dataSource: DataSource,
@@ -265,7 +267,10 @@ public class Consumer(
         }
     }
 
-    /** Last observed assignment, empty before joining. Inspection is local and does not prove continued ownership. */
+    /**
+     * Last observed assignment after subscribing, empty before joining. Throws [IllegalStateException] before
+     * [subscribe] or after close. Inspection is local and does not prove continued ownership.
+     */
     public fun assignment(): Set<TopicPartition> = inspect { view.assignment() }
 
     /** Local next delivery offset for an assigned partition. */
@@ -330,14 +335,15 @@ public class Consumer(
     }
 
     /**
-     * True for an assigned compacted partition acknowledged through its initial target and last observed fold.
-     * Requires a subscription including a compacted topic.
+     * True for an assigned, rebuild-eligible compacted partition whose observed initial target and fold boundary have
+     * been delivered and acknowledged. Pending recovery or a staged read error suppresses readiness until a fresh read
+     * observes the bounds again. Requires a subscription including a compacted topic.
      */
     public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { view.caughtUp(partition) }
 
     /**
-     * True when at least one compacted partition is assigned and all assigned compacted partitions are caught up.
-     * Requires a subscription including a compacted topic.
+     * True when at least one compacted partition is assigned and every assigned compacted partition is caught up under
+     * the eligibility and observed-bound rules of [isCaughtUp]. Requires a subscription including a compacted topic.
      */
     public fun isCaughtUp(): Boolean = inspect { view.caughtUp(null) }
 
@@ -355,7 +361,11 @@ public class Consumer(
     @Throws(CommitException::class)
     public fun commit(): Unit = save(null)
 
-    /** Save through this batch including earlier deliveries. [CommitException] reports rejection or uncertainty. */
+    /**
+     * Save through this batch including everything delivered before it, even if this batch is empty (when returned by a
+     * completed poll with cumulative ends). An empty batch from an interrupted wait or deferred callback carries no
+     * ends and is a local no-op. [CommitException] reports rejection or uncertainty.
+     */
     @Throws(CommitException::class)
     public fun commit(batch: ConsumerBatch): Unit = save(batch)
 
@@ -375,9 +385,11 @@ public class Consumer(
     }
 
     /**
-     * Run effects on this thread and save progress atomically. Use each nonempty batch in order. Block failures roll
-     * back and propagate. Database failures throw [SQLException], including [CommitException] for a failed or
-     * uncertain move.
+     * Run effects on this thread and save progress atomically for the partitions in this batch (or skips in a wholly
+     * empty advancing batch). Use each nonempty batch in delivery order; an ordinary empty batch without new skips is
+     * rejected before the block runs. Unlike plain [commit], other partitions' unpaid deliveries are not saved, so do
+     * not mix effects commits with plain empty commits. Block failures roll back and propagate. Database failures throw
+     * [SQLException], including [CommitException] for a failed or uncertain move.
      */
     @Throws(SQLException::class)
     public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
@@ -425,7 +437,8 @@ public class Consumer(
     }
 
     /**
-     * Save a new next offset immediately and retire all batches. Throws [IllegalArgumentException] for negative
+     * Save a new next offset immediately and retire all batches. Finish and save any work delivered before a forward
+     * target or gap first, because the seek saves a position behind it. Throws [IllegalArgumentException] for negative
      * offsets or unassigned partitions and [SQLException] on write failure.
      */
     @Throws(SQLException::class)
@@ -442,13 +455,17 @@ public class Consumer(
     @Throws(SQLException::class)
     public fun seekToBeginning(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.BEGINNING) }
 
-    /** Skip to the current head of an assigned partition. As for [seek], the change is durable. */
+    /**
+     * Skip to the current head of an assigned partition. As for [seek], the change is durable and saves a position
+     * behind earlier deliveries, so save finished work first.
+     */
     @Throws(SQLException::class)
     public fun seekToEnd(partition: TopicPartition): Unit = seekToEnd(listOf(partition))
 
     /**
-     * Atomically skip to the current heads. Retires all batches. Throws [IllegalArgumentException] for empty or
-     * unassigned selections and [SQLException] on failure.
+     * Atomically skip to the current heads. Retires all batches. Save earlier delivered work first, because the seek
+     * saves a position behind it. Throws [IllegalArgumentException] for empty or unassigned selections and
+     * [SQLException] on failure.
      */
     @Throws(SQLException::class)
     public fun seekToEnd(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.END) }

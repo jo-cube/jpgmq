@@ -152,7 +152,7 @@ Replaced records leave gaps. Both sources share the fetch limits.
 
 You can ignore an empty batch. Skipped offsets require no acknowledgement.
 The saved position can lag local progress until you commit a later record
-or explicitly commit the empty batch. A restart reads again from the saved
+or explicitly commit the empty batch once everything before it is done. A restart reads again from the saved
 position. If the age floor has passed it, poll reports ExpiredMessagesException
 even if the previous process saw no values there. With application effects,
 use commit(batch, block) for nonempty batches in order. Such a block

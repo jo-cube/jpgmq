@@ -35,7 +35,10 @@ public class ConsumerRecord internal constructor(
     public val partition: Int get() = topicPartition.partition
 }
 
-/** Retention removed history in [topicPartition] from [from] inclusive to [until] exclusive. Decide where to seek. */
+/**
+ * Retention removed history in [topicPartition] from [from] inclusive to [until] exclusive.
+ * Save any work delivered before the gap first, because seeking past the gap saves a position behind it.
+ */
 public class ExpiredMessagesException internal constructor(
     public val groupId: String,
     public val topicPartition: TopicPartition,
