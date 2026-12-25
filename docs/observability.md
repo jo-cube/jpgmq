@@ -232,7 +232,7 @@ FROM jpgmq.consumer_lag GROUP BY group_id, topic;
 
 -- Does cleanup keep up?
 SELECT topic, work, status, extract(epoch FROM now() - overdue_since) AS overdue_seconds,
-       last_error IS NOT NULL AS failing
+       status = 'failing' AS failing
 FROM jpgmq.cleanup;
 
 -- What is stored? The rate of head is what was published, whoever did it.

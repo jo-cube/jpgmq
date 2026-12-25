@@ -1032,7 +1032,8 @@ BEGIN
             END IF;
             IF t.last_error IS NOT NULL THEN
                 SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
-                WHERE topic_id=t.id AND fold_error IS NOT NULL ORDER BY fold_retry_at LIMIT 1;
+                WHERE topic_id=t.id AND fold_error IS NOT NULL
+                ORDER BY (fold_error LIKE '57014 %'), fold_failures DESC, fold_retry_at LIMIT 1;
             END IF;
             UPDATE jpgmq.topics SET
                 last_attempt=clock_timestamp(),
@@ -1084,11 +1085,14 @@ BEGIN
             UPDATE jpgmq.floors SET waiting_since=NULL, fold_error=failure,
                 fold_retry_at=clock_timestamp()+interval '1 second' * (1 << least(8,fold_failures)),
                 fold_failures=least(fold_failures+1,10)
-            WHERE topic_id=t.id AND partition_id=p RETURNING fold_failures INTO consecutive;
+            WHERE topic_id=t.id AND partition_id=p;
+            SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
+            WHERE topic_id=t.id AND fold_error IS NOT NULL
+            ORDER BY (fold_error LIKE '57014 %'), fold_failures DESC, fold_retry_at LIMIT 1;
             UPDATE jpgmq.topics SET idle_leaf=NULL, next_phase=2, fold_partition=p+1,
                 pass_limit=CASE WHEN SQLSTATE='57014' THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
                 last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
-                last_error=failure, failures=consecutive, next_run='-infinity'
+                last_error=problem, failures=consecutive, next_run='-infinity'
             WHERE id=t.id;
             EXIT step;
         END IF;
@@ -1164,8 +1168,11 @@ WITH backlog AS (
     LEFT JOIN jpgmq.segments s ON s.topic_id=t.id AND s.number=t.first_segment
 ), due AS (
     SELECT d.*, (SELECT looked_at FROM jpgmq.cleanup_clock) AS looked_at,
-           least(turn_at,drain_at,move_at,expiry_due,error_since,
-           CASE WHEN attempts>0 THEN blocked_since END) AS deadline
+           (d.last_error IS NOT NULL AND (d.last_error NOT LIKE '57014 %' OR d.failures >= 3)) AS failing,
+           least(turn_at,drain_at,move_at,expiry_due,
+               CASE WHEN d.last_error IS NOT NULL AND (d.last_error NOT LIKE '57014 %' OR d.failures >= 3)
+                    THEN d.error_since END,
+               CASE WHEN attempts>0 THEN blocked_since END) AS deadline
     FROM deadlines d
 )
 SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
@@ -1174,7 +1181,7 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
            WHEN turn_at THEN 'rotate' WHEN expiry_due THEN 'expire keys'
            WHEN drain_at THEN CASE WHEN unfolded>0 THEN 'compact' ELSE 'empty segment' END
            WHEN blocked_since THEN 'retry lock' END AS work,
-       CASE WHEN last_error IS NOT NULL THEN 'failing'
+       CASE WHEN failing THEN 'failing'
             WHEN attempts>0 THEN 'blocked'
             WHEN deadline>statement_timestamp() OR deadline IS NULL THEN 'idle'
             WHEN looked_at<statement_timestamp()-interval '5 minutes' THEN 'no recent worker'
@@ -1191,7 +1198,7 @@ BEGIN
     SELECT array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
         'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on))
     INTO diagnostics FROM jpgmq.cleanup
-    WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
+    WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR status='failing';
 END
 $$;
 

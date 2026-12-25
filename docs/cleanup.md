@@ -135,5 +135,8 @@ the topic when PostgreSQL flushes statistics. With delayed, disabled or
 reset statistics the fallback check doubles from a minute to an hour. Allow that delay plus the worker interval
 to discover new work. Known turn, lag, retry and expiry deadlines can wake the topic earlier.
 A cancelled fold rolls back, halves its work limit and retries after
-backoff on that partition. Other partitions and expiry can continue. Check
+backoff on that partition. Other partitions and expiry can continue. One
+or two cancellations (`57014`) keep `last_error` readable without marking
+the topic `failing` or logging a report warning; a third consecutive
+cancellation or any other error marks `failing` immediately. Check
 fold_error, fold_failures and fold_retry_at in jpgmq.compaction. If even one row cannot finish, check locks and timeouts.

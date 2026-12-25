@@ -96,4 +96,58 @@ internal class CleanupViewTest : CompactFixture() {
         assertEquals(2.0, pass.waiting)
         assertEquals(2L, scalar("SELECT compacted_to FROM $floors").toLong())
     }
+
+    @Test fun `initial self-healing timeouts stay readable without marking failing until repeated`() {
+        state()
+        repeat(8) { put(item("$it")) }
+        rotate()
+        fun reportCount() = cleanupReport(source, DEFAULT_REQUEST_TIMEOUT).size
+        source.connection.use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK $latest IN SHARE MODE") }
+            for (attempt in 1..2) {
+                db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+                db.execute("UPDATE jpgmq.topics SET next_phase=1, next_run='-infinity' WHERE id=${topic.id}")
+                assertTrue(cleanupPass(source, 0, java.time.Duration.ofMillis(250), 50).failure!!.startsWith("57014"))
+                assertTrue(scalar("SELECT last_error FROM jpgmq.cleanup WHERE topic='state'").startsWith("57014"))
+                assertEquals("pending", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"), "attempt $attempt")
+                assertEquals(0, reportCount(), "attempt $attempt should not alert")
+            }
+            db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+            db.execute("UPDATE jpgmq.topics SET next_phase=1, next_run='-infinity' WHERE id=${topic.id}")
+            assertTrue(cleanupPass(source, 0, java.time.Duration.ofMillis(250), 50).failure!!.startsWith("57014"))
+            assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
+            assertEquals(1, reportCount())
+            blocker.rollback()
+        }
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+        wake()
+        repeat(6) { maintain(source) }
+        assertEquals("idle", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
+        assertEquals("", scalar("SELECT coalesce(last_error,'') FROM jpgmq.cleanup WHERE topic='state'"))
+    }
+
+    @Test fun `a real fold error marks failing immediately even if another partition timed out`() {
+        topic = create(TopicConfig("two", 2) { cleanupPolicy = CleanupPolicy.COMPACT })
+        put(*Array(16) { item("k$it") })
+        rotate()
+        // Force a real error on partition 0 (key collision via altered latest row) after folding once.
+        repeat(4) { maintain(source) }
+        db.execute("UPDATE $latest SET key='wrong' WHERE partition_id=0")
+        put(*Array(16) { item("k$it") })
+        rotate()
+        db.execute("UPDATE jpgmq.topics SET fold_partition=0, next_phase=1 WHERE id=${topic.id}")
+        assertTrue(cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 100).failure!!.startsWith("P0001"))
+        assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='two'"))
+        // Now partition 1 hits a single 57014; the real error on partition 0 must stay visible and failing.
+        source.connection.use { blocker ->
+            blocker.autoCommit = false
+            blocker.createStatement().use { it.execute("LOCK $latest IN SHARE MODE") }
+            db.execute("UPDATE jpgmq.topics SET fold_partition=1, next_phase=1, next_run='-infinity' WHERE id=${topic.id}")
+            assertTrue(cleanupPass(source, 0, java.time.Duration.ofMillis(250), 50).failure!!.startsWith("57014"))
+            blocker.rollback()
+        }
+        assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='two'"))
+        assertTrue(scalar("SELECT last_error FROM jpgmq.cleanup WHERE topic='two'").startsWith("P0001"))
+    }
 }
