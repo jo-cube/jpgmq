@@ -46,11 +46,13 @@ internal class Receipt(private val work: Work, private val start: Int, private v
         else -> all.subList(start, start + size).toList()
     }
 
-    // A caller may add suppressed exceptions while unwinding. Only the
-    // underlying cause of a failed statement belongs to all its callers.
+    // Preserve the worker's cleanup errors. Each caller can then add its
+    // own suppressed exceptions without changing another caller's result.
     private fun failure(error: Throwable): PublicationException {
         val rejected = error as PublicationException
-        return PublicationException(rejected.outcome, rejected.cause!!)
+        return PublicationException(rejected.outcome, rejected.cause!!).also { copy ->
+            rejected.suppressed.forEach(copy::addSuppressed)
+        }
     }
 
     fun await(operation: Telemetry.Publication?): List<PublishedRecord> = try {
