@@ -51,8 +51,10 @@ further, but it does not return the file space to the operating system by
 itself, and a taller bloated offset index on `latest_<id>` can add pages
 to rebuilds. Without stopping the application, `REINDEX TABLE CONCURRENTLY
 jpgmq.latest_<id>` shrinks bloated indexes online and restores rebuild
-page counts; returning heap space without an `ACCESS EXCLUSIVE` lock
-requires an online rewrite tool such as `pg_repack`. In `pg_stat_activity`,
+page counts. Returning heap space to the operating system can require a
+table rewrite. Even an online rewrite with `pg_repack` takes an
+`ACCESS EXCLUSIVE` lock briefly at the start and end. We have not tested
+`pg_repack` with jpgmq. In `pg_stat_activity`,
 sort by `xact_start` with the oldest first. Look for an old `backend_xmin`
 and sessions `idle in transaction`. Check with the owner before
 interrupting a backup, report or application transaction. Commit or roll
