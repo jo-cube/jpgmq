@@ -218,6 +218,31 @@ class JpgmqIntegrationTest {
         Jpgmq.initialize(database.dataSource())
     }
 
+    @Test
+    fun `a LATIN1 database initializes and delivers its first message`() {
+        TestDatabase(encoding = "LATIN1").use { latin ->
+            val source = latin.dataSource()
+            Jpgmq.initialize(source)
+            assertEquals(listOf("LATIN1"), latin.query("SHOW server_encoding"))
+            val topic = source.connection.use { Jpgmq.createTopic(it, TopicConfig("latin", 1)) }
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { p ->
+                val receipt = p.publish(PublishRecord(topic, "hello".toByteArray(), "k".toByteArray()))
+                assertEquals(0L, receipt.offset)
+            }
+            Consumer(source, ConsumerConfig("g") {
+                automaticCleanup = false
+                autoOffsetReset = AutoOffsetReset.EARLIEST
+            }).use { c ->
+                c.subscribe(topic)
+                val batch = c.poll(java.time.Duration.ZERO)
+                assertEquals(1, batch.size)
+                assertEquals("hello", batch.single().value!!.toString(Charsets.UTF_8))
+                c.commit(batch)
+            }
+            source.assertReleased()
+        }
+    }
+
     private fun initializeConcurrently(afterStart: () -> Unit = {}) {
         val workers = 8
         val start = CyclicBarrier(workers)

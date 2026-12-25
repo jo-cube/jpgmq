@@ -8,7 +8,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.sql.DataSource
 
-internal class TestDatabase(oldServer: Boolean = false, win1252: Boolean = false) : AutoCloseable {
+internal class TestDatabase(
+    oldServer: Boolean = false,
+    win1252: Boolean = false,
+    encoding: String? = if (win1252) "WIN1252" else null,
+) : AutoCloseable {
     val name = "jpgmq_test_${UUID.randomUUID().toString().replace("-", "")}"
     val port = System.getenv(if (oldServer) "JPGMQ_TEST_OLD_PORT" else "JPGMQ_TEST_PORT")
         ?.toInt() ?: if (oldServer) 55433 else 55432
@@ -20,8 +24,8 @@ internal class TestDatabase(oldServer: Boolean = false, win1252: Boolean = false
             connection.createStatement().use { statement ->
                 statement.execute("CREATE ROLE $name LOGIN PASSWORD 'jpgmq-test'")
                 try {
-                    val encoding = if (win1252) " ENCODING 'WIN1252' LOCALE 'C'" else ""
-                    statement.execute("CREATE DATABASE $name OWNER $name TEMPLATE template0$encoding")
+                    val clause = if (encoding != null) " ENCODING '$encoding' LOCALE 'C'" else ""
+                    statement.execute("CREATE DATABASE $name OWNER $name TEMPLATE template0$clause")
                 } catch (failure: Exception) {
                     statement.execute("DROP ROLE $name")
                     throw failure

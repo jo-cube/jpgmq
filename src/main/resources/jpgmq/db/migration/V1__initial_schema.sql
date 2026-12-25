@@ -1189,7 +1189,7 @@ FROM due;
 CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET jit = off AS $$
 BEGIN
     SELECT array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
-        'SQLSTATE ' || last_error || ' — ', topic, work, overdue_since, status, pending, blocked_on))
+        'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on))
     INTO diagnostics FROM jpgmq.cleanup
     WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR last_error IS NOT NULL;
 END
