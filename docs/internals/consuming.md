@@ -1,5 +1,7 @@
 # Consumer protocol
 
+See [consumer states](consumer-states.md) for call admission, results and invalidation.
+
 Here K is the saved next offset, C the next delivery and N the exclusive head.
 For compacted partitions F is the fold boundary. F0 and B are the boundary
 and head at the start of the rebuild.
