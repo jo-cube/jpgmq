@@ -113,8 +113,7 @@ internal class Consumption(
             forget(p, notices != null && p !in notices.revoked)
         }
         try { finishRelease() } catch (_: Exception) {
-            // The next poll retries exactly these generations before reading.
-            recheck = true
+            // The next poll retries releasing before reading or draining.
         }
     }
 
