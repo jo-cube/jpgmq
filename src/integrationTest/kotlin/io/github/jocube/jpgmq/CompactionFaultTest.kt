@@ -114,9 +114,11 @@ internal class CompactionFaultTest : CompactFixture() {
         put(*records.toTypedArray())
         rotate()
         put(*records.toTypedArray())
+        // Even with zero minimum lag a clock step back can turn a fold into a wait.
+        db.execute("UPDATE $log SET appended_at=clock_timestamp()-interval '1 day'")
         source.connection.use { gate ->
             gate.autoCommit = false
-            Publisher(source).use { it.publish(gate, listOf(records[0])) }
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { it.publish(gate, listOf(records[0])) }
             due()
             repeat(2) {
                 db.execute("UPDATE jpgmq.topics SET next_phase=0 WHERE id=${topic.id}")
