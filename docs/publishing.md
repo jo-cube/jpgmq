@@ -21,8 +21,15 @@ Multi-partition lists and calls exceeding 4,096 records or 8 MiB go
 straight to checkout. Expect no speedup across different keys. For
 independent commits, send every record before waiting. Locally, 32 callers
 with ten keyed records each across 64 partitions stored 44,610 messages/s
-with zero-linger `send` versus 5,413 with `publish`. Wait for the send
-receipt to prevent a later `publish` overtaking it.
+with zero-linger `send` versus 5,413 with `publish`. When hundreds of
+callers wait on one multi-partition topic, `send(record).get()` with
+`linger` set to zero can also outperform `publish` because it gathers all
+partitions into one statement: on PostgreSQL 18.7 with a real disk
+(`fsync` and `synchronous_commit` on, 200-byte keyless records across
+eight partitions, ten-connection pool), it stored 1.4 to 1.8 times as
+many messages per second at 32 to 2,000 callers. `publish` remains the
+simpler choice otherwise. Wait for the send receipt to prevent a later
+`publish` overtaking it.
 
 ## Publish with application data
 

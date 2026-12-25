@@ -43,11 +43,20 @@ other work on a small pool.
 ## Long transactions
 
 An open transaction or old snapshot can keep PostgreSQL from removing old
-row versions. Tables grow and each update to a busy partition or group
-can take longer. In `pg_stat_activity`, sort by `xact_start` with the oldest
-first. Look for an old `backend_xmin` and sessions `idle in transaction`.
-Check with the owner before interrupting a backup, report or application
-transaction. Commit or roll back promptly when the work is finished.
+row versions. Tables and indexes grow and each update to a busy partition,
+group or compacted `latest_<id>` table can take longer. Once the
+transaction ends and vacuum runs, lookups and folds return to normal cost
+and PostgreSQL reuses the freed space for later updates without growing
+further, but it does not return the file space to the operating system by
+itself, and a taller bloated offset index on `latest_<id>` can add pages
+to rebuilds. Without stopping the application, `REINDEX TABLE CONCURRENTLY
+jpgmq.latest_<id>` shrinks bloated indexes online and restores rebuild
+page counts; returning heap space without an `ACCESS EXCLUSIVE` lock
+requires an online rewrite tool such as `pg_repack`. In `pg_stat_activity`,
+sort by `xact_start` with the oldest first. Look for an old `backend_xmin`
+and sessions `idle in transaction`. Check with the owner before
+interrupting a backup, report or application transaction. Commit or roll
+back promptly when the work is finished.
 
 ## Timeouts and shutdown
 
