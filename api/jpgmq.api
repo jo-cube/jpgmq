@@ -163,10 +163,16 @@ public final class io/github/jocube/jpgmq/HeaderGetter : io/opentelemetry/contex
 public final class io/github/jocube/jpgmq/Jpgmq {
 	public static final field INSTANCE Lio/github/jocube/jpgmq/Jpgmq;
 	public static final fun createTopic (Ljava/sql/Connection;Lio/github/jocube/jpgmq/TopicConfig;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun createTopic (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun createTopic (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;Ljava/time/Duration;)Lio/github/jocube/jpgmq/Topic;
+	public static synthetic fun createTopic$default (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;Ljava/time/Duration;ILjava/lang/Object;)Lio/github/jocube/jpgmq/Topic;
 	public static final fun initialize (Ljavax/sql/DataSource;)V
 	public static final fun initialize (Ljavax/sql/DataSource;Ljava/time/Duration;)V
 	public static synthetic fun initialize$default (Ljavax/sql/DataSource;Ljava/time/Duration;ILjava/lang/Object;)V
 	public static final fun openTopic (Ljava/sql/Connection;Ljava/lang/String;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun openTopic (Ljavax/sql/DataSource;Ljava/lang/String;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun openTopic (Ljavax/sql/DataSource;Ljava/lang/String;Ljava/time/Duration;)Lio/github/jocube/jpgmq/Topic;
+	public static synthetic fun openTopic$default (Ljavax/sql/DataSource;Ljava/lang/String;Ljava/time/Duration;ILjava/lang/Object;)Lio/github/jocube/jpgmq/Topic;
 }
 
 public final class io/github/jocube/jpgmq/Maintenance : java/lang/AutoCloseable {

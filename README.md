@@ -26,7 +26,7 @@ Point your Gradle build at that Maven repository and add
 `implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")`.
 Once the alpha ships, use `mavenCentral()` and version `0.1.0-alpha.1`.
 
-Call `hello(pool)` with a fresh database and auto-commit enabled. The first
+Call `hello(pool)` with a fresh database. The first
 poll normally starts at the end. `EARLIEST` includes the greeting we just wrote.
 
 ```kotlin
@@ -36,7 +36,7 @@ import javax.sql.DataSource
 
 fun hello(pool: DataSource) {
     Jpgmq.initialize(pool)
-    val topic = pool.connection.use { Jpgmq.createTopic(it, TopicConfig("greetings", 1)) }
+    val topic = Jpgmq.createTopic(pool, TopicConfig("greetings", 1))
     Publisher(pool).use { it.publish(PublishRecord(topic, "hello".toByteArray())) }
     val config = ConsumerConfig("printer") { autoOffsetReset = AutoOffsetReset.EARLIEST }
     Consumer(pool, config).use { reader ->

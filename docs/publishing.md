@@ -1,8 +1,10 @@
 # Publishing
 
-[Create the topic](../README.md#first-message) at READ COMMITTED. With auto-commit
-off, commit before sharing it and roll back on failure. Reopen with the same
-definition or `pool.connection.use { Jpgmq.openTopic(it, "orders") }`.
+[Create the topic](../README.md#first-message) at READ COMMITTED. The pool
+overload commits before returning. Reopen with the same definition or
+`Jpgmq.openTopic(pool, "orders")`. Both accept the same `requestTimeout` as
+`initialize`. If you supply a connection with auto-commit off, commit before
+sharing the topic and roll back on failure.
 Share a `Publisher` across threads.
 
 | Choose | When | Result |

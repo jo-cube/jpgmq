@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CyclicBarrier
@@ -11,6 +12,24 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
 internal class TopicStorageTest : StorageFixture() {
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `topic operations own the loan with either pool default`(auto: Boolean) {
+        oneSlot(source) { isAutoCommit = auto }.use { pool ->
+            val config = TopicConfig("pooled", 2)
+            val stored = Jpgmq.createTopic(pool, config)
+            source.connection.use { assertEquals(stored, Jpgmq.openTopic(it, config.name)) }
+            assertThrows(IllegalArgumentException::class.java) { Jpgmq.createTopic(pool, TopicConfig(config.name, 3)) }
+            assertThrows(IllegalStateException::class.java) { Jpgmq.openTopic(pool, "missing") }
+            assertEquals(stored, Jpgmq.openTopic(pool, config.name))
+            pool.connection.use { assertEquals(auto, it.autoCommit) }
+        }
+    }
+
+    @Test fun `topic operations validate request timeouts before checkout`() {
+        assertThrows(IllegalArgumentException::class.java) { Jpgmq.createTopic(source, topic.config, Duration.ZERO) }
+        assertThrows(IllegalArgumentException::class.java) { Jpgmq.openTopic(source, topic.config.name, Duration.ZERO) }
+    }
+
     @ParameterizedTest @EnumSource(value = CleanupPolicy::class, names = ["DELETE", "COMPACT"])
     fun `nonstandard rings and larger messages survive reopen and fetch`(cleanup: CleanupPolicy) {
         val config = TopicConfig("custom", 1) {

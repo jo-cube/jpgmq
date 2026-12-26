@@ -6,7 +6,7 @@ import javax.sql.DataSource
 
 fun hello(pool: DataSource) {
     Jpgmq.initialize(pool)
-    val topic = pool.connection.use { Jpgmq.createTopic(it, TopicConfig("greetings", 1)) }
+    val topic = Jpgmq.createTopic(pool, TopicConfig("greetings", 1))
     Publisher(pool).use { it.publish(PublishRecord(topic, "hello".toByteArray())) }
     val config = ConsumerConfig("printer") { autoOffsetReset = AutoOffsetReset.EARLIEST }
     Consumer(pool, config).use { reader ->

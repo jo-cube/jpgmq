@@ -46,6 +46,13 @@ public object Jpgmq {
             .migrate()
     }
 
+    /** Create or reopen in a borrowed transaction. Commit before returning, even with auto-commit off. */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(SQLException::class)
+    public fun createTopic(dataSource: DataSource, config: TopicConfig, requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT): Topic =
+        TimedSource(dataSource, requestTimeout).transaction { create(it, config) }
+
     /**
      * Create or reopen an identical topic at READ COMMITTED. A conflicting definition throws [IllegalArgumentException].
      * With auto-commit, run one transaction and restore auto-commit. Otherwise the caller commits or rolls back.
@@ -96,6 +103,13 @@ public object Jpgmq {
         "cleanup_policy, min_compaction_lag_millis, max_compaction_lag_millis, min_cleanable_dirty_ratio, delete_retention_millis"
     private const val utf8 = "current_setting('server_encoding') = 'UTF8'"
     private const val result = "id, current_setting('block_size')::int"
+
+    /** Read a topic on a borrowed connection. A missing topic throws [IllegalStateException]. */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(SQLException::class)
+    public fun openTopic(dataSource: DataSource, name: String, requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT): Topic =
+        TimedSource(dataSource, requestTimeout).borrow { openTopic(it, name) }
 
     /** Read a definition on the supplied connection. Throws [IllegalStateException] if no such topic is visible. */
     @JvmStatic
