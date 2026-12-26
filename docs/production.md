@@ -16,6 +16,12 @@ timeout. jpgmq closes its loans. You close the pool.
 | Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
 | Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
 
+In Spring Boot 3 applications without their own Flyway migrations, set
+`spring.flyway.enabled=false` and call `Jpgmq.initialize` yourself.
+If the application also runs migrations, use the same Flyway version for
+both. When instances call `initialize` together, they wait for the lock
+without a retry limit and proceed in turn, about one instance per second.
+
 A held partition can occupy up to `maxInFlightPerPartition` connections
 per publisher for shared `publish` statements (default 5). If transactions
 can hold partitions for a long time, set this below the pool size. Use
