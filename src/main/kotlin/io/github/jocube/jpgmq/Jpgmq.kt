@@ -35,16 +35,17 @@ public object Jpgmq {
             }
         }
 
-        Flyway.configure(Jpgmq::class.java.classLoader)
-            .dataSource(pool)
-            .defaultSchema("jpgmq")
-            .schemas("jpgmq")
-            .locations("classpath:jpgmq/db/migration")
-            .validateMigrationNaming(true)
-            .failOnMissingLocations(true)
-            .load()
-            .migrate()
+        flyway().dataSource(pool).load().migrate()
     }
+
+    @JvmSynthetic
+    internal fun flyway() = Flyway.configure(Jpgmq::class.java.classLoader)
+        .defaultSchema("jpgmq")
+        .schemas("jpgmq")
+        .locations("classpath:jpgmq/db/migration")
+        .validateMigrationNaming(true)
+        .failOnMissingLocations(true)
+        .lockRetryCount(-1)
 
     /** Create or reopen in a borrowed transaction. Commit before returning, even with auto-commit off. */
     @JvmStatic

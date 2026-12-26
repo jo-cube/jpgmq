@@ -6,6 +6,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class MigrationTest {
+    @Test fun `initializers keep waiting for the migration lock`() {
+        assertEquals(-1, Jpgmq.flyway().lockRetryCount)
+    }
+
     @Test fun `migrations stay within ASCII so non-UTF8 servers can initialize`() {
         val dir = Path.of("src/main/resources/jpgmq/db/migration")
         val files = Files.list(dir).use { stream ->
