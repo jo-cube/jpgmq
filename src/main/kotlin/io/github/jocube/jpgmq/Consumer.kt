@@ -169,7 +169,7 @@ public class Consumer(
         val started = System.nanoTime()
         val state = subscribed()
         rested = 0
-        val batch = try { read(state, if (timeout.isZero) null else started + timeout.toNanos()) } catch (error: Throwable) {
+        val batch = try { read(state, if (timeout.isZero) null else started + NANOSECONDS.convert(timeout)) } catch (error: Throwable) {
             if (error !is WakeupException && error !is InterruptedException && !admission.isClosing) {
                 telemetry?.failed(Call.POLL, System.nanoTime() - started - rested, error)
             }

@@ -281,6 +281,16 @@ internal open class ConsumerTest : StorageFixture() {
         }
     }
 
+    @Test fun `a poll beyond the nanosecond range delivers and honors wakeup`() {
+        publish()
+        consumer().use { c ->
+            val wait = Duration.ofMillis(Long.MAX_VALUE)
+            assertEquals(0L, c.poll(wait).single().offset)
+            c.wakeup()
+            assertThrows(WakeupException::class.java) { c.poll(wait) }
+        }
+    }
+
     @Test fun `wakeup and close release the waiting caller without lending its socket to anyone else`() {
         val pool = FetchGate(source)
         val c = consumer(pool)
