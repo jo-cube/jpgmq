@@ -151,7 +151,7 @@ internal class CompactionFaultTest : CompactFixture() {
         rotate()
         steps()
         val other = create(TopicConfig("another", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
-        Publisher(source).use { it.publish(PublishRecord(other, null, byteArrayOf())) }
+        Publisher(source).use { it.publish(PublishRecord(other, byteArrayOf(), null)) }
         db.execute("UPDATE jpgmq.topics SET opened_at=now()-interval '9 days' WHERE id=${other.id}")
         source.connection.use { reader ->
             reader.autoCommit = false
@@ -200,7 +200,7 @@ internal class CompactionFaultTest : CompactFixture() {
         maintain(source)
         assertEquals("1", scalar("SELECT failures FROM $catalog"))
         val other = create(TopicConfig("healthy", 2) { cleanupPolicy = CleanupPolicy.COMPACT })
-        Publisher(source).use { it.publish(PublishRecord(other, null, byteArrayOf())) }
+        Publisher(source).use { it.publish(PublishRecord(other, byteArrayOf(), null)) }
         db.execute("UPDATE jpgmq.topics SET opened_at=now()-interval '8 days' WHERE id=${other.id}")
         db.execute("ALTER TABLE jpgmq.unavailable RENAME TO latest_${topic.id}")
         val config = MaintenanceConfig { interval = Duration.ofMillis(20) }

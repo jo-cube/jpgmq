@@ -84,7 +84,7 @@ internal class CompactionTrafficTest : StorageFixture() {
                                         val input = List(6) { i ->
                                             val key = "k${(turn+i*7)%89}".toByteArray()
                                             val value = if ((turn+i)%5==0) null else "$writer-$turn-$i".toByteArray()
-                                            PublishRecord(t, value, key)
+                                            PublishRecord(t, key, value)
                                         }
                                         fun remember(i: Int, result: PublishedRecord) {
                                             val id = "${t.id}/${result.partition}/${result.offset}"

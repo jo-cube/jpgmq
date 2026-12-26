@@ -35,7 +35,7 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             for (p in 0 until partitions) {
                 for (i in 0 until count) {
                     val key = if (t.compacted) byteArrayOf(p.toByte(), i.toByte()) else null
-                    writer.publish(PublishRecord(t, byteArrayOf(i.toByte()), key, partition = if (t.compacted) null else p))
+                    writer.publish(PublishRecord(t, key, byteArrayOf(i.toByte()), partition = if (t.compacted) null else p))
                 }
             }
         }
@@ -51,8 +51,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         topic = compact
         publish(others[0], 2)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(0), byteArrayOf(1)))
-            writer.publish(PublishRecord(compact, null, byteArrayOf(1)))
+            writer.publish(PublishRecord(compact, byteArrayOf(1), byteArrayOf(0)))
+            writer.publish(PublishRecord(compact, byteArrayOf(1), null))
         }
         db.execute("UPDATE jpgmq.topics SET next_run='infinity', idle_leaf=NULL")
         rotate()
@@ -123,8 +123,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         topic = t1
         db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(t1, byteArrayOf(1), byteArrayOf(9)))
-            writer.publish(PublishRecord(t1, null, byteArrayOf(9)))
+            writer.publish(PublishRecord(t1, byteArrayOf(9), byteArrayOf(1)))
+            writer.publish(PublishRecord(t1, byteArrayOf(9), null))
         }
         rotate()
         repeat(3) { assertEquals(t1.id, maintain(source)) }
@@ -921,8 +921,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
     @Test fun `resuming a paused partition does not mark an abandoned fetch page checked`() {
         val t = create(TopicConfig("resume-unchk", 2))
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(t, byteArrayOf(0), null, partition = 0))
-            for (i in 0 until 4) writer.publish(PublishRecord(t, byteArrayOf(i.toByte()), null, partition = 1))
+            writer.publish(PublishRecord(t, null, byteArrayOf(0), partition = 0))
+            for (i in 0 until 4) writer.publish(PublishRecord(t, null, byteArrayOf(i.toByte()), partition = 1))
         }
         val switcher = Switch(source)
         val peer = Membership(source, config(), listOf(t))
@@ -936,8 +936,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
                 val p1 = TopicPartition(t, 1)
                 c.pause(listOf(p1))
                 Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                    writer.publish(PublishRecord(t, byteArrayOf(1), null, partition = 0))
-                    writer.publish(PublishRecord(t, byteArrayOf(2), null, partition = 0))
+                    writer.publish(PublishRecord(t, null, byteArrayOf(1), partition = 0))
+                    writer.publish(PublishRecord(t, null, byteArrayOf(2), partition = 0))
                 }
                 val gate = FetchGate(source)
                 switcher.next = gate
@@ -1110,14 +1110,14 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val other = TopicPartition(others[0], 0)
         publish(others[0], 2)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
+            writer.publish(PublishRecord(compact, "k1".toByteArray(), byteArrayOf(1)))
         }
         Consumer(source, config("gap-a") { maxPollRecords = 1; fetchMaxBytes = 1 }).use { c ->
             c.subscribe(all)
             c.commit(c.poll(ZERO))
             c.commit(c.poll(ZERO))
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+                writer.publish(PublishRecord(compact, "k1".toByteArray(), null))
             }
             forgetCompacted(compact, listOf(0), 2)
             c.pause(listOf(other))
@@ -1142,17 +1142,17 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val k1 = keyFor(compact, 1)
         val p0 = TopicPartition(compact, 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+            writer.publish(PublishRecord(compact, k0, byteArrayOf(1)))
         }
         Consumer(source, config("gap-b") { maxPollRecords = 1 }).use { c ->
             c.subscribe(compact)
             c.commit(c.poll(ZERO))
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, null, k0))
+                writer.publish(PublishRecord(compact, k0, null))
             }
             forgetCompacted(compact, listOf(0), 2)
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+                repeat(5) { i -> writer.publish(PublishRecord(compact, k1, byteArrayOf(i.toByte()))) }
             }
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(p0, gap.topicPartition)
@@ -1175,8 +1175,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val k0 = keyFor(compact, 0)
         val k1 = keyFor(compact, 1)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k1))
+            writer.publish(PublishRecord(compact, k0, byteArrayOf(1)))
+            writer.publish(PublishRecord(compact, k1, byteArrayOf(1)))
         }
         val switcher = Switch(source)
         Consumer(switcher, config("gap-c") { maxPollRecords = 10 }).use { c ->
@@ -1184,8 +1184,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             c.commit(c.poll(ZERO))
             c.commit(c.poll(ZERO))
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, null, k0))
-                writer.publish(PublishRecord(compact, null, k1))
+                writer.publish(PublishRecord(compact, k0, null))
+                writer.publish(PublishRecord(compact, k1, null))
             }
             forgetCompacted(compact, listOf(0, 1), 2)
             var published = false
@@ -1221,18 +1221,18 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val k1 = keyFor(compact, 1)
         val p0 = TopicPartition(compact, 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+            writer.publish(PublishRecord(compact, k0, byteArrayOf(1)))
         }
         Consumer(source, config("gap-d") { maxPollRecords = 1 }).use { c ->
             c.subscribe(compact)
             c.commit(c.poll(ZERO))
         }
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, null, k0))
+            writer.publish(PublishRecord(compact, k0, null))
         }
         forgetCompacted(compact, listOf(0), 2)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+            repeat(5) { i -> writer.publish(PublishRecord(compact, k1, byteArrayOf(i.toByte()))) }
         }
         Consumer(source, config("gap-d") { maxPollRecords = 1 }).use { c ->
             c.subscribe(listOf(compact), object : ConsumerRebalanceListener {
@@ -1257,18 +1257,18 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val k1 = keyFor(compact, 1)
         val p0 = TopicPartition(compact, 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
+            writer.publish(PublishRecord(compact, k0, byteArrayOf(1)))
         }
         val switcher = Switch(source)
         Consumer(switcher, config("gap-e") { maxPollRecords = 1 }).use { c ->
             c.subscribe(compact)
             c.commit(c.poll(ZERO))
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, null, k0))
+                writer.publish(PublishRecord(compact, k0, null))
             }
             forgetCompacted(compact, listOf(0), 2)
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                repeat(5) { i -> writer.publish(PublishRecord(compact, byteArrayOf(i.toByte()), k1)) }
+                repeat(5) { i -> writer.publish(PublishRecord(compact, k1, byteArrayOf(i.toByte()))) }
             }
             val gate = FetchGate(source)
             switcher.next = gate
@@ -1294,8 +1294,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         })
         val p = TopicPartition(compact, 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
-            writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+            writer.publish(PublishRecord(compact, "k1".toByteArray(), byteArrayOf(1)))
+            writer.publish(PublishRecord(compact, "k1".toByteArray(), null))
         }
         forgetCompacted(compact, listOf(0), 2)
         Consumer(source, config("gap-f") { maxPollRecords = 1 }).use { c ->
@@ -1320,8 +1320,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         })
         val p = TopicPartition(compact, 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), "k1".toByteArray()))
-            writer.publish(PublishRecord(compact, null, "k1".toByteArray()))
+            writer.publish(PublishRecord(compact, "k1".toByteArray(), byteArrayOf(1)))
+            writer.publish(PublishRecord(compact, "k1".toByteArray(), null))
         }
         forgetCompacted(compact, listOf(0), 2)
         Consumer(source, config("gap-g") { maxPollRecords = 1 }).use { c ->
@@ -1346,21 +1346,21 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val p1 = TopicPartition(compact, 1)
         val other = TopicPartition(others[0], 0)
         Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k0))
-            writer.publish(PublishRecord(compact, null, k0))
-            writer.publish(PublishRecord(compact, byteArrayOf(1), k1))
+            writer.publish(PublishRecord(compact, k0, byteArrayOf(1)))
+            writer.publish(PublishRecord(compact, k0, null))
+            writer.publish(PublishRecord(compact, k1, byteArrayOf(1)))
         }
         Consumer(source, config("gap-sib") { maxPollRecords = 10 }).use { c ->
             c.subscribe(all)
             c.commit(c.poll(ZERO))
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, null, k1))
+                writer.publish(PublishRecord(compact, k1, null))
             }
             forgetCompacted(compact, listOf(0, 1), 2)
             // Restart p0 so p0 has an allowed skip [0, 2) plus a record at offset 2, while p1 still has gap [1, 2).
             c.seekToBeginning(p0)
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
-                writer.publish(PublishRecord(compact, byteArrayOf(9), k0))
+                writer.publish(PublishRecord(compact, k0, byteArrayOf(9)))
             }
             publish(others[0], 1)
             c.pause(listOf(other))

@@ -14,7 +14,7 @@ import javax.sql.DataSource
 
 internal class RequestTimeoutTest : StorageFixture() {
     private val timeout = Duration.ofMillis(200)
-    private val record get() = PublishRecord(topic, null, partition = 0)
+    private val record get() = PublishRecord(topic, null, null, partition = 0)
 
     private fun DataSource.pid() = connection.use { it.unwrap(PGConnection::class.java).backendPID }
 

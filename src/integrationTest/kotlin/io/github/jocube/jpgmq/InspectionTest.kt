@@ -15,11 +15,11 @@ internal class InspectionTest : StorageFixture() {
         Publisher(source).use { p ->
             p.publish(listOf(
                 PublishRecord(topic, bytes, bytes, headers, 0),
-                PublishRecord(topic, null, byteArrayOf(), partition = 0),
                 PublishRecord(topic, byteArrayOf(), null, partition = 0),
-                PublishRecord(topic, byteArrayOf(-1), "two".toByteArray(), partition = 0),
+                PublishRecord(topic, null, byteArrayOf(), partition = 0),
+                PublishRecord(topic, "two".toByteArray(), byteArrayOf(-1), partition = 0),
             ))
-            p.publish(PublishRecord(topic, null, partition = 1))
+            p.publish(PublishRecord(topic, null, null, partition = 1))
         }
         val view = "jpgmq.messages_events"
         assertEquals("5", scalar("SELECT count(*) FROM $view WHERE time BETWEEN '$before' AND clock_timestamp()+interval '1 minute'"))
@@ -44,8 +44,8 @@ internal class InspectionTest : StorageFixture() {
         })
         Publisher(source).use { p ->
             for (t in listOf(topic, other)) {
-                for (i in 0..1) p.publish(PublishRecord(t, "🙂".toByteArray(), "a".toByteArray(), partition = i))
-                p.publish(PublishRecord(t, null, "b".toByteArray(), partition = 0))
+                for (i in 0..1) p.publish(PublishRecord(t, "a".toByteArray(), "🙂".toByteArray(), partition = i))
+                p.publish(PublishRecord(t, "b".toByteArray(), null, partition = 0))
                 if (t.config.keyLookup) {
                     db.execute("""
                         UPDATE jpgmq.log_${t.id} SET key_prints = (
@@ -70,7 +70,7 @@ internal class InspectionTest : StorageFixture() {
         Publisher(source).use { p ->
             for (suffix in listOf("A", "B")) {
                 val t = create(TopicConfig(prefix + suffix, 1))
-                val records = List(500) { PublishRecord(t, null, ByteArray(it).also(rng::nextBytes)) }
+                val records = List(500) { PublishRecord(t, ByteArray(it).also(rng::nextBytes), null) }
                 p.publish(records)
                 val name = "messages_" + prefix.take(53 - t.id.toString().length) + "$" + t.id
                 assertEquals("500", scalar("SELECT count(*) FROM jpgmq.\"$name\""))
@@ -91,13 +91,13 @@ internal class InspectionTest : StorageFixture() {
             Header("bin", """{"hex":"4100"}""".toByteArray()),
         )
         Publisher(source).use { p ->
-            p.publish(PublishRecord(topic, null, headers = fields))
+            p.publish(PublishRecord(topic, null, null, headers = fields))
             assertEquals(
                 """[["type","application/json"],["q\"\\","🙂\"\\\u000a"],["bin",{"hex":"c328"}],["bin",{"hex":"4100"}],["bin","{\"hex\":\"4100\"}"]]""",
                 scalar("SELECT headers::text FROM jpgmq.messages_events"),
             )
             val text = ByteArray(800000) { 65 }
-            p.publish(PublishRecord(topic, null, headers = listOf(Header("x", text))))
+            p.publish(PublishRecord(topic, null, null, headers = listOf(Header("x", text))))
             assertEquals("800010", scalar("SELECT max(octet_length(headers::text)) FROM jpgmq.messages_events"))
         }
     }

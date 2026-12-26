@@ -33,7 +33,7 @@ internal class ConcurrentGroupsTest : StorageFixture() {
                 val records = List(48) { n ->
                     val key = (n % 23).toString().toByteArray()
                     val value = if (t.compacted && (n + round) % 11 == 0) null else (round * 100 + n).toString().toByteArray()
-                    PublishRecord(t, value, key, partition = if (t.compacted) null else n % 4)
+                    PublishRecord(t, key, value, partition = if (t.compacted) null else n % 4)
                 }
                 source.transaction { c ->
                     val stored = publisher.publish(c, records)

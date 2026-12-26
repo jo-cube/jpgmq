@@ -28,7 +28,7 @@ internal fun oneSlot(source: DataSource, customize: HikariConfig.() -> Unit = {}
     })
 
 internal class FaultTest : StorageFixture() {
-    private val item get() = PublishRecord(topic, byteArrayOf(1), partition = 0)
+    private val item get() = PublishRecord(topic, null, byteArrayOf(1), partition = 0)
     private fun count() = scalar("SELECT count(*) FROM jpgmq.messages_events").toInt()
 
     @ParameterizedTest @ValueSource(booleans = [true, false])

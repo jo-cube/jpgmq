@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 
 internal class LoanHandoffIntegrationTest : StorageFixture() {
-    private val item get() = PublishRecord(topic, byteArrayOf(1), partition = 0)
+    private val item get() = PublishRecord(topic, null, byteArrayOf(1), partition = 0)
 
     @ParameterizedTest @CsvSource("true,true", "true,false", "false,true", "false,false")
     fun `shutdown during hidden commit reply waits without aborting owner`(pooled: Boolean, lost: Boolean) {

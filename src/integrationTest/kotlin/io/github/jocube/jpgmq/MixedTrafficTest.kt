@@ -71,7 +71,7 @@ internal class MixedTrafficTest : StorageFixture() {
     }
 
     private fun forceTakeover() {
-        Publisher(source).use { it.publish(List(4) { PublishRecord(topic, "seed".toByteArray(), partition = 3) }) }
+        Publisher(source).use { it.publish(List(4) { PublishRecord(topic, null, "seed".toByteArray(), partition = 3) }) }
         consumer(limit = 1).use { old ->
             val batch = old.poll(ZERO)
             val later = List(2) { old.poll(ZERO) }
@@ -159,7 +159,7 @@ internal class MixedTrafficTest : StorageFixture() {
     }
 
     private fun write(pool: DataSource, publisher: Publisher, writer: Int, turn: Int, side: Topic) {
-        val input = List(16) { n -> PublishRecord(topic, "$writer-$turn-$n".toByteArray(), partition = n % 4) }
+        val input = List(16) { n -> PublishRecord(topic, null, "$writer-$turn-$n".toByteArray(), partition = n % 4) }
         val results = when (writer) {
             0 -> publisher.publish(input)
             1 -> {

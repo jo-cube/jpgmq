@@ -13,7 +13,7 @@ internal class SeveralTopicsTest : StorageFixture() {
 
     private fun write(t: Topic, n: Int = 1) {
         Publisher(source).use { p ->
-            p.publish(List(n) { PublishRecord(t, t.config.name.toByteArray(), byteArrayOf(1),
+            p.publish(List(n) { PublishRecord(t, byteArrayOf(1), t.config.name.toByteArray(),
                 partition = if (t.compacted) null else 0) })
         }
     }

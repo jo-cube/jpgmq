@@ -119,7 +119,7 @@ internal class TimeSearchTest : CompactFixture() {
                 // Mostly forwards, now and then a jump back over many messages.
                 val step = if (random.nextInt(25) == 0) -random.nextInt(9000) else random.nextInt(400)
                 c.createStatement().use { it.execute("UPDATE clock SET at=at+$step*interval '1 millisecond'") }
-                p.publish(c, List(random.nextInt(1, 4)) { PublishRecord(topic, "v".toByteArray(), "k${random.nextInt(60)}".toByteArray()) })
+                p.publish(c, List(random.nextInt(1, 4)) { PublishRecord(topic, "k${random.nextInt(60)}".toByteArray(), "v".toByteArray()) })
                 c.commit()
             }
         } }

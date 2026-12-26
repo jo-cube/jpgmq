@@ -242,8 +242,8 @@ internal class HandoverTest : StorageFixture() {
                     gate.await(5, SECONDS)
                     if (n == 0) Publisher(source).use { publisher ->
                         repeat(12) {
-                            publisher.publish(PublishRecord(topic, byteArrayOf(1), partition = it % 4))
-                            publisher.publish(PublishRecord(other, byteArrayOf(2), byteArrayOf(it.toByte())))
+                            publisher.publish(PublishRecord(topic, null, byteArrayOf(1), partition = it % 4))
+                            publisher.publish(PublishRecord(other, byteArrayOf(it.toByte()), byteArrayOf(2)))
                         }
                     } else repeat(3) {
                         Consumer(source, ConsumerConfig("workers") { autoOffsetReset = AutoOffsetReset.EARLIEST }).use { c ->

@@ -1,9 +1,22 @@
 package io.github.jocube.jpgmq
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class RecordEncodingTest {
+    @Test fun `positional record takes the key before the value and allows a value alone`() {
+        val topic = Topic(1, TopicConfig("orders", 1), 1)
+        val key = byteArrayOf(1)
+        val value = byteArrayOf(2)
+        val keyed = PublishRecord(topic, key, value)
+        assertArrayEquals(key, keyed.key)
+        assertArrayEquals(value, keyed.value)
+        val plain = PublishRecord(topic, value)
+        assertEquals(null, plain.key)
+        assertArrayEquals(value, plain.value)
+    }
+
     @Test
     fun `Murmur3 matches original SMHasher x86_32 seed zero vectors including high bytes and tails`() {
         val vectors = mapOf(

@@ -61,7 +61,7 @@ private fun runCase(c: Case, quick: Boolean, pool: HikariDataSource, observer: C
         List(c.size) { row ->
             val n = call * c.size + row
             val key = "key-${n.toString().padStart(8, '0')}".toByteArray()
-            PublishRecord(topics[call % c.topics], payload(n, rng), key, partition = row % partitions)
+            PublishRecord(topics[call % c.topics], key, payload(n, rng), partition = row % partitions)
         }
     }
     val durations = LongArray(maxOf(count, warmup))

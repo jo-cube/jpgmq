@@ -55,7 +55,7 @@ internal class TelemetryTest : CompactFixture() {
         Publisher(pool, PublisherConfig { automaticCleanup = false; openTelemetry = seen.api; configure() })
 
     private fun message(size: Int = 1, headers: List<Header> = emptyList()) =
-        PublishRecord(topic, ByteArray(size), headers = headers, partition = 0)
+        PublishRecord(topic, null, ByteArray(size), headers = headers, partition = 0)
 
     private fun stored(group: String = "reader"): List<List<String>> =
         consumer(group = group).use { c -> c.poll(ZERO).map { it.headers.text() } }
@@ -343,7 +343,7 @@ internal class TelemetryTest : CompactFixture() {
 
     // Limits
 
-    private val cost = Message(PublishRecord(Topic(1, TopicConfig("t", 1), 1), null, headers = listOf(traceparent(remote(1))))).bytes
+    private val cost = Message(PublishRecord(Topic(1, TopicConfig("t", 1), 1), null, null, headers = listOf(traceparent(remote(1))))).bytes
 
     @Test fun `a message at its size limit goes without the header`() {
         topic = create(TopicConfig("small", 1) { maxMessageBytes = 200 })

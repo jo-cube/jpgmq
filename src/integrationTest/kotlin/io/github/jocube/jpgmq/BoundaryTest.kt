@@ -43,7 +43,7 @@ internal class BoundaryTest : StorageFixture() {
     @Test fun `time and compacted boundaries sample all targets in a single trip and recover without a target reply`() {
         val log = create(TopicConfig("stream", 2))
         publish(2)
-        Publisher(source).use { it.publish(PublishRecord(log, byteArrayOf(1), partition = 1)) }
+        Publisher(source).use { it.publish(PublishRecord(log, null, byteArrayOf(1), partition = 1)) }
         val pool = object : Intercept(source) {
             var lose = false
             override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {

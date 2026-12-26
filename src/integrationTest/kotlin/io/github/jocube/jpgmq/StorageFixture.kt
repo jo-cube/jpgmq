@@ -17,7 +17,7 @@ internal abstract class StorageFixture {
         val state = create(TopicConfig("companion", 4) { cleanupPolicy = CleanupPolicy.COMPACT })
         val key = generateSequence(0) { it + 1 }.map { "other-$it".toByteArray() }.first { murmur2(it) and 3 == 0 }
         Publisher(source).use { p ->
-            p.publish(listOf(PublishRecord(state, byteArrayOf(42), key), PublishRecord(state, null, key)))
+            p.publish(listOf(PublishRecord(state, key, byteArrayOf(42)), PublishRecord(state, key, null)))
         }
         db.execute("""
             UPDATE jpgmq.floors SET compacted_to=2,forgotten_to=2 WHERE topic_id=${state.id} AND partition_id=0;

@@ -52,7 +52,7 @@ internal class MaintenanceTest : StorageFixture() {
         publish()
         source.connection.use { gate ->
             gate.autoCommit = false
-            Publisher(source).use { it.publish(gate, listOf(PublishRecord(topic, null, partition = 3))) }
+            Publisher(source).use { it.publish(gate, listOf(PublishRecord(topic, null, null, partition = 3))) }
             repeat(3) { assertEquals(topic.id, maintain(source)) }
             assertEquals("partition 3", scalar("SELECT blocked_on FROM jpgmq.topics WHERE blocked_since IS NOT NULL"))
             publish()

@@ -42,14 +42,14 @@ internal class WritePlanTest : StorageFixture() {
         Publisher(probe, PublisherConfig { linger = Duration.ofSeconds(10); batchSize = MAX_CALL_BYTES }).use { p ->
             val body = ByteArray(1000)
             val count = if (partitions == 16) 8000 else MAX_RECORDS
-            val records = List(count) { PublishRecord(target, body, partition = it % partitions) }
+            val records = List(count) { PublishRecord(target, null, body, partition = it % partitions) }
             assertEquals(count, p.publish(records).size)
             val pending = records.map { p.send(it) }
             p.flush()
             assertEquals(2L * count / partitions - 1, pending.last().get().offset)
             probe.connection.use { c ->
                 c.autoCommit = false
-                val large = PublishRecord(topic, ByteArray(1_000_000), partition = 0)
+                val large = PublishRecord(topic, null, ByteArray(1_000_000), partition = 0)
                 assertEquals(15L, p.publish(c, List(16) { large }).last().offset)
                 c.commit()
             }

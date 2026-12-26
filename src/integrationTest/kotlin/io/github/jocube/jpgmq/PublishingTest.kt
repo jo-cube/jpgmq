@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
 internal class PublishingTest : StorageFixture() {
-    private fun item(p: Int = 0, bytes: Int = 1) = PublishRecord(topic, ByteArray(bytes), partition = p)
+    private fun item(p: Int = 0, bytes: Int = 1) = PublishRecord(topic, null, ByteArray(bytes), partition = p)
     private fun rows() = scalar("SELECT count(*) FROM jpgmq.log_${topic.id}")
     private fun head() = scalar("SELECT sum(next_offset) FROM jpgmq.heads")
     private fun rejected(action: () -> Unit) {
@@ -36,9 +36,9 @@ internal class PublishingTest : StorageFixture() {
     @Test fun `routing chooses one sticky partition per batch with explicit overrides`() {
         val legacy = create(TopicConfig("legacy", 7) { partitioner = Partitioner.MURMUR3 })
         Publisher(source).use { p ->
-            assertEquals(0, p.publish(PublishRecord(topic, null, "21".toByteArray())).partition)
-            assertEquals((0xf6a5c420L % 7).toInt(), p.publish(PublishRecord(legacy, null, "foo".toByteArray())).partition)
-            assertEquals(3, p.publish(PublishRecord(topic, null, "21".toByteArray(), partition = 3)).partition)
+            assertEquals(0, p.publish(PublishRecord(topic, "21".toByteArray(), null)).partition)
+            assertEquals((0xf6a5c420L % 7).toInt(), p.publish(PublishRecord(legacy, "foo".toByteArray(), null)).partition)
+            assertEquals(3, p.publish(PublishRecord(topic, "21".toByteArray(), null, partition = 3)).partition)
             val nulls = List(20) { PublishRecord(topic, null) }
             repeat(5) { batch -> assertEquals(setOf(batch % 4), p.publish(nulls).map { it.partition }.toSet()) }
         }
@@ -52,8 +52,8 @@ internal class PublishingTest : StorageFixture() {
             assertTrue(p.publish(emptyList()).isEmpty())
             rejected { p.publish(item(4)) }
             rejected { p.publish(item(0, MIB + 1)) }
-            rejected { p.publish(PublishRecord(topic, ByteArray(MIB), byteArrayOf(1))) }
-            rejected { p.publish(PublishRecord(topic, null, headers = listOf(Header("\uD800", byteArrayOf())))) }
+            rejected { p.publish(PublishRecord(topic, byteArrayOf(1), ByteArray(MIB))) }
+            rejected { p.publish(PublishRecord(topic, null, null, headers = listOf(Header("\uD800", byteArrayOf())))) }
             rejected { p.publish(listOf(item(), PublishRecord(create(TopicConfig("two", 1)), null))) }
             assertFalse(touched)
         }

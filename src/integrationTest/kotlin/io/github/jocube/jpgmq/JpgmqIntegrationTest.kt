@@ -226,7 +226,7 @@ class JpgmqIntegrationTest {
             assertEquals(listOf("LATIN1"), latin.query("SHOW server_encoding"))
             val topic = source.connection.use { Jpgmq.createTopic(it, TopicConfig("latin", 1)) }
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { p ->
-                val receipt = p.publish(PublishRecord(topic, "hello".toByteArray(), "k".toByteArray()))
+                val receipt = p.publish(PublishRecord(topic, "k".toByteArray(), "hello".toByteArray()))
                 assertEquals(0L, receipt.offset)
             }
             Consumer(source, ConsumerConfig("g") {

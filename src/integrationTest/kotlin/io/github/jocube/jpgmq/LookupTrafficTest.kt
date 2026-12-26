@@ -105,7 +105,7 @@ internal class LookupTrafficTest : StorageFixture() {
                                         val t = topics[random.nextInt(3)]
                                         publisher.publish(List(random.nextInt(1, 25)) {
                                             val i = random.nextInt(70)
-                                            PublishRecord(t, if (i % 6 == 0) null else "v$i".toByteArray(), byteArrayOf(-1, i.toByte()))
+                                            PublishRecord(t, byteArrayOf(-1, i.toByte()), if (i % 6 == 0) null else "v$i".toByteArray())
                                         })
                                     }
                                 }

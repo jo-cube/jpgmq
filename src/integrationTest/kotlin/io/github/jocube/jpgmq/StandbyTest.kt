@@ -18,7 +18,7 @@ import javax.sql.DataSource
 @Isolated // ALTER SYSTEM affects the whole disposable server.
 internal class StandbyTest : StorageFixture() {
     private val timeout = Duration.ofMillis(300)
-    private val record get() = PublishRecord(topic, null, partition = 0)
+    private val record get() = PublishRecord(topic, null, null, partition = 0)
 
     private fun missingStandby(action: () -> Unit) {
         fun reload(expected: String) {

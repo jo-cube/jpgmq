@@ -25,7 +25,7 @@ fun main(args: Array<String>) {
             val prices = pool.connection.use { Jpgmq.openTopic(it, "prices") }
             // Reuse the saved group with no local state in this JVM.
             check(priceTable(pool, prices) == mapOf("tea" to 300))
-            Publisher(pool).use { it.publish(PublishRecord(prices, null, "tea".toByteArray())) }
+            Publisher(pool).use { it.publish(PublishRecord(prices, "tea".toByteArray(), null)) }
             check(priceTable(pool, prices).isEmpty())
             hello(pool)
         }
@@ -81,7 +81,7 @@ private fun seed(pool: DataSource) {
             LoggerFactory.getLogger("checkout").info("Payment stored at {}", receipt.get())
         }
         traced("dispatch") { Dispatch.ship(pool, orders) }
-        publisher.publish(listOf(250, 300).map { PublishRecord(prices, it.toString().toByteArray(), "tea".toByteArray()) })
+        publisher.publish(listOf(250, 300).map { PublishRecord(prices, "tea".toByteArray(), it.toString().toByteArray()) })
     }
     check(priceTable(pool, prices) == mapOf("tea" to 300))
 }

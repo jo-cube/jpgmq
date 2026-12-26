@@ -113,7 +113,7 @@ internal abstract class LookupCases(private val batch: Int) : CompactFixture() {
                 }
                 val value = when { i % 5 == 0 -> null; i % 13 == 0 -> byteArrayOf(-2, 0); else -> "v$i ü".toByteArray() }
                 val headers = if (i % 9 == 0) listOf(Header("h", byteArrayOf(-1)), Header("n", "$i".toByteArray())) else emptyList()
-                PublishRecord(t, value, key, headers, if (!t.compacted && i % 3 == 0) i / 3 % 2 else null)
+                PublishRecord(t, key, value, headers, if (!t.compacted && i % 3 == 0) i / 3 % 2 else null)
             }
             Publisher(source, PublisherConfig { automaticCleanup = false }).use { p ->
                 // Several rows get the same time, also across partitions.

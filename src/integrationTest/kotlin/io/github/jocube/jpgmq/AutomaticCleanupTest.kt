@@ -183,7 +183,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
                 }).also { c.commit() }
             }
             Publisher(other, PublisherConfig { automaticCleanup = false }).use { p ->
-                p.publish(PublishRecord(topic, byteArrayOf(1), byteArrayOf(2)))
+                p.publish(PublishRecord(topic, byteArrayOf(2), byteArrayOf(1)))
             }
             due()
             other.connection.use { watch ->

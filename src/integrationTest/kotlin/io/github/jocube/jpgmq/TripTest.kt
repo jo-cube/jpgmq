@@ -263,7 +263,7 @@ internal open class TripTest : StorageFixture() {
             }
 
             val traceWal = if (telemetryOverhead) 120L else 0L
-            val record = PublishRecord(topic, "payload".toByteArray(), keyFor(0), partition = if (topic.compacted) null else 0)
+            val record = PublishRecord(topic, keyFor(0), "payload".toByteArray(), partition = if (topic.compacted) null else 0)
             val config = PublisherConfig { automaticCleanup = false; requestTimeout = Duration.ofSeconds(1) }
 
             // 1. Topic administration: openTopic and createTopic
@@ -384,7 +384,7 @@ internal open class TripTest : StorageFixture() {
             // 6. Public SQL lookups, monitoring views, and held-transaction regime (once per policy)
             if (fullGuard) {
                 val lookupKey = keyFor(0) ?: "k0".toByteArray()
-                val keyedRecord = PublishRecord(topic, "payload".toByteArray(), lookupKey, partition = if (topic.compacted) null else 0)
+                val keyedRecord = PublishRecord(topic, lookupKey, "payload".toByteArray(), partition = if (topic.compacted) null else 0)
                 // On DELETE, TRUNCATE above emptied log_0; re-seed partitions 1..3 background rows for SQL checks.
                 if (!topic.compacted) {
                     db.execute("""

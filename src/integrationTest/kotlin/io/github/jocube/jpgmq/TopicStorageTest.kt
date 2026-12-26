@@ -25,8 +25,8 @@ internal class TopicStorageTest : StorageFixture() {
         assertThrows(IllegalArgumentException::class.java) { create(TopicConfig("custom", 1) { maxMessageBytes = 4 * MIB }) }
         val value = ByteArray(4 * MIB) { it.toByte() }
         Publisher(source).use { p ->
-            p.publish(PublishRecord(topic, value, if (topic.compacted) byteArrayOf() else null))
-            assertThrows(PublicationException::class.java) { p.send(PublishRecord(topic, value, byteArrayOf(1))) }
+            p.publish(PublishRecord(topic, if (topic.compacted) byteArrayOf() else null, value))
+            assertThrows(PublicationException::class.java) { p.send(PublishRecord(topic, byteArrayOf(1), value)) }
         }
         Consumer(source, ConsumerConfig("custom") {
             autoOffsetReset = AutoOffsetReset.EARLIEST

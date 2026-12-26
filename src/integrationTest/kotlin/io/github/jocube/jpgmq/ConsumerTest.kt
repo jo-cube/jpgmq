@@ -33,8 +33,8 @@ internal fun StorageFixture.keyFor(p: Int): ByteArray? = if (!topic.compacted) n
 
 internal fun StorageFixture.publish(count: Int = 1, p: Int = 0, bytes: Int = 4) {
     Publisher(source, PublisherConfig { automaticCleanup = false }).use { producer ->
-        producer.publish(List(count) { PublishRecord(topic, ByteArray(bytes) { it.toByte() },
-            key = keyFor(p), headers = listOf(Header("x", byteArrayOf(-1))), partition = p.takeUnless { topic.compacted }) })
+        producer.publish(List(count) { PublishRecord(topic, keyFor(p),
+            ByteArray(bytes) { it.toByte() }, headers = listOf(Header("x", byteArrayOf(-1))), partition = p.takeUnless { topic.compacted }) })
     }
 }
 

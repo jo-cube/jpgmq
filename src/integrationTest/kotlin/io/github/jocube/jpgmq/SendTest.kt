@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.TimeoutException
 
 internal class SendTest : StorageFixture() {
-    private fun item(n: Int = 0) = PublishRecord(topic, byteArrayOf(n.toByte()), partition = 0)
+    private fun item(n: Int = 0) = PublishRecord(topic, null, byteArrayOf(n.toByte()), partition = 0)
     private fun waiting(change: PublisherConfig.Options.() -> Unit = {}) = PublisherConfig {
         linger = Duration.ofSeconds(20)
         maxInFlightRequests = 1
@@ -27,7 +27,7 @@ internal class SendTest : StorageFixture() {
         val probe = Intercept(source)
         Publisher(probe, waiting { batchSize = 130 }).use { p ->
             val bytes = byteArrayOf(1)
-            val first = p.send(PublishRecord(topic, bytes, partition = 0))
+            val first = p.send(PublishRecord(topic, null, bytes, partition = 0))
             bytes[0] = 2
             val second = p.send(item(3))
             assertEquals(1L, second.get(6, SECONDS).offset)
@@ -37,7 +37,7 @@ internal class SendTest : StorageFixture() {
             large.get(6, SECONDS)
         }
         Publisher(probe, waiting { batchSize = MIB }).use { p ->
-            val records = List(MAX_RECORDS) { p.send(PublishRecord(topic, null, partition = it % 2)) }
+            val records = List(MAX_RECORDS) { p.send(PublishRecord(topic, null, null, partition = it % 2)) }
             assertEquals(MAX_RECORDS / 2 - 1L, records.last().get(6, SECONDS).offset)
             val pending = p.send(item())
             val another = create(TopicConfig("other", 1))
@@ -165,7 +165,7 @@ internal class SendTest : StorageFixture() {
         }).use { p ->
             try {
                 // Hold 130 bytes in flight, then fill the rest with two lingering topics.
-                val first = p.send(PublishRecord(topic, ByteArray(66), partition = 0))
+                val first = p.send(PublishRecord(topic, null, ByteArray(66), partition = 0))
                 gates[0].entered.pass()
                 val a = p.send(item())
                 val b = p.send(second)
@@ -307,12 +307,12 @@ internal class SendTest : StorageFixture() {
         val other = create(TopicConfig("other", 2))
         val gate = Gate(source)
         Publisher(gate, PublisherConfig { maxInFlightRequests = 1 }).use { p ->
-            val first = p.send(PublishRecord(topic, ByteArray(16384), partition = 3))
+            val first = p.send(PublishRecord(topic, null, ByteArray(16384), partition = 3))
             gate.entered.pass()
             val pending = try {
                 List(400) { i ->
                     val t = if (i % 2 == 0) topic else other
-                    p.send(PublishRecord(t, ByteArray(256), partition = i / 2 % 2))
+                    p.send(PublishRecord(t, null, ByteArray(256), partition = i / 2 % 2))
                 }
             } finally { gate.proceed.countDown() }
             p.flush()
@@ -327,10 +327,10 @@ internal class SendTest : StorageFixture() {
     @Test fun `default single topic backlog outgrows the byte target`() {
         val gate = Gate(source)
         Publisher(gate).use { p ->
-            p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+            p.send(PublishRecord(topic, null, ByteArray(16384), partition = 0))
             gate.entered.pass()
             val pending = try {
-                List(300) { p.send(PublishRecord(topic, ByteArray(256), partition = 0)) }
+                List(300) { p.send(PublishRecord(topic, null, ByteArray(256), partition = 0)) }
             } finally { gate.proceed.countDown() }
             p.flush()
             assertEquals(300L, pending.last().get().offset)
@@ -353,7 +353,7 @@ internal class SendTest : StorageFixture() {
                 val flush = FutureTask { p.flush() }
                 val waiter = Thread.startVirtualThread(flush)
                 eventually { waiter.state == Thread.State.TIMED_WAITING }
-                val later = p.send(PublishRecord(topic, ByteArray(100), partition = 0))
+                val later = p.send(PublishRecord(topic, null, ByteArray(100), partition = 0))
                 gates[0].proceed.countDown()
                 gates[1].entered.pass()
                 assertTrue(hot.isDone)
@@ -451,7 +451,7 @@ internal class SendTest : StorageFixture() {
         }
         Publisher(probe, PublisherConfig { maxInFlightRequests = 1 }).use { p ->
             try {
-                p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+                p.send(PublishRecord(topic, null, ByteArray(16384), partition = 0))
                 gates[0].entered.pass()
                 val first = List(MAX_RECORDS) { p.send(item()) }
                 val next = p.send(PublishRecord(other, ByteArray(16384)))
@@ -459,7 +459,7 @@ internal class SendTest : StorageFixture() {
                 val flush = FutureTask { p.flush() }
                 val waiter = Thread.startVirtualThread(flush)
                 eventually { waiter.state == Thread.State.TIMED_WAITING }
-                val later = p.send(PublishRecord(topic, ByteArray(16384), partition = 0))
+                val later = p.send(PublishRecord(topic, null, ByteArray(16384), partition = 0))
                 gates[0].proceed.countDown()
                 gates[1].entered.pass()
                 gates[1].proceed.countDown()

@@ -45,7 +45,7 @@ internal class EnvironmentTest : StorageFixture() {
                 }
                 if (name == "state") {
                     Publisher(app).use { p ->
-                        p.publish(listOf(PublishRecord(topic, null, byteArrayOf()), PublishRecord(topic, byteArrayOf(), "a".toByteArray())))
+                        p.publish(listOf(PublishRecord(topic, byteArrayOf(), null), PublishRecord(topic, "a".toByteArray(), byteArrayOf())))
                     }
                     due()
                     repeat(6) { assertEquals(topic.id, maintain(app)) }
@@ -66,7 +66,7 @@ internal class EnvironmentTest : StorageFixture() {
                     continue
                 }
                 Publisher(app).use { p ->
-                    p.publish(List(topic.config.partitions) { PublishRecord(topic, null, partition = it) })
+                    p.publish(List(topic.config.partitions) { PublishRecord(topic, null, null, partition = it) })
                 }
                 consumer(app, name).use { c ->
                     c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
@@ -98,12 +98,12 @@ internal class EnvironmentTest : StorageFixture() {
         }
         for (t in topics) {
             topic = t
-            Publisher(source).use { p -> p.publish(List(3) { PublishRecord(t, null, "a".toByteArray()) }) }
+            Publisher(source).use { p -> p.publish(List(3) { PublishRecord(t, "a".toByteArray(), null) }) }
             if (t.compacted) {
                 db.execute("UPDATE jpgmq.topics SET next_run='infinity'")
                 rotate()
                 assertEquals(t.id, maintain(source))
-                Publisher(source).use { p -> p.publish(PublishRecord(t, null, "a".toByteArray())) }
+                Publisher(source).use { p -> p.publish(PublishRecord(t, "a".toByteArray(), null)) }
             }
         }
         db.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA jpgmq FROM PUBLIC")
@@ -186,7 +186,7 @@ internal class EnvironmentTest : StorageFixture() {
             }
             val original = pool.connection.use { it.networkTimeout }
             Publisher(probe, PublisherConfig { requestTimeout = timeout }).use { p ->
-                val item = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
+                val item = PublishRecord(topic, keyFor(0), null, partition = if (topic.compacted) null else 0)
                 p.publish(item)
                 p.send(item).get(4, SECONDS)
                 pool.connection.use {
@@ -253,7 +253,7 @@ internal class EnvironmentTest : StorageFixture() {
                 }
             }
         }
-        Publisher(changing).use { it.publish(PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)) }
+        Publisher(changing).use { it.publish(PublishRecord(topic, keyFor(0), null, partition = if (topic.compacted) null else 0)) }
         consumer(changing).use { c ->
             c.commit(c.poll(ZERO)) { it.createStatement().use { s -> s.execute("SELECT 1") } }
             c.seekToBeginning(TopicPartition(topic, 0))

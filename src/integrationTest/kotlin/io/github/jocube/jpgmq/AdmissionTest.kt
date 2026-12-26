@@ -22,7 +22,7 @@ internal class AdmissionTest : StorageFixture() {
                     gate.autoCommit = false
                     gate.createStatement().use { it.execute("SELECT FROM jpgmq.heads WHERE partition_id=0 FOR UPDATE") }
                     val results = List(count) { i ->
-                        FutureTask { runCatching { p.publish(PublishRecord(topic, byteArrayOf(i.toByte()), partition = 0)) } }
+                        FutureTask { runCatching { p.publish(PublishRecord(topic, null, byteArrayOf(i.toByte()), partition = 0)) } }
                     }
                     try {
                         val stats = pool.hikariPoolMXBean
@@ -32,7 +32,7 @@ internal class AdmissionTest : StorageFixture() {
                         eventually { callers.all { it.state == Thread.State.WAITING } }
                         assertEquals(1, stats.activeConnections)
                         assertEquals(0, stats.threadsAwaitingConnection)
-                        assertEquals(0L, p.publish(PublishRecord(topic, null, partition = 1)).offset)
+                        assertEquals(0L, p.publish(PublishRecord(topic, null, null, partition = 1)).offset)
                         p.flush(Duration.ZERO) // Only sends belong to the flush prefix.
                         if (interrupt) {
                             callers.forEach { it.interrupt() }

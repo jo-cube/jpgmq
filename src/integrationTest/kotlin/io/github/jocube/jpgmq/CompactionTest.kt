@@ -18,7 +18,7 @@ internal open class CompactFixture : StorageFixture() {
         })
     }
 
-    fun item(key: String, value: String? = key) = PublishRecord(topic, value?.toByteArray(), key.toByteArray())
+    fun item(key: String, value: String? = key) = PublishRecord(topic, key.toByteArray(), value?.toByteArray())
     fun put(vararg items: PublishRecord) = Publisher(source, PublisherConfig { automaticCleanup = false }).use { it.publish(items.toList()) }
     fun floor() = scalar("SELECT compacted_to||'/'||forgotten_to||'/'||expired_to||'/'||live_keys FROM $floors")
     fun steps(n: Int = 1) = repeat(n) {
@@ -101,7 +101,7 @@ internal class CompactionTest : CompactFixture() {
     @Test fun `one full row can exceed work_mem when expanded but values still stream`() {
         state { maxMessageBytes = 4 * MIB; compression = Compression.OFF }
         val bytes = ByteArray(10000) { it.toByte() }
-        Publisher(source).use { p -> p.publish(List(419) { PublishRecord(topic, bytes, "$it".toByteArray()) }) }
+        Publisher(source).use { p -> p.publish(List(419) { PublishRecord(topic, "$it".toByteArray(), bytes) }) }
         assertEquals("1", scalar("SELECT count(*) FROM $log"))
         rotate()
         steps()

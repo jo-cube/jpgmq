@@ -29,7 +29,7 @@ internal fun pendingPublish(action: () -> Unit): Future<List<PublishedRecord>> {
 }
 
 internal class SharedPublishTest : StorageFixture() {
-    private fun item(partition: Int = 0, size: Int = 1) = PublishRecord(topic, ByteArray(size), partition = partition)
+    private fun item(partition: Int = 0, size: Int = 1) = PublishRecord(topic, null, ByteArray(size), partition = partition)
 
     private fun Future<*>.failure(outcome: WriteOutcome): PublicationException {
         val error = assertThrows(ExecutionException::class.java) { get(5, SECONDS) }
@@ -159,13 +159,13 @@ internal class SharedPublishTest : StorageFixture() {
                 gate.entered.pass()
                 val a = pendingPublish { p.publish(item()) }
                 for (bad in listOf(item(-1), item(4), item(size = MIB + 1),
-                    PublishRecord(topic, null, headers = listOf(Header("\uD800", byteArrayOf()))),
-                    PublishRecord(topic, ByteArray(MIB - 1), headers = listOf(Header("é", byteArrayOf()))))) {
+                    PublishRecord(topic, null, null, headers = listOf(Header("\uD800", byteArrayOf()))),
+                    PublishRecord(topic, null, ByteArray(MIB - 1), headers = listOf(Header("é", byteArrayOf()))))) {
                     val error = assertThrows(PublicationException::class.java) { p.publish(listOf(item(), bad)) }
                     assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome)
                 }
                 val binary = Header("é\u0000", byteArrayOf(-1, 0))
-                val b = pendingPublish { p.publish(PublishRecord(topic, null, headers = listOf(binary), partition = 0)) }
+                val b = pendingPublish { p.publish(PublishRecord(topic, null, null, headers = listOf(binary), partition = 0)) }
                 gate.proceed.countDown()
                 assertEquals(listOf(0L, 1L, 2L), listOf(first, a, b).map { it.get(5, SECONDS).single().offset })
             } finally { gate.proceed.countDown() }
@@ -273,7 +273,7 @@ internal class SharedPublishTest : StorageFixture() {
                     val first = pendingPublish { p.publish(plain) }
                     gate.entered.pass()
                     val a = pendingPublish { p.publish(plain) }
-                    val bad = pendingPublish { p.publish(PublishRecord(opened, null, headers = listOf(Header("🙂", byteArrayOf())))) }
+                    val bad = pendingPublish { p.publish(PublishRecord(opened, null, null, headers = listOf(Header("🙂", byteArrayOf())))) }
                     val b = pendingPublish { p.publish(plain) }
                     gate.proceed.countDown()
                     assertEquals("22P05", bad.failure(WriteOutcome.NOT_COMMITTED).sqlState)

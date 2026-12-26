@@ -16,7 +16,7 @@ internal class InterruptTest : StorageFixture() {
 
     private fun interrupt(virtual: Boolean, send: Boolean) {
         val gate = Gate(source)
-        val event = PublishRecord(topic, null, partition = 0)
+        val event = PublishRecord(topic, null, null, partition = 0)
         Publisher(gate, PublisherConfig {
             bufferMemory = 64
             linger = Duration.ZERO

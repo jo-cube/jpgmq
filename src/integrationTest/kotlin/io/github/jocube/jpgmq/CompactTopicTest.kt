@@ -39,12 +39,12 @@ internal class CompactTopicTest : StorageFixture() {
         for (policy in listOf(CleanupPolicy.COMPACT, CleanupPolicy.COMPACT_DELETE)) {
             topic = create(TopicConfig(policy.name, 1) { cleanupPolicy = policy })
             val k = byteArrayOf()
-            val valid = PublishRecord(topic, null, k)
+            val valid = PublishRecord(topic, k, null)
             source.connection.use { c ->
                 c.autoCommit = false
                 Publisher(source).use { publisher ->
                     for (bad in listOf(PublishRecord(topic, k), PublishRecord(topic, k, k, partition = 0),
-                        PublishRecord(topic, k, partition = 0))) {
+                        PublishRecord(topic, null, k, partition = 0))) {
                         fun refused(call: () -> Unit) {
                             val failure = assertThrows(PublicationException::class.java, call)
                             assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)

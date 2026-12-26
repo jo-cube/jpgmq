@@ -128,7 +128,7 @@ internal class ConsumerStateTest : StorageFixture() {
                         } else byteArrayOf(42)
                         for (i in 0L until HEAD) {
                             val value = if (t.compacted && i == HEAD - 1) null else byteArrayOf(i.toByte())
-                            writer.publish(PublishRecord(t, value, key, partition = p.takeUnless { t.compacted }))
+                            writer.publish(PublishRecord(t, key, value, partition = p.takeUnless { t.compacted }))
                         }
                     }
                 }

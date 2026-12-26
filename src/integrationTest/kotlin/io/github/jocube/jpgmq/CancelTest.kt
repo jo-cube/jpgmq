@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
 
 internal class CancelTest : StorageFixture() {
-    private val record get() = PublishRecord(topic, null, keyFor(0), partition = if (topic.compacted) null else 0)
+    private val record get() = PublishRecord(topic, keyFor(0), null, partition = if (topic.compacted) null else 0)
     private val config = PublisherConfig { requestTimeout = Duration.ofMillis(400) }
 
     private fun blocked(action: () -> Unit) {
@@ -49,7 +49,7 @@ internal class CancelTest : StorageFixture() {
                             repeat(2) {
                                 val wave = List(size) { partition ->
                                     workers.submit<WriteOutcome> {
-                                        val message = PublishRecord(topic, null, partition = partition)
+                                        val message = PublishRecord(topic, null, null, partition = partition)
                                         assertThrows(PublicationException::class.java) { p.publish(message) }.outcome
                                     }
                                 }
@@ -78,7 +78,7 @@ internal class CancelTest : StorageFixture() {
                     pool.connection.close()
                     proxy.dropReplies = true
                     proxy.silent = true
-                    val pending = far.send(PublishRecord(topic, null, partition = 1))
+                    val pending = far.send(PublishRecord(topic, null, null, partition = 1))
                     try {
                         proxy.newSocket.pass()
                         Publisher(source, config).use { near ->

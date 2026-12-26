@@ -33,7 +33,7 @@ internal class MemoryRebuildTest : StorageFixture() {
         val records = List(48) {
             val key = random.nextInt(24).toString().toByteArray()
             val value = if (it % 5 == 0) null else (100 * n + it).toString().toByteArray()
-            PublishRecord(topic, value, key)
+            PublishRecord(topic, key, value)
         }
         Publisher(source).use { publisher ->
             source.transaction { tx ->

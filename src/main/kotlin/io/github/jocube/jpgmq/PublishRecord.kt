@@ -13,18 +13,20 @@ public class Header(public val name: String, public val value: ByteArray)
  * A null value deletes a compacted key. Compacted topics require a key and forbid an explicit partition.
  * Validation occurs on publication. A rejected record fails the entire call.
  * @property topic Destination on the same primary.
- * @property value Message body, possibly null.
  * @property key Routing bytes. Null keys share one partition per batch unless explicitly routed.
+ * @property value Message body, possibly null.
  * @property headers Ordered metadata. Repeated names are allowed.
  * @property partition Optional zero-based override on DELETE topics.
  */
 public class PublishRecord @JvmOverloads constructor(
     public val topic: Topic,
+    public val key: ByteArray?,
     public val value: ByteArray?,
-    public val key: ByteArray? = null,
     public val headers: List<Header> = emptyList(),
     public val partition: Int? = null,
-)
+) {
+    public constructor(topic: Topic, value: ByteArray?) : this(topic, null, value)
+}
 
 /** Location of a stored message. A caller-owned transaction must commit before this becomes durable. */
 public class PublishedRecord internal constructor(public val topic: Topic, public val partition: Int, public val offset: Long) {

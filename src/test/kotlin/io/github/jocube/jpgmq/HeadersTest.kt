@@ -8,7 +8,7 @@ internal class HeadersTest {
         val topic = Topic(1, TopicConfig("test", 1), 500)
         val headers = listOf(Header("é\u0000\"\\🙂", "a\t\\\n".toByteArray()), Header("", byteArrayOf()),
             Header("", byteArrayOf(0, -1)), Header("", "🙂".toByteArray()))
-        val decoded = decodeHeaders(Message(PublishRecord(topic, null, headers = headers)).headers)
+        val decoded = decodeHeaders(Message(PublishRecord(topic, null, null, headers = headers)).headers)
         assertEquals(headers.map { it.name }, decoded.map { it.name })
         for ((expected, actual) in headers.zip(decoded)) assertArrayEquals(expected.value, actual.value)
         assertTrue(decodeHeaders(null).isEmpty())
@@ -19,8 +19,8 @@ internal class HeadersTest {
         val added = listOf(Header("traceparent", "00-é".toByteArray()), Header("tracestate", "a=b".toByteArray()))
         val trace = TraceHeaders(encodeHeaders(added, 1000)!!)
         for (own in listOf(emptyList(), listOf(Header("a", byteArrayOf(-1)), Header("", byteArrayOf())))) {
-            val record = PublishRecord(topic, ByteArray(3), headers = own)
-            val expected = Message(PublishRecord(topic, ByteArray(3), headers = own + added))
+            val record = PublishRecord(topic, null, ByteArray(3), headers = own)
+            val expected = Message(PublishRecord(topic, null, ByteArray(3), headers = own + added))
             val message = Message(record)
             val before = message.headers to message.bytes
             assertEquals(0, message.attach(trace, expected.bytes - message.bytes - 1))

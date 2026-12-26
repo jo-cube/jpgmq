@@ -11,7 +11,7 @@ internal class CompactInspectionTest : CompactFixture() {
                 cleanupPolicy = CleanupPolicy.COMPACT
                 keyLookup = prints
             })
-            put(item("k", "old"), PublishRecord(topic, byteArrayOf(-1), "k".toByteArray(),
+            put(item("k", "old"), PublishRecord(topic, "k".toByteArray(), byteArrayOf(-1),
                 listOf(Header("h", "v".toByteArray()))), item("b", null))
             rotate()
             steps()

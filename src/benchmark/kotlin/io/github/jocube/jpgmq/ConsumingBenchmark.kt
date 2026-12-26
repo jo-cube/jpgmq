@@ -88,7 +88,7 @@ private class PathRun(
 
     private fun record(t: Topic, i: Int, p: Int): PublishRecord {
         val key = "key-${i.toString().padStart(8, '0')}".toByteArray()
-        return PublishRecord(t, payload(i, null), key, partition = p)
+        return PublishRecord(t, key, payload(i, null), partition = p)
     }
 
     private fun feed(t: Topic, n: Int, size: Int, sample: Sample? = null) {

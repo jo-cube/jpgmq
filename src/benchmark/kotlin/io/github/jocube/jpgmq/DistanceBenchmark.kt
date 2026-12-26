@@ -85,7 +85,7 @@ private class DistanceRun(
     private val proxy: Delay,
 ) {
     private val payload = ByteArray(256) { it.toByte() }
-    private fun record(t: Topic) = PublishRecord(t, payload, partition = 0)
+    private fun record(t: Topic) = PublishRecord(t, null, payload, partition = 0)
     private fun topic(name: String, partitions: Int = 1): Topic {
         observer.autoCommit = false
         try {
