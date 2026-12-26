@@ -134,11 +134,14 @@ The worker checks those hints in the catalog. A new insert normally wakes
 the topic when PostgreSQL flushes statistics. With delayed, disabled or
 reset statistics the fallback check doubles from a minute to an hour. Allow that delay plus the worker interval
 to discover new work. Known turn, lag, retry and expiry deadlines can wake the topic earlier.
-A failed key expiry waits for its own retry while folding and movement
-continue. A cancelled DELETE step records its failure and gives the next
-topic a turn. A cancelled fold rolls back, halves its work limit and retries after
-backoff on that partition. Other partitions and expiry can continue. One
-or two cancellations (`57014`) keep `last_error` readable without marking
-the topic `failing` or logging a report warning; a third consecutive
-cancellation or any other error marks `failing` immediately. Check
+Marker and age expiry retry independently. A failed partition waits while
+others continue. A cancelled DELETE step gives the next topic a turn.
+A cancelled fold rolls back, halves its work limit and retries after
+backoff on that partition. If the floor is locked, the worker records
+the retry on the topic.
+
+`last_error` lists outstanding errors, with non-cancellation errors first.
+A cancelled retry leaves the original error visible. One or two cancellations
+(`57014`) of the same work appear here without a warning. A third consecutive
+cancellation or any other error marks the topic `failing` immediately. Check
 fold_error, fold_failures and fold_retry_at in jpgmq.compaction. If even one row cannot finish, check locks and timeouts.

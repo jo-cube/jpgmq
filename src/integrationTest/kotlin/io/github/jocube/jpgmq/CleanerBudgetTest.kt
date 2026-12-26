@@ -28,8 +28,8 @@ internal class CleanerBudgetTest : CompactFixture() {
         assertEquals("0", scalar("SELECT sum(pending) FROM jpgmq.compaction"))
         assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
         assertEquals("64", scalar("SELECT count(*) FROM $latest"))
-        db.execute("DROP TRIGGER stop_expiry ON $latest; UPDATE jpgmq.topics SET expiry_due='-infinity' WHERE id=${topic.id}")
-        wake()
+        db.execute("DROP TRIGGER stop_expiry ON $latest")
+        retryNow()
         repeat(4) { maintain(source) }
         assertEquals("0", scalar("SELECT count(*) FROM $latest"))
         assertEquals("t", scalar("SELECT last_error IS NULL FROM $catalog"))
@@ -70,7 +70,7 @@ internal class CleanerBudgetTest : CompactFixture() {
                 } finally { gate.rollback() }
             }
         }
-        wake()
+        retryNow()
         steps()
         assertEquals("1/0/0/1", floor())
     }

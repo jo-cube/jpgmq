@@ -25,6 +25,12 @@ internal open class CompactFixture : StorageFixture() {
         assertEquals(topic.id, maintain(source))
         assertEquals("", scalar("SELECT coalesce(last_error,'') FROM $catalog"))
     }
+    fun retryNow() = db.execute("""
+        UPDATE jpgmq.topics SET next_run='-infinity', retries=(
+            SELECT array_agg((e.stage,e.part,'-infinity',e.attempts,e.message)::jpgmq.cleanup_retry)
+            FROM unnest(retries) e
+        ) WHERE id=${topic.id}
+    """)
     fun wake() = db.execute("UPDATE jpgmq.topics SET next_run='-infinity' WHERE id=${topic.id}")
 }
 

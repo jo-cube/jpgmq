@@ -43,6 +43,45 @@ internal class UpgradeTest : CompactFixture() {
         assertEquals(topic, Jpgmq.openTopic(source, topic.config.name))
     }
 
+    @Test fun `each live setting changes between publication and acknowledgement`() {
+        state()
+        val changes = listOf(
+            "retention_millis=172800000", "delete_retention_millis=0",
+            "min_compaction_lag_millis=100", "max_compaction_lag_millis=60000",
+            "min_cleanable_dirty_ratio=0.75", "cleanup_policy='COMPACT_DELETE'",
+            "max_message_bytes=2097152", "max_message_bytes=1024", "cleanup_policy='COMPACT'",
+        )
+        Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(30) }).use {
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { writer ->
+                consumer().use { reader ->
+                    for ((i, sql) in changes.withIndex()) {
+                        val start = 2L * i
+                        assertEquals(start, writer.publish(item("first$i")).offset)
+                        val batch = reader.poll(Duration.ZERO)
+                        assertEquals(start, batch.single().offset)
+                        // Hold an append and an unacknowledged delivery across the owner's UPDATE.
+                        source.transaction { c ->
+                            assertEquals(start + 1, writer.publish(c, listOf(item("second$i"))).single().offset)
+                            db.execute("UPDATE jpgmq.topics SET $sql WHERE id=${topic.id}")
+                        }
+                        val updated = Jpgmq.openTopic(source, "state")
+                        assertEquals(topic, updated)
+                        val part = TopicPartition(updated, 0)
+                        reader.commit(batch)
+                        val next = reader.poll(Duration.ZERO)
+                        assertEquals(start + 1, next.single().offset)
+                        reader.commit(next)
+                        assertEquals(start + 2, reader.committed(part))
+                        due()
+                        eventually { scalar("SELECT compacted_to FROM $floors").toLong() == start + 2 }
+                        assertEquals("t", scalar("SELECT ($sql) AND last_error IS NULL FROM $catalog"))
+                    }
+                    assertEquals(2 * changes.size, scalar("SELECT count(*) FROM $latest").toInt())
+                }
+            }
+        }
+    }
+
     @Test fun `maintenance accepts new fields in any order and quoted diagnostics`() {
         val message = "23514 line, \"quoted\" {NULL} \\ \n2"
         db.execute("""
