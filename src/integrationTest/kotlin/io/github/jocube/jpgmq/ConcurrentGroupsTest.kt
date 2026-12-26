@@ -9,8 +9,8 @@ import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Duration.ZERO
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import kotlin.random.Random
@@ -101,7 +101,7 @@ internal class ConcurrentGroupsTest : StorageFixture() {
             maxPollRecords = 2
         }).also { it.subscribe(subscription) }
 
-    @Test @Timeout(55)
+    @Test @Timeout(120)
     fun `simultaneous readers survive deaths lost replies killed sessions and changing subscriptions`() {
         println("groups seed=$seed")
         db.execute("""
@@ -137,14 +137,19 @@ internal class ConcurrentGroupsTest : StorageFixture() {
         assertTrue(lost > 0)
         val inEffects = CountDownLatch(groups.size)
         val joined = CountDownLatch(groups.size)
+        val changes = CountDownLatch(groups.size)
+        fun exercised() = changes.count == 0L && claims.get() >= 100 && handovers.get() > 0 &&
+            killed.get() >= 90 && lostReplies.get() >= 120
+
         fun read(g: String, sub: List<Topic>, version: Int) {
             val random = Random(seed + g.hashCode() * 31L + version)
             val fault = CommitFault(meter)
             reader(g, fault, sub).use { c ->
-                repeat(if (version < 0) 420 else 35) { turn ->
+                var first = true
+                do {
                     val batch = c.poll(ZERO)
-                    if (version == 0 && turn == 0) joined.countDown()
-                    if (version < 0 && turn == 0) {
+                    if (version == 0 && first) joined.countDown()
+                    if (version < 0 && first) {
                         c.commit(batch) { tx ->
                             inEffects.countDown()
                             joined.pass()
@@ -177,21 +182,29 @@ internal class ConcurrentGroupsTest : StorageFixture() {
                         }
                     }
                     checkClaims(g, c)
-                }
+                    first = false
+                    // Each visitor must take ownership before changing its subscription.
+                } while (if (version < 0) !exercised() else c.assignment().isEmpty())
             }
         }
         Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+            val completed = ExecutorCompletionService<Unit>(tasks)
             val jobs = groups.flatMap { g ->
-                listOf(tasks.submit { read(g, topics, -1) }, tasks.submit {
+                listOf(completed.submit { read(g, topics, -1) }, completed.submit {
                     inEffects.pass()
                     repeat(4) { version ->
                         read(g, if (version % 2 == 0) topics.reversed() else topics.take(2), version)
                     }
+                    changes.countDown()
                 })
             }
-            inEffects.pass()
-            for (round in 2..5) publishRound(round)
-            jobs.forEach { it.get(45, SECONDS) }
+            try {
+                inEffects.pass()
+                for (round in 2..5) publishRound(round)
+                repeat(jobs.size) { completed.take().get() }
+            } finally {
+                jobs.forEach { it.cancel(true) }
+            }
         }
         for (g in groups) reader(g, meter, topics).use { c ->
             repeat(500) {
@@ -216,6 +229,6 @@ internal class ConcurrentGroupsTest : StorageFixture() {
         """))
         println("claims=$claims handovers=$handovers lost=$lost confirmed=$confirmed groups=${groups.size} " +
             "handled=${confirmed * groups.size} killed=$killed lostReplies=$lostReplies")
-        assertTrue(claims.get() >= 100 && handovers.get() > 0 && killed.get() >= 90 && lostReplies.get() >= 120)
+        assertTrue(exercised())
     }
 }

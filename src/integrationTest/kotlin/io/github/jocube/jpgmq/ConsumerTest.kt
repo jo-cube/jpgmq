@@ -162,14 +162,25 @@ internal open class ConsumerTest : StorageFixture() {
     }
 
     @Test fun `a low fetch wait caps repeated empty reads`() {
-        val pool = Intercept(source)
-        Consumer(pool, ConsumerConfig("quiet") { fetchMaxWait = Duration.ofMillis(5) }).use { c ->
+        var finished: Long? = null
+        var longest = 0L
+        val pool = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if ("WITH me AS" !in statement.toString()) return statement.executeQuery()
+                finished?.let { longest = maxOf(longest, System.nanoTime() - it) }
+                return statement.executeQuery().also { finished = System.nanoTime() }
+            }
+        }
+        Consumer(pool, ConsumerConfig("quiet") {
+            automaticCleanup = false
+            fetchMaxWait = Duration.ofMillis(5)
+        }).use { c ->
             c.subscribe(subscription)
             c.poll(ZERO)
-            pool.calls.set(0)
+            finished = null
             assertTrue(c.poll(Duration.ofSeconds(1)).isEmpty())
-            assertTrue(pool.calls.get() >= 10, "only ${pool.calls.get()} reads")
         }
+        assertTrue(longest in 1..Duration.ofMillis(150).toNanos(), "Longest pause between reads: ${Duration.ofNanos(longest)}")
     }
 
     @Test fun `giant first row clips at restart and its buffered suffix survives truncate`() {

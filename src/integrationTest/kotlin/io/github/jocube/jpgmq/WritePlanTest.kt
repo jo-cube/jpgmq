@@ -39,7 +39,11 @@ internal class WritePlanTest : StorageFixture() {
                 return result
             }
         }
-        Publisher(probe, PublisherConfig { linger = Duration.ofSeconds(10); batchSize = MAX_CALL_BYTES }).use { p ->
+        Publisher(probe, PublisherConfig {
+            automaticCleanup = false
+            linger = Duration.ofSeconds(10)
+            batchSize = MAX_CALL_BYTES
+        }).use { p ->
             val body = ByteArray(1000)
             val count = if (partitions == 16) 8000 else MAX_RECORDS
             val records = List(count) { PublishRecord(target, null, body, partition = it % partitions) }
