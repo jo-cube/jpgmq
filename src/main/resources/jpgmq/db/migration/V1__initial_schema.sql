@@ -699,16 +699,13 @@ END;
 -- Check every table we can touch, including slots addressed directly by name.
 -- Missing relations still reach the step's error path.
 CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql
-BEGIN ATOMIC
-    SELECT NOT EXISTS (
-        SELECT FROM (
-            SELECT format('jpgmq.log_%s_%s',t.id,i) AS rel FROM generate_series(0,t.slots-1) i
-            UNION ALL SELECT format('jpgmq.log_%s',t.id)
-            UNION ALL SELECT format('jpgmq.latest_%s',t.id) WHERE t.cleanup_policy<>'DELETE'
-        ) names JOIN pg_class c ON c.oid=to_regclass(rel)
-        WHERE c.relowner<>current_user::regrole
-    );
-END;
+RETURN NOT EXISTS (
+    SELECT FROM pg_class WHERE relowner<>current_user::regrole AND oid=ANY(ARRAY(
+        SELECT to_regclass(format('jpgmq.log_%s_%s',t.id,i))::oid FROM generate_series(0,t.slots-1) i
+        UNION ALL SELECT to_regclass(format('jpgmq.log_%s',t.id))::oid
+        UNION ALL SELECT to_regclass(format('jpgmq.latest_%s',t.id))::oid WHERE t.cleanup_policy<>'DELETE'
+    ))
+);
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
@@ -767,7 +764,7 @@ BEGIN
             RETURN;
         END IF;
     END IF;
-    -- Probe ownership only for due topics, stopping at the first winner.
+    -- Probe ownership only after locking a due topic. Keep the sorted rows narrow.
     FOR candidate IN
         SELECT x.id FROM jpgmq.topics x
         WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
@@ -784,10 +781,10 @@ BEGIN
         ) END
         ORDER BY x.id <= after_id, x.id
     LOOP
-        SELECT * INTO t FROM jpgmq.topics x
-        WHERE x.id=candidate AND jpgmq.can_clean(x)
+        SELECT * INTO t FROM jpgmq.topics x WHERE x.id=candidate
         FOR NO KEY UPDATE SKIP LOCKED;
-        EXIT WHEN FOUND;
+        EXIT WHEN FOUND AND jpgmq.can_clean(t);
+        t := NULL;
     END LOOP;
     IF t.id IS NULL THEN
         -- A retry on any topic can fall just after the shared rest.
@@ -834,6 +831,14 @@ BEGIN
             quiet := CASE WHEN active=t.idle_leaf AND inserts=t.idle_inserts
                 THEN least(60,2*t.idle_minutes) ELSE 1 END;
             wake := statement_timestamp()+quiet*interval '1 minute';
+            -- With an error, expiry_due is a retry deadline. Keep it through
+            -- unrelated successes until expiry has actually been checked.
+            IF t.last_error IS NOT NULL AND t.expiry_due IS NOT NULL THEN
+                problem := t.last_error;
+                consecutive := t.failures;
+                expiry_at := t.expiry_due;
+                IF expiry_at>statement_timestamp() THEN wake := least(wake,expiry_at); END IF;
+            END IF;
             FOR i IN 0..4 LOOP
                 phase := (t.next_phase+i)%5;
                 IF phase=0 THEN
@@ -878,6 +883,11 @@ BEGIN
                         END IF;
                     END IF;
                 ELSIF phase=2 OR (phase=3 AND t.cleanup_policy='COMPACT_DELETE') THEN
+                    IF problem IS NOT NULL THEN
+                        CONTINUE WHEN expiry_at>statement_timestamp();
+                        problem := NULL;
+                        expiry_at := NULL;
+                    END IF;
                     SELECT * INTO expiry FROM jpgmq.next_expiry(t,phase=2);
                     expiry_at := least(expiry_at,expiry.deadline);
                     wake := least(wake,expiry.deadline);
@@ -1004,14 +1014,15 @@ BEGIN
                 FROM jpgmq.heads h JOIN jpgmq.floors f USING (topic_id,partition_id)
                 WHERE h.topic_id=t.id;
             END IF;
-            IF t.last_error IS NOT NULL THEN
+            IF t.last_error IS NOT NULL AND problem IS NULL THEN
                 SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
                 WHERE topic_id=t.id AND fold_error IS NOT NULL
                 ORDER BY (fold_error LIKE '57014 %'), fold_failures DESC, fold_retry_at LIMIT 1;
+                IF FOUND THEN expiry_at := NULL; END IF;
             END IF;
             UPDATE jpgmq.topics SET
                 last_attempt=clock_timestamp(),
-                expiry_due=CASE WHEN action IS NULL THEN expiry_at ELSE expiry_due END,
+                expiry_due=CASE WHEN problem IS NOT NULL OR action IS NULL THEN expiry_at END,
                 error_since=CASE WHEN problem IS NOT NULL THEN t.error_since END,
                 next_phase=CASE WHEN action IS NULL THEN 0 ELSE (phase+1)%5 END,
                 fold_partition=CASE WHEN action IN ('fold','wait') THEN p+1 ELSE fold_partition END,
@@ -1046,7 +1057,6 @@ BEGIN
             WHERE id=t.id;
         END IF;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
-        IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
         failure := SQLSTATE || ' ' || SQLERRM;
         -- The failed subtransaction has rolled back. Leave other partitions
         -- and expiry runnable. Only a successful fold clears this error.
@@ -1056,24 +1066,28 @@ BEGIN
             UPDATE jpgmq.floors SET waiting_since=NULL, fold_error=failure,
                 fold_retry_at=clock_timestamp()+interval '1 second' * (1 << least(8,fold_failures)),
                 fold_failures=least(fold_failures+1,10)
-            WHERE topic_id=t.id AND partition_id=p;
+            WHERE ctid=(SELECT ctid FROM jpgmq.floors WHERE topic_id=t.id AND partition_id=p
+                        FOR NO KEY UPDATE SKIP LOCKED);
             SELECT fold_error, fold_failures INTO problem, consecutive FROM jpgmq.floors
             WHERE topic_id=t.id AND fold_error IS NOT NULL
             ORDER BY (fold_error LIKE '57014 %'), fold_failures DESC, fold_retry_at LIMIT 1;
-            UPDATE jpgmq.topics SET idle_leaf=NULL, next_phase=2, fold_partition=p+1,
+            UPDATE jpgmq.topics SET idle_leaf=NULL, next_phase=2, fold_partition=p+1, expiry_due=NULL,
                 pass_limit=CASE WHEN SQLSTATE='57014' THEN greatest(1,least(pass_limit,attempted)/2) ELSE pass_limit END,
                 last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
-                last_error=problem, failures=consecutive, next_run='-infinity'
+                last_error=coalesce(problem,failure), failures=coalesce(consecutive,1), next_run='-infinity'
             WHERE id=t.id;
             EXIT step;
         END IF;
+        stamp := clock_timestamp()+interval '1 second' * (1 << least(8,t.failures));
         UPDATE jpgmq.topics SET
             idle_leaf=NULL,
             expiry_limit=CASE WHEN SQLSTATE='57014' AND attempted IS NOT NULL
                 THEN greatest(1,expiry_limit/2) ELSE expiry_limit END,
             last_attempt=clock_timestamp(), error_since=coalesce(t.error_since,clock_timestamp()),
             last_error=failure, failures=least(t.failures+1,10),
-            next_run=clock_timestamp()+interval '1 second' * (1 << least(8,t.failures))
+            expiry_due=CASE WHEN phase IN (2,3) THEN stamp END,
+            next_phase=CASE WHEN phase IN (2,3) THEN phase+1 ELSE next_phase END,
+            next_run=CASE WHEN phase IN (2,3) THEN '-infinity' ELSE stamp END
         WHERE id=t.id;
     END step;
 

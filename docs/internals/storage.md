@@ -137,7 +137,12 @@ and available workers determine when the next attempt actually runs.
 
 The worker uses the topic row to cycle through movement, folding, marker
 expiry, age expiry and truncation. Each data phase has its own partition
-cursor. An idle topic stores the active leaf and its insert counter sampled
+cursor. On a failed expiry, advance the phase and use `expiry_due` as
+the retry deadline for both expiry scans. The topic stays runnable.
+While `last_error` is set, only an expiry retry stores `expiry_due`.
+Ordinary deadlines still contribute to `next_run`. When recording a
+failed fold, skip a locked floor row and report the failure on the
+topic so cancellation cannot wait again for the same row. An idle topic stores the active leaf and its insert counter sampled
 before the work check. A change only prompts another look. The timed
 fallback also covers statistics delayed by a session or reset by a crash.
 

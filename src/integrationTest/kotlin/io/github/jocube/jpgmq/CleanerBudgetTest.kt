@@ -5,6 +5,76 @@ import org.junit.jupiter.api.Test
 import java.time.Duration
 
 internal class CleanerBudgetTest : CompactFixture() {
+    @Test fun `failed expiry lets pending folds finish and stays visible until retry`() {
+        topic = create(TopicConfig("state", 2) {
+            cleanupPolicy = CleanupPolicy.COMPACT
+            deleteRetention = Duration.ZERO
+        })
+        put(*Array(64) { item("k$it", null) })
+        rotate()
+        steps()
+        assertEquals("1", scalar("SELECT count(*) FROM $floors AND compacted_to=0"))
+        db.execute("""
+            CREATE FUNCTION stop_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'expiry failed'; END $$;
+            CREATE TRIGGER stop_expiry BEFORE DELETE ON $latest FOR EACH STATEMENT EXECUTE FUNCTION stop_expiry();
+            UPDATE jpgmq.topics SET next_phase=2 WHERE id=${topic.id}
+        """)
+        assertTrue(cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 250).failure!!.contains("expiry failed"))
+        repeat(10) {
+            wake()
+            maintain(source)
+        }
+        assertEquals("0", scalar("SELECT sum(pending) FROM jpgmq.compaction"))
+        assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
+        assertEquals("64", scalar("SELECT count(*) FROM $latest"))
+        db.execute("DROP TRIGGER stop_expiry ON $latest; UPDATE jpgmq.topics SET expiry_due='-infinity' WHERE id=${topic.id}")
+        wake()
+        repeat(4) { maintain(source) }
+        assertEquals("0", scalar("SELECT count(*) FROM $latest"))
+        assertEquals("t", scalar("SELECT last_error IS NULL FROM $catalog"))
+    }
+
+    @Test fun `cancelled DELETE work gives the next topic a turn`() {
+        val first = topic.id
+        publish()
+        due()
+        topic = create(TopicConfig("next", 1))
+        publish()
+        due()
+        db.execute("""
+            CREATE FUNCTION cancel_turn() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE query_canceled; END $$;
+            CREATE TRIGGER cancel_turn BEFORE INSERT ON jpgmq.segments FOR EACH ROW
+                WHEN (NEW.topic_id=$first) EXECUTE FUNCTION cancel_turn()
+        """)
+        val worker = CleanupSchedule(warn = {})
+        repeat(2) { worker.run(source, MaintenanceConfig()) }
+        assertEquals("1", scalar("SELECT write_segment FROM $catalog"))
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.topics WHERE id=$first AND last_error LIKE '57014 %' AND isfinite(next_run)"))
+    }
+
+    @Test fun `a cancelled fold never waits again on a locked floor`() {
+        state()
+        put(item("k"))
+        rotate()
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("SELECT FROM $floors FOR UPDATE") }
+            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+                val pass = tasks.submit<CleanupPass> { cleanupPass(source, 0, Duration.ofMillis(500), 100) }
+                try {
+                    waitForBlocker(gate)
+                    assertTrue(pass.get(2, java.util.concurrent.TimeUnit.SECONDS).failure!!.startsWith("57014"))
+                    assertEquals("0/0/0/0", floor())
+                } finally { gate.rollback() }
+            }
+        }
+        wake()
+        steps()
+        assertEquals("1/0/0/1", floor())
+    }
+
     @Test fun `a stuck partition cannot block its neighbours or expiry`() {
         topic = create(TopicConfig("state", 4) {
             cleanupPolicy = CleanupPolicy.COMPACT_DELETE
