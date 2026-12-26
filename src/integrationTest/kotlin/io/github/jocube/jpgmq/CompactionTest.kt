@@ -67,6 +67,21 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("0", scalar("SELECT count(*) FROM $log"))
     }
 
+    @Test fun `a row can fold from the moment it reaches the minimum lag and not before`() {
+        state()
+        put(item("key"))
+        // One statement sees one time, so no clock change can come between.
+        db.execute("""
+            DO $$ DECLARE t jpgmq.topics; BEGIN
+                SELECT * INTO t FROM $catalog;
+                UPDATE $log SET appended_at=statement_timestamp()+interval '1 microsecond';
+                ASSERT jpgmq.fold_end(t,0,0,1)=0, 'A message from the future must wait';
+                UPDATE $log SET appended_at=statement_timestamp();
+                ASSERT jpgmq.fold_end(t,0,0,1)=1, 'A message must not wait any longer';
+            END $$
+        """)
+    }
+
     @Test fun `a forced identity conflict leaves the original key value and floor intact`() {
         state()
         put(item("original"))
