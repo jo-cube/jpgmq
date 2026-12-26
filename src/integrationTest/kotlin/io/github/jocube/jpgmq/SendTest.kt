@@ -77,22 +77,15 @@ internal class SendTest : StorageFixture() {
         }
     }
 
-    @Test fun `a callback can refill a one record buffer using one connection`() {
+    @Test fun `a receipt stage can refill a one record buffer using one connection`() {
         oneSlot(source).use { pool ->
             val config = PublisherConfig {
                 linger = Duration.ZERO
                 bufferMemory = 65
             }
             Publisher(pool, config).use { p ->
-                val done = CompletableFuture<Long>()
-                val first = p.send(item()) { _, error ->
-                    try {
-                        if (error != null) throw error
-                        done.complete(p.send(item(1)).get(3, SECONDS).offset)
-                    } catch (e: Throwable) {
-                        done.completeExceptionally(e)
-                    }
-                }
+                val first = p.send(item())
+                val done = first.toCompletableFuture().thenApply { p.send(item(1)).get(3, SECONDS).offset }
                 assertEquals(0L, first.get(5, SECONDS).offset)
                 assertEquals(1L, done.get(5, SECONDS))
             }
@@ -103,17 +96,15 @@ internal class SendTest : StorageFixture() {
         Publisher(source).use { assertEquals(0L, it.send(item()).get(5, SECONDS).offset) }
     }
 
-    @Test fun `callbacks and chained stages can await siblings flush and close`() {
+    @Test fun `independent receipt stages can await siblings flush and close`() {
         val probe = Intercept(source)
         Publisher(probe, waiting()).use { p ->
-            val done = CompletableFuture<Long>()
             lateinit var other: SendFuture
-            val a = p.send(item()) { _, _ ->
-                try {
-                    check(!Thread.currentThread().name.startsWith("jpgmq-"))
-                    p.flush()
-                    done.complete(other.get(5, SECONDS).offset)
-                } catch (e: Throwable) { done.completeExceptionally(e) }
+            val a = p.send(item())
+            val done = a.toCompletableFuture().thenApply {
+                check(!Thread.currentThread().name.startsWith("jpgmq-"))
+                p.flush()
+                other.get(5, SECONDS).offset
             }
             val stage = a.toCompletableFuture().thenApply {
                 val sibling = other.toCompletableFuture().get(5, SECONDS)

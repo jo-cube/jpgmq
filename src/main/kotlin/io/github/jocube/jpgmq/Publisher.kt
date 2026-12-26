@@ -10,7 +10,6 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit.NANOSECONDS
-import java.util.function.BiConsumer
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -315,22 +314,16 @@ public class Publisher @JvmOverloads constructor(
     /**
      * Snapshot a record and wait at most [PublisherConfig.maxBlock] for buffer space. Admission can throw
      * [PublicationException] or [PublishInterruptedException]. A sender stores the batch. Check the receipt.
-     * The optional callback runs on an independent virtual thread, outside flush and close.
      */
-    @JvmOverloads
     @Throws(PublicationException::class, PublishInterruptedException::class)
-    public fun send(record: PublishRecord, callback: BiConsumer<PublishedRecord?, Throwable?>? = null): SendFuture {
-        val telemetry = telemetry
-        val receipt = if (telemetry == null) admit(record, null) else {
-            val started = System.nanoTime()
-            val origin = telemetry.origin(record, config.traceHeaders)
-            try { admit(record, origin) } catch (error: Exception) {
-                telemetry.refused(record.topic, started, error)
-                throw error
-            }
+    public fun send(record: PublishRecord): SendFuture {
+        val telemetry = telemetry ?: return admit(record, null)
+        val started = System.nanoTime()
+        val origin = telemetry.origin(record, config.traceHeaders)
+        return try { admit(record, origin) } catch (error: Exception) {
+            telemetry.refused(record.topic, started, error)
+            throw error
         }
-        if (callback != null) receipt.toCompletableFuture().whenCompleteAsync(callback) { task -> Thread.startVirtualThread(task) }
-        return receipt
     }
 
     private fun admit(record: PublishRecord, origin: Origin?): SendFuture {
@@ -436,7 +429,8 @@ public class Publisher @JvmOverloads constructor(
 
     /**
      * Seal pending sends and wait for the admitted prefix, by default for 30 seconds.
-     * [TimeoutException] and [InterruptedException] stop the wait. Individual outcomes belong to receipts.
+     * [TimeoutException] and [InterruptedException] stop the wait. Failed sends do not fail this wait.
+     * Call [SendFuture.get] on every receipt before committing dependent work. Observer stages may still be running.
      */
     @JvmOverloads
     @Throws(TimeoutException::class, InterruptedException::class)

@@ -85,10 +85,13 @@ charged bytes. Sends execute serially per topic. Topics can finish out of order.
 
 `get(timeout, unit)` wraps failures in `ExecutionException`. Timing out or
 cancelling a `toCompletableFuture()` stage leaves the write intact. Bound
-callbacks and observers yourself. Close never waits for their virtual threads.
+observers yourself. Close never waits for their virtual threads.
 
 `flush` seals and waits for previously admitted sends across topics, possibly
-returning before pool recycling. `close` stops admission and drains all work.
+returning before pool recycling or observer stages finish. It can return normally
+even if sends failed. Call `get()` on every receipt before committing dependent work.
+
+`close` stops admission and drains all work.
 Use nonnegative timeouts. A close timeout fails unsent work as `NOT_COMMITTED`
 and dispatched writes without replies as `UNKNOWN`. Neither timeout cancels
 a commit. [Retry close before releasing the pool](production.md).

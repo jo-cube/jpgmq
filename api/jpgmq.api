@@ -272,8 +272,6 @@ public final class io/github/jocube/jpgmq/Publisher : java/lang/AutoCloseable {
 	public final fun publish (Ljava/sql/Connection;Ljava/util/List;)Ljava/util/List;
 	public final fun publish (Ljava/util/List;)Ljava/util/List;
 	public final fun send (Lio/github/jocube/jpgmq/PublishRecord;)Lio/github/jocube/jpgmq/SendFuture;
-	public final fun send (Lio/github/jocube/jpgmq/PublishRecord;Ljava/util/function/BiConsumer;)Lio/github/jocube/jpgmq/SendFuture;
-	public static synthetic fun send$default (Lio/github/jocube/jpgmq/Publisher;Lio/github/jocube/jpgmq/PublishRecord;Ljava/util/function/BiConsumer;ILjava/lang/Object;)Lio/github/jocube/jpgmq/SendFuture;
 }
 
 public final class io/github/jocube/jpgmq/PublisherConfig {

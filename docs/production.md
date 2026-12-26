@@ -207,7 +207,7 @@ batches and partition maps. Each publisher charges its send buffer for
 payload, encoded headers and 64 bytes per message, including work in flight.
 Immediate calls can each snapshot another 16 MiB before admission.
 Bound concurrent callers (including pending results after interruption),
-retained receipts and callbacks separately.
+retained receipts and observer stages separately.
 
 ## Settings
 
