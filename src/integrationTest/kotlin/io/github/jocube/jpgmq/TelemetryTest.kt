@@ -784,7 +784,7 @@ internal class MonitoringQueryTest : StorageFixture() {
         assertEquals(topic.id, maintain(source))
         publish(2)
         fun row(sql: String) = scalar("SELECT to_jsonb(q) FROM ($sql) q")
-        assertEquals("""{"topic": "events", "unread": 4, "distance": 6, "group_id": "workers", "lost_messages": 1}""", row(queries[0]))
+        assertEquals("""{"topic": "events", "unread": 4, "distance": 6, "group_name": "workers", "lost_messages": 1}""", row(queries[0]))
         assertTrue(""""failing": false""" in row(queries[1]))
         assertEquals("""{"head": 7, "topic": "events", "messages": 2}""", row(queries[2]))
         due()
