@@ -20,6 +20,10 @@ For focused runs use `just postgres-up`, then
 `just postgres-down`, including on failure. Unit tests need only
 `./gradlew --offline test --warning-mode=fail`.
 
+Integration tests run classes in separate JVMs, one per two host
+processors up to three. Each JVM runs one test at a time. Use
+`--max-workers=1` to reproduce a failure with a single JVM.
+
 To repeat a consumer state failure on the disposable stack, run
 `./gradlew --offline integrationTest --tests '*ConsumerStateTest' -PconsumerSeeds=29`.
 Use comma-separated integer seeds to extend the run. Each runs all six

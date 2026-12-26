@@ -164,6 +164,11 @@ testing {
             targets.all {
                 testTask.configure {
                     shouldRunAfter(tasks.test)
+                    // The build JVM sees only two processors under ActiveProcessorCount.
+                    val processors = providers.environmentVariable("NUMBER_OF_PROCESSORS").orElse(
+                        providers.exec { commandLine("getconf", "_NPROCESSORS_ONLN") }.standardOutput.asText
+                    )
+                    maxParallelForks = (processors.get().trim().toInt() / 2).coerceIn(1, 3)
                     providers.gradleProperty("consumerSeeds").orNull?.let { systemProperty("consumerSeeds", it) }
                     // Database state is external to Gradle's inputs.
                     outputs.upToDateWhen { false }
@@ -191,7 +196,6 @@ tasks.check {
 tasks.withType<Test>().configureEach {
     minHeapSize = "64m"
     maxHeapSize = "512m"
-    maxParallelForks = 1
     jvmArgs("-XX:ActiveProcessorCount=2")
     systemProperty("junit.jupiter.execution.parallel.enabled", "false")
 }
