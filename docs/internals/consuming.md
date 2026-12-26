@@ -132,9 +132,9 @@ about 120 reads and four heartbeats per minute. Short polls can cost more.
 
 ## Acknowledging
 
-The consumer holds separate saved, delivered and fetched offsets. Batch
-tokens capture the cumulative delivered frontier and an epoch. A seek,
-rejection or forced loss discards the epoch. One auto-commit statement locks
+The consumer holds separate saved, delivered and fetched offsets. Each batch
+captures the cumulative delivered frontier and a delivery run token. A seek,
+rejection or forced loss retires that token. One auto-commit statement locks
 the affected assignment rows in topic and partition order, validates member,
 generation and last observed saved position on **all** locked versions,
 then advances all or none. There is no subsequent member or group lock.

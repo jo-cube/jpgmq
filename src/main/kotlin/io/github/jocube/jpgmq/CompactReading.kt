@@ -30,7 +30,7 @@ internal fun decodePage(
             val cursor = Cursor(getLong(3), getLong(4), fetched = start, head = getLong(6))
             page.positions[p] = cursor
             if (topic.compacted) {
-                cursor.floor = getLong(16)
+                cursor.folded = getLong(16)
                 cursor.target = getLong(17).takeUnless { wasNull() }
                 cursor.restarts = getLong(18)
             }
@@ -49,9 +49,9 @@ internal fun decodePage(
                 }
                 if (limit == 0) continue
                 tail = getLong(22).let { if (wasNull()) -1 else it }
-                if (start > tail && start < cursor.floor) {
-                    cursor.fetched = cursor.floor
-                    cursor.skipTo = cursor.floor
+                if (start > tail && start < cursor.folded) {
+                    cursor.fetched = cursor.folded
+                    cursor.skipTo = cursor.folded
                 }
             }
         }
@@ -77,10 +77,10 @@ internal fun decodePage(
         check(end in next until cursor.head) { "Invalid row end $end for $p" }
         val batch = records ?: ArrayDeque<ConsumerRecord>().also { records = it; page.records.add(it) }
         if (slot == -1) {
-            check(end < cursor.floor && end <= tail) { "Invalid retained offset $end for $p" }
+            check(end < cursor.folded && end <= tail) { "Invalid retained offset $end for $p" }
             batch.add(ConsumerRecord(p, end, getTimestamp(23).toInstant(), getBytes(24),
                 getBytes(25), getString(26)))
-            cursor.fetched = if (end == tail) cursor.floor else end + 1
+            cursor.fetched = if (end == tail) cursor.folded else end + 1
         } else {
             check(base == next || base < next && next == start) { "Overlapping log rows in $p at $base" }
             decodeLog(p, base, next, end, batch)

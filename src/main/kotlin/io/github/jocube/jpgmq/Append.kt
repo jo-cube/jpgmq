@@ -12,18 +12,21 @@ private class Chunk(val partition: Int, val preceding: Int) {
     var bytes = 0
 }
 
-internal class Append(private val records: List<Message>, next: AtomicInteger, assigned: Int? = null) {
+internal fun List<Message>.routes(next: AtomicInteger): IntArray {
+    var sticky: Int? = null
+    return IntArray(size) { i ->
+        this[i].partition ?: sticky ?: Math.floorMod(next.getAndIncrement(), first().topic.config.partitions).also { sticky = it }
+    }
+}
+
+internal class Append(records: List<Message>, private val routes: IntArray) {
     private val topic = records.first().topic
-    private val routes = IntArray(records.size)
     private val chunks = mutableListOf<Chunk>()
     private val last = mutableMapOf<Int, Chunk>()
 
     init {
-        var sticky = assigned
         records.forEachIndexed { index, message ->
-            val partition = message.partition ?: sticky
-                ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { sticky = it }
-            routes[index] = partition
+            val partition = routes[index]
             val previous = last[partition]
             val row = if (previous == null || previous.messages.size == topic.rowLimit || previous.bytes + message.bytes > topic.rowBytes) {
                 val preceding = if (previous == null) 0 else previous.preceding + previous.messages.size
@@ -42,7 +45,7 @@ internal class Append(private val records: List<Message>, next: AtomicInteger, a
             // The last chunk already knows the full reservation for each head.
             if (last.size == 1) {
                 statement.setInt(parameter++, routes[0])
-                statement.setInt(parameter++, records.size)
+                statement.setInt(parameter++, routes.size)
             } else {
                 val partitions = IntArray(last.size)
                 val counts = IntArray(last.size)

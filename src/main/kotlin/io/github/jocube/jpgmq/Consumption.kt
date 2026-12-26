@@ -93,7 +93,7 @@ internal class DeliveryRun {
     var bareCommitAllowed: Boolean = true
         private set
 
-    fun isCurrent(batch: ConsumerBatch): Boolean = batch.epoch === token
+    fun isCurrent(batch: ConsumerBatch): Boolean = batch.token === token
 
     fun allowBareCommit() {
         bareCommitAllowed = true
@@ -432,7 +432,7 @@ internal class Consumption(
             cursor.head = seen.head
             if (p in page.announced || notices != null && p in deadlines) continue
             if (p.topic.compacted) {
-                cursor.floor = seen.floor
+                cursor.folded = seen.folded
                 cursor.target = seen.target
                 cursor.restarts = seen.restarts
             }

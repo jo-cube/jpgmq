@@ -9,25 +9,11 @@ internal class Immediate(
     next: AtomicInteger,
     val operation: Telemetry.Publication?,
 ) : Batch(records.first().topic, records) {
-    val sticky: Int?
-    val partition: TopicPartition?
+    val routes = records.routes(next)
+    // A list larger than half a statement cannot join another of its size.
+    val partition = if (accepts(records.size, bytes) && routes.all { it == routes[0] }) TopicPartition(topic, routes[0]) else null
     // Header conversion can still fail on a non-UTF8 server. Isolate that call.
     val shareable = topic.utf8 || records.none { message -> message.headers?.any { it.code > 127 } == true }
-
-    init {
-        var assigned: Int? = null
-        var first = -1
-        var single = true
-        for (message in records) {
-            val route = message.partition ?: assigned
-                ?: Math.floorMod(next.getAndIncrement(), topic.config.partitions).also { assigned = it }
-            if (first < 0) first = route else if (route != first) single = false
-            bytes += message.bytes
-        }
-        sticky = assigned
-        // A list larger than half a statement cannot join another of its size.
-        partition = if (single && accepts(records.size, bytes)) TopicPartition(topic, first) else null
-    }
 
     fun join(call: Immediate): Receipt {
         val receipt = Receipt(work, messages.size, call.messages.size)

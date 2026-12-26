@@ -13,7 +13,7 @@ internal data class Cursor(
     // Empty intervals advance delivered without adding an acknowledgement obligation.
     var lastRecordEnd: Long = saved,
     var fetched: Long = saved,
-    var floor: Long = 0,
+    var folded: Long = 0,
     var target: Long? = null,
     var restarts: Long = 0,
     var skipTo: Long = 0,
@@ -83,7 +83,7 @@ internal fun readPage(
                 val p = TopicPartition(member.topics.getValue(rows.getLong(6)), number)
                 if (rows.getBoolean(11)) page.announced.add(p)
                 page.positions[p] = Cursor(rows.getLong(3), rows.getLong(4), head = rows.getLong(5),
-                    floor = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() }, restarts = rows.getLong(10))
+                    folded = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() }, restarts = rows.getLong(10))
             } while (rows.next())
         } else {
             val single = if (member.topics.size == 1) group.topics.single() else null

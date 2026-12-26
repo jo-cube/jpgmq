@@ -44,7 +44,7 @@ internal fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
     }
 }
 
-// Only the wire grammar written by Message. No arbitrary objects, numbers or recursion.
+// Only the wire grammar written by encodeHeaders. No arbitrary objects, numbers or recursion.
 internal fun decodeHeaders(text: String?): List<Header> {
     if (text == null) return emptyList()
     var i = 0

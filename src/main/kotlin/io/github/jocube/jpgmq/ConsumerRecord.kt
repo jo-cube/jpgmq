@@ -35,7 +35,7 @@ public class ConsumerRecord internal constructor(
 /** Read-only poll result in delivery order. Keep the original batch as the acknowledgement token for its consumer. */
 public class ConsumerBatch internal constructor(
     private val records: List<ConsumerRecord>,
-    internal val epoch: Any,
+    internal val token: Any,
     internal val ends: Map<TopicPartition, Delivery>,
     internal val starts: Map<TopicPartition, Long> = emptyMap(),
 ) : AbstractList<ConsumerRecord>(), RandomAccess {

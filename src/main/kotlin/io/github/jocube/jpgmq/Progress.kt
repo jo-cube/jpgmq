@@ -56,7 +56,7 @@ internal class ConsumerView(private val compacted: Boolean) {
         if (compacted) ready = if (readySuppressed) emptySet() else buildSet {
             for ((p, cursor) in positions) {
                 val target = cursor.target ?: continue
-                if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.floor) add(p)
+                if (cursor.saved >= cursor.lastRecordEnd && cursor.delivered >= target && cursor.delivered >= cursor.folded) add(p)
             }
         }
     }

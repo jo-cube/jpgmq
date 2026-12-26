@@ -22,7 +22,7 @@ public class PublisherConfig private constructor(options: Options) {
         public var automaticCleanup: Boolean = true
         /** Limit partition waits and request cancellation per statement after this many whole milliseconds. Excludes checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
-        /** Maximum concurrent shared publish statements on one partition of this publisher. Must be positive. */
+        /** Maximum concurrent shared publishes per partition, including checkout and release. Must be positive. */
         public var maxInFlightPerPartition: Int = 5
         /** How long the oldest send can gather peers before its batch becomes ready. */
         public var linger: Duration = Duration.ofMillis(5)
@@ -38,7 +38,6 @@ public class PublisherConfig private constructor(options: Options) {
 
     internal val automaticCleanup = options.automaticCleanup
     internal val requestTimeout = options.requestTimeout
-    /** Maximum concurrent shared publish statements per partition, including checkout and release. */
     internal val maxInFlightPerPartition = options.maxInFlightPerPartition
     internal val openTelemetry = options.openTelemetry
     internal val traceHeaders = options.traceHeaders

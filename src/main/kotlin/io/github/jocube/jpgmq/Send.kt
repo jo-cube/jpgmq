@@ -6,7 +6,7 @@ internal enum class Readiness { GATHERING, TARGET, READY }
 
 internal abstract class Batch(val topic: Topic, val messages: ArrayList<Message> = ArrayList()) {
     val work = Work()
-    var bytes = 0L
+    var bytes = messages.sumOf { it.bytes.toLong() }
         protected set
 
     fun accepts(count: Int, charge: Long): Boolean =

@@ -252,7 +252,7 @@ public class Publisher @JvmOverloads constructor(
         try {
             require(!connection.autoCommit) { "Caller publishing requires autoCommit=false." }
             if (messages.isEmpty()) return emptyList()
-            return Append(messages, next).execute(connection, PreparedStatement::executeQuery, ::warn)
+            return Append(messages, messages.routes(next)).execute(connection, PreparedStatement::executeQuery, ::warn)
         } catch (error: Throwable) {
             throw failed(error)
         } finally {
@@ -265,11 +265,14 @@ public class Publisher @JvmOverloads constructor(
         try {
             // Admission has handed the caller a result. Even attaching the context can fail.
             operation?.context.during {
-                val prepared = if (group == null) Append(batch.messages, next, (batch as? Immediate)?.sticky) else null
+                val routes = (batch as? Immediate)?.routes ?: batch.messages.routes(next)
+                val prepared = if (group == null) Append(batch.messages, routes) else null
                 dataSource.borrow { loan ->
                     val append = prepared ?: run {
                         lock.withLock { if (group?.open === batch) group.open = null }
-                        Append(batch.messages, next, (batch as Immediate).partition!!.partition)
+                        // Only calls routed to this same partition could join during checkout.
+                        val size = batch.messages.size
+                        Append(batch.messages, if (size == routes.size) routes else IntArray(size) { routes[0] })
                     }
                     work.result.complete(append.execute(loan, work::execute, ::warn))
                 }
