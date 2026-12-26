@@ -702,7 +702,7 @@ CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RETURN NOT EXISTS (
-        SELECT FROM pg_class WHERE relowner<>current_user::regrole AND oid=ANY(ARRAY(
+        SELECT FROM pg_class WHERE pg_get_userbyid(relowner)<>current_user AND oid=ANY(ARRAY(
             SELECT to_regclass(format('jpgmq.log_%s_%s',t.id,i))::oid FROM generate_series(0,t.slots-1) i
             UNION ALL SELECT to_regclass(format('jpgmq.log_%s',t.id))::oid
             UNION ALL SELECT to_regclass(format('jpgmq.latest_%s',t.id))::oid WHERE t.cleanup_policy<>'DELETE'

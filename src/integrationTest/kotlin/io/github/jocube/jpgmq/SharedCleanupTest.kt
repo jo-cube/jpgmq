@@ -2,6 +2,8 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.Connection
 import java.sql.SQLException
 import java.util.concurrent.ExecutionException
@@ -93,6 +95,27 @@ internal class SharedCleanupTest : CompactFixture() {
               AND NOT EXISTS (SELECT FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) WHERE grantee=0)
             ORDER BY proname
         """))
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["App-Owner", "svc.team", "svc@project.iam"])
+    fun `quoted owners create and clean topics`(name: String) {
+        val owner = "\"$name\""
+        db.executeAsAdmin("CREATE ROLE $owner; GRANT $owner TO ${db.name}; REASSIGN OWNED BY ${db.name} TO $owner")
+        try {
+            topic = source.connection.use { c ->
+                c.createStatement().use { it.execute("SET ROLE $owner") }
+                Jpgmq.createTopic(c, TopicConfig("owned", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+            }
+            put(item("key"))
+            db.execute("UPDATE $log SET appended_at=now()-interval '1 minute'")
+            rotate()
+            steps(2)
+            assertEquals("1/0/0/1", floor())
+            assertEquals("0", scalar("SELECT count(*) FROM $log"))
+        } finally {
+            db.executeAsAdmin("REASSIGN OWNED BY $owner TO ${db.name}; DROP OWNED BY $owner; DROP ROLE $owner")
+        }
     }
 
     @Test fun `topic creation and cleanup agree on one owner`() {

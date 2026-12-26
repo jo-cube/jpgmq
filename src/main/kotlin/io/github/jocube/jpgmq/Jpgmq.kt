@@ -67,7 +67,7 @@ public object Jpgmq {
         val created = connection.prepareStatement(
             """
             WITH owner AS (
-                SELECT nspowner=current_user::pg_catalog.regrole AS allowed
+                SELECT pg_catalog.pg_get_userbyid(nspowner)=current_user AS allowed
                 FROM pg_catalog.pg_namespace WHERE nspname='jpgmq'
             ), created AS (
                 INSERT INTO jpgmq.topics ($columns)
