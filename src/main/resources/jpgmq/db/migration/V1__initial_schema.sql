@@ -698,14 +698,18 @@ END;
 
 -- Check every table we can touch, including slots addressed directly by name.
 -- Missing relations still reach the step's error path.
-CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql
-RETURN NOT EXISTS (
-    SELECT FROM pg_class WHERE relowner<>current_user::regrole AND oid=ANY(ARRAY(
-        SELECT to_regclass(format('jpgmq.log_%s_%s',t.id,i))::oid FROM generate_series(0,t.slots-1) i
-        UNION ALL SELECT to_regclass(format('jpgmq.log_%s',t.id))::oid
-        UNION ALL SELECT to_regclass(format('jpgmq.latest_%s',t.id))::oid WHERE t.cleanup_policy<>'DELETE'
-    ))
-);
+CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RETURN NOT EXISTS (
+        SELECT FROM pg_class WHERE relowner<>current_user::regrole AND oid=ANY(ARRAY(
+            SELECT to_regclass(format('jpgmq.log_%s_%s',t.id,i))::oid FROM generate_series(0,t.slots-1) i
+            UNION ALL SELECT to_regclass(format('jpgmq.log_%s',t.id))::oid
+            UNION ALL SELECT to_regclass(format('jpgmq.latest_%s',t.id))::oid WHERE t.cleanup_policy<>'DELETE'
+        ))
+    );
+END
+$$;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
