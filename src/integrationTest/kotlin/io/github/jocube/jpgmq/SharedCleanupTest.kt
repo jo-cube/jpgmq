@@ -120,7 +120,7 @@ internal class SharedCleanupTest : CompactFixture() {
             for ((role, expected) in listOf(a to first.id, b to topic.id)) {
                 val service = pool(role)
                 repeat(3) {
-                    db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+                    db.execute("UPDATE jpgmq.cleanup_clock SET rest_until='-infinity'")
                     val step = automatic(service)
                     assertEquals(expected, step.id)
                     assertNull(step.failure)
@@ -288,7 +288,7 @@ internal class SharedCleanupTest : CompactFixture() {
         db.execute("UPDATE jpgmq.topics SET pass_limit=2,seen_waiting=1,rest_factor=1 WHERE id=${topic.id}")
         assertEquals(5.0, automatic().waiting)
         assertEquals(0.5, scalar("SELECT rest_factor FROM $catalog").toDouble())
-        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until=now()")
+        db.execute("UPDATE jpgmq.cleanup_clock SET rest_until='-infinity'")
         assertEquals(1.0, automatic().waiting)
         assertEquals(10.0, scalar("SELECT rest_factor FROM $catalog").toDouble())
     }
@@ -304,7 +304,7 @@ internal class SharedCleanupTest : CompactFixture() {
 
     @Test fun `only active folds may shorten the database rest`() {
         state()
-        db.execute("UPDATE jpgmq.topics SET rest_factor=0.25,last_fold=now(),idle_leaf=NULL WHERE id=${topic.id}")
+        db.execute("UPDATE jpgmq.topics SET rest_factor=0.25,last_fold=now()-interval '5 seconds',idle_leaf=NULL WHERE id=${topic.id}")
         fun delay(end: String = "now()") =
             scalar("SELECT jpgmq.rest_delay(($end)-interval '100 milliseconds',$end)").toDouble()
         assertEquals(25.0, delay())

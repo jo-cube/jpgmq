@@ -34,14 +34,14 @@ internal class CleanerBudgetTest : CompactFixture() {
         collision()
         assertEquals("t", scalar("SELECT next_run>=fold_retry_at FROM jpgmq.topics t " +
             "JOIN jpgmq.floors f ON t.id=f.topic_id WHERE t.id=${topic.id} AND f.partition_id=1"))
-        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE partition_id=1")
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at='-infinity' WHERE partition_id=1")
         wake()
         maintain(source)
         assertEquals("2", scalar("SELECT fold_failures FROM $floors AND partition_id=1"))
         db.execute("""
             UPDATE $latest SET key=convert_to(i::text,'UTF8') FROM generate_series(0,127) i
             WHERE partition_id=1 AND key_hash=substr(sha256(convert_to(i::text,'UTF8')),1,16);
-            UPDATE jpgmq.floors SET fold_retry_at=now() WHERE partition_id=1
+            UPDATE jpgmq.floors SET fold_retry_at='-infinity' WHERE partition_id=1
         """)
         wake()
         steps()

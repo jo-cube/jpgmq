@@ -182,7 +182,7 @@ internal class CompactionTest : CompactFixture() {
         assertEquals("0/0/0/0", floor())
         assertEquals("4", scalar("SELECT pass_limit FROM $catalog"))
         assertTrue(scalar("SELECT last_error FROM $catalog").startsWith("57014"))
-        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now()")
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at='-infinity'")
         wake()
         steps()
         assertEquals("4/0/0/4", floor())

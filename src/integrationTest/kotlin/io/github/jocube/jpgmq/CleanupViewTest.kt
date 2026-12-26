@@ -106,21 +106,21 @@ internal class CleanupViewTest : CompactFixture() {
             blocker.autoCommit = false
             blocker.createStatement().use { it.execute("LOCK $latest IN SHARE MODE") }
             for (attempt in 1..2) {
-                db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+                db.execute("UPDATE jpgmq.floors SET fold_retry_at='-infinity' WHERE topic_id=${topic.id}")
                 db.execute("UPDATE jpgmq.topics SET next_phase=1, next_run='-infinity' WHERE id=${topic.id}")
                 assertTrue(cleanupPass(source, 0, java.time.Duration.ofMillis(250), 50).failure!!.startsWith("57014"))
                 assertTrue(scalar("SELECT last_error FROM jpgmq.cleanup WHERE topic='state'").startsWith("57014"))
                 assertEquals("pending", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"), "attempt $attempt")
                 assertEquals(0, reportCount(), "attempt $attempt should not alert")
             }
-            db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+            db.execute("UPDATE jpgmq.floors SET fold_retry_at='-infinity' WHERE topic_id=${topic.id}")
             db.execute("UPDATE jpgmq.topics SET next_phase=1, next_run='-infinity' WHERE id=${topic.id}")
             assertTrue(cleanupPass(source, 0, java.time.Duration.ofMillis(250), 50).failure!!.startsWith("57014"))
             assertEquals("failing", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
             assertEquals(1, reportCount())
             blocker.rollback()
         }
-        db.execute("UPDATE jpgmq.floors SET fold_retry_at=now() WHERE topic_id=${topic.id}")
+        db.execute("UPDATE jpgmq.floors SET fold_retry_at='-infinity' WHERE topic_id=${topic.id}")
         wake()
         repeat(6) { maintain(source) }
         assertEquals("idle", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))

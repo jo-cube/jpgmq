@@ -10,7 +10,8 @@ internal class InspectionTest : StorageFixture() {
         val bytes = ByteArray(256) { it.toByte() }
         val hex = HexFormat.of().formatHex(bytes)
         val headers = listOf(Header("名前\u0000🙂", bytes), Header("a", byteArrayOf()), Header("a", byteArrayOf(-1)))
-        val before = scalar("SELECT clock_timestamp()")
+        // Leave a minute on both sides. The server's clock can be set while the test runs.
+        val before = scalar("SELECT clock_timestamp()-interval '1 minute'")
         Publisher(source).use { p ->
             p.publish(listOf(
                 PublishRecord(topic, bytes, bytes, headers, 0),
@@ -21,7 +22,7 @@ internal class InspectionTest : StorageFixture() {
             p.publish(PublishRecord(topic, null, partition = 1))
         }
         val view = "jpgmq.messages_events"
-        assertEquals("5", scalar("SELECT count(*) FROM $view WHERE time BETWEEN '$before' AND clock_timestamp()"))
+        assertEquals("5", scalar("SELECT count(*) FROM $view WHERE time BETWEEN '$before' AND clock_timestamp()+interval '1 minute'"))
         assertEquals("t", scalar("SELECT headers IS NULL FROM jpgmq.log_${topic.id} WHERE partition_id=1"))
         assertEquals("1", scalar("""
             SELECT count(*) FROM $view WHERE key IS NULL AND value IS NULL
