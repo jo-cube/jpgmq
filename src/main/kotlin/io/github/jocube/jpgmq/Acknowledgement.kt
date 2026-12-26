@@ -6,16 +6,6 @@ import java.sql.SQLException
 import java.sql.Types
 import java.util.UUID
 
-/** Position write failed. Discard outstanding batches and poll again. Reconcile effects first if [outcome] is unknown. */
-public class CommitException internal constructor(
-    /** What the consumer could establish about the transaction. */
-    public val outcome: WriteOutcome,
-    cause: Throwable,
-) : SQLException("${cause.diagnostic()} [$outcome]" + when (outcome) {
-    WriteOutcome.NOT_COMMITTED -> if (cause is SQLException) " Discard outstanding batches and poll again." else ""
-    WriteOutcome.UNKNOWN -> " Check durable effects before replay. Poll to resolve the pending write."
-}, (cause as? SQLException)?.sqlState, cause)
-
 internal data class Move(val partition: TopicPartition, val generation: Long, val saved: Long, val target: Long, val restarts: Long = 0)
 
 internal data class Saved(val position: Long, val restarts: Long, val eligible: Boolean, val receipt: UUID?)

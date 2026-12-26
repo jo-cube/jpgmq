@@ -15,7 +15,6 @@ import io.opentelemetry.api.trace.SpanContext
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
-import io.opentelemetry.context.propagation.TextMapGetter
 import java.lang.ref.WeakReference
 import java.sql.SQLException
 import java.time.Instant
@@ -26,15 +25,6 @@ import java.util.concurrent.TimeUnit.MINUTES
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
-
-/** Reads trace headers for an OpenTelemetry propagator. The last of several headers with one name counts. */
-public object HeaderGetter : TextMapGetter<List<Header>> {
-    @Suppress("OVERRIDE_DEPRECATION") // Required by earlier TextMapGetter versions.
-    override fun keys(carrier: List<Header>): Iterable<String> = carrier.map { it.name }
-
-    override fun get(carrier: List<Header>?, key: String): String? =
-        carrier?.lastOrNull { it.name == key }?.value?.decodeToString()
-}
 
 // The messaging conventions are still in development. Every name that
 // leaves the library is in this block and in docs/observability.md.
@@ -103,17 +93,6 @@ internal inline fun <T> Context?.during(work: () -> T): T {
 
 // Schedule long-lived work outside any request, even if an agent wraps the task.
 internal inline fun <T> detached(start: () -> T): T = guarded { Context.root() }.during(start)
-
-/** Encoded trace headers, ready to join the headers of a message. */
-internal class TraceHeaders(encoded: String) {
-    private val alone = encoded
-    private val size = encoded.toByteArray().size
-
-    fun cost(headers: String?): Int = if (headers == null) size else size - 1
-    fun join(headers: String?): String = if (headers == null) alone else headers.dropLast(1) + "," + alone.drop(1)
-    fun remove(headers: String): String? =
-        if (headers.length == alone.length) null else headers.dropLast(alone.length) + "]"
-}
 
 /** Where a message sent through the buffer came from. [headers] is null if there is nothing to add. */
 internal class Origin(val context: SpanContext, val headers: TraceHeaders?)

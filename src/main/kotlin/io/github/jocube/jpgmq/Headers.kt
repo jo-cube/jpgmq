@@ -1,6 +1,48 @@
 package io.github.jocube.jpgmq
 
+import io.opentelemetry.context.propagation.TextMapGetter
+import java.nio.charset.CharacterCodingException
 import java.util.HexFormat
+
+/** One ordered header. Names can repeat. Values are binary. The publisher copies them at admission. */
+public class Header(public val name: String, public val value: ByteArray)
+
+// JSON pairs retain duplicates and order. PostgreSQL json preserves escaped NUL in names.
+internal fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
+    if (headers.isEmpty()) return null
+    val hex = HexFormat.of()
+    return buildString {
+        fun string(text: String) {
+            append('"')
+            for (c in text) {
+                when {
+                    c == '"' || c == '\\' -> append('\\').append(c)
+                    c < ' ' -> append("\\u").append(hex.toHexDigits(c))
+                    else -> append(c)
+                }
+            }
+            append('"')
+        }
+        append('[')
+        for ((index, header) in headers.withIndex()) {
+            val value = header.value
+            require(length + header.name.length.toLong() + value.size <= remaining) { "Headers exceed message limit." }
+            require(Charsets.UTF_8.newEncoder().canEncode(header.name)) { "Invalid UTF-8 header name." }
+            if (index > 0) append(',')
+            append('[')
+            string(header.name)
+            append(',')
+            val text = try {
+                value.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: CharacterCodingException) { null }
+            if (text != null && '\u0000' !in text) string(text)
+            else append("{\"hex\":\"").append(hex.formatHex(value)).append("\"}")
+            append(']')
+        }
+        append(']')
+        require(length <= remaining) { "Headers exceed message limit." }
+    }
+}
 
 // Only the wire grammar written by Message. No arbitrary objects, numbers or recursion.
 internal fun decodeHeaders(text: String?): List<Header> {
@@ -64,4 +106,24 @@ internal fun decodeHeaders(text: String?): List<Header> {
         expect(']')
         require(i == text.length) { "Unexpected data after headers at $i." }
     }
+}
+
+/** Encoded trace headers, ready to join the headers of a message. */
+internal class TraceHeaders(encoded: String) {
+    private val alone = encoded
+    private val size = encoded.toByteArray().size
+
+    fun cost(headers: String?): Int = if (headers == null) size else size - 1
+    fun join(headers: String?): String = if (headers == null) alone else headers.dropLast(1) + "," + alone.drop(1)
+    fun remove(headers: String): String? =
+        if (headers.length == alone.length) null else headers.dropLast(alone.length) + "]"
+}
+
+/** Reads trace headers for an OpenTelemetry propagator. The last of several headers with one name counts. */
+public object HeaderGetter : TextMapGetter<List<Header>> {
+    @Suppress("OVERRIDE_DEPRECATION") // Required by earlier TextMapGetter versions.
+    override fun keys(carrier: List<Header>): Iterable<String> = carrier.map { it.name }
+
+    override fun get(carrier: List<Header>?, key: String): String? =
+        carrier?.lastOrNull { it.name == key }?.value?.decodeToString()
 }

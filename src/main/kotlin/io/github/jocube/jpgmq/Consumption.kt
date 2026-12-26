@@ -5,17 +5,6 @@ import javax.sql.DataSource
 
 internal class Delivery(val cursor: Cursor, val end: Long)
 
-/** Read-only poll result in delivery order. Keep the original batch as the acknowledgement token for its consumer. */
-public class ConsumerBatch internal constructor(
-    private val records: List<ConsumerRecord>,
-    internal val epoch: Any,
-    internal val ends: Map<TopicPartition, Delivery>,
-    internal val starts: Map<TopicPartition, Long> = emptyMap(),
-) : AbstractList<ConsumerRecord>(), RandomAccess {
-    override val size: Int get() = records.size
-    override fun get(index: Int): ConsumerRecord = records[index]
-}
-
 internal enum class PageStatus {
     NONE,
     UNCHECKED,

@@ -13,16 +13,6 @@ import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
-/** A call to [Consumer.wakeup] interrupted a poll. The consumer can poll again. */
-public class WakeupException internal constructor() : RuntimeException("Consumer woken up.")
-
-/** Synchronous application work inside the consumer's acknowledgement transaction. */
-public fun interface ConsumerEffects {
-    /** Use this connection synchronously on the caller thread. Throw to roll back. Do not close, retain or commit it. */
-    @Throws(SQLException::class)
-    public fun apply(connection: Connection)
-}
-
 /**
  * Use a consumer from one thread at a time. Only [wakeup] and [close] may run concurrently; other overlapping calls
  * throw [IllegalStateException]. Inside a rebalance listener callback, the same thread may call inspection methods,
