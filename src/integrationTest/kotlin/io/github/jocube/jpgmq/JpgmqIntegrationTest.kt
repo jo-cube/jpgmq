@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.RepeatedTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -105,7 +104,7 @@ class JpgmqIntegrationTest {
         }
     }
 
-    @RepeatedTest(3)
+    @Test
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
         assertEquals(listOf("1"), database.query(

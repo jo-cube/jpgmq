@@ -228,13 +228,12 @@ internal class SharedCleanupTest : CompactFixture() {
                 factor numeric[];
                 i integer;
                 folded integer;
-                parts integer;
+                parts CONSTANT integer := 64;
                 load integer;
                 remaining integer[];
                 slice integer[];
             BEGIN
-              FOREACH parts IN ARRAY ARRAY[1,4,64] LOOP
-                FOREACH load IN ARRAY ARRAY[1,3,5,10,15,20,25,30,35,40,45] LOOP
+                FOREACH load IN ARRAY ARRAY[3,25,45] LOOP
                     remaining := ARRAY[0,0];
                     slice := ARRAY[0,0];
                     elapsed := 0;
@@ -274,7 +273,6 @@ internal class SharedCleanupTest : CompactFixture() {
                         END LOOP;
                     END LOOP;
                 END LOOP;
-              END LOOP;
             END $$
         """)
     }

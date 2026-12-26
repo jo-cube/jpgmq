@@ -777,12 +777,12 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
                 rejectedInLost = true
             }
         }
-        try {
-            Consumer(switcher, config {
-                maxPollRecords = 1
-                sessionTimeout = Duration.ofMillis(600)
-                maxPollInterval = Duration.ofSeconds(10)
-            }).use { c ->
+        Consumer(switcher, config {
+            maxPollRecords = 1
+            sessionTimeout = Duration.ofMillis(600)
+            maxPollInterval = Duration.ofSeconds(10)
+        }).use { c ->
+            try {
                 consumer = c
                 c.subscribe(t, listener)
                 val b0 = c.poll(short)
@@ -798,9 +798,9 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
                 assertTrue(rejectedInLost)
                 assertEquals(listOf(p1 to 0L), afterLoss.map { it.topicPartition to it.offset })
                 assertEquals(NOT_COMMITTED, assertThrows(CommitException::class.java) { c.commit(b0) }.outcome)
+            } finally {
+                releaseBeat.countDown()
             }
-        } finally {
-            releaseBeat.countDown()
         }
     }
 
@@ -893,12 +893,12 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         }
         val peer = Membership(source, config(), listOf(t))
         var other: Member? = null
-        try {
-            Consumer(switcher, config {
-                maxPollRecords = 1
-                sessionTimeout = Duration.ofMillis(300)
-                maxPollInterval = Duration.ofSeconds(10)
-            }).use { c ->
+        Consumer(switcher, config {
+            maxPollRecords = 1
+            sessionTimeout = Duration.ofMillis(300)
+            maxPollInterval = Duration.ofSeconds(10)
+        }).use { c ->
+            try {
                 c.subscribe(t)
                 assertEquals(listOf(0L), c.poll(short).map { it.offset })
                 beat.pass()
@@ -911,10 +911,10 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
                 while (System.nanoTime() - checkedAt < waitNanos) Thread.sleep(5)
                 assertTrue(c.poll(ZERO).isEmpty())
                 assertTrue(c.assignment().isEmpty())
+            } finally {
+                releaseBeat.countDown()
+                other?.let { peer.rebalance(it) }
             }
-        } finally {
-            releaseBeat.countDown()
-            other?.let { peer.rebalance(it) }
         }
     }
 
