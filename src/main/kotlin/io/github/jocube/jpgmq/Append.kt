@@ -91,9 +91,9 @@ internal class Append(records: List<Message>, private val routes: IntArray) {
 }
 
 internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots: Int): String {
-    val input = List(count) { "(?::int,?::int,?::int,?::bytea[],?::bytea[],?::text[],?::int[])" }.joinToString()
+    val input = List(count) { "(?::int,?::int,?::int,?::pg_catalog.bytea[],?::pg_catalog.bytea[],?::pg_catalog.text[],?::int[])" }.joinToString()
     val want = if (!multiplePartitions) "VALUES (?::int, ?::int)" else """
-        SELECT w.p, w.n FROM unnest(?::int[], ?::int[]) w(p,n)
+        SELECT w.p, w.n FROM ROWS FROM (pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::int[])) w(p,n)
         JOIN jpgmq.heads h ON h.topic_id = $id AND h.partition_id = w.p
         ORDER BY h.partition_id FOR NO KEY UPDATE OF h
     """
@@ -103,20 +103,20 @@ internal fun appendSql(id: Long, count: Int, multiplePartitions: Boolean, slots:
     return """
         WITH want(p,n) AS ($want), moved AS (
             UPDATE jpgmq.heads h SET next_offset = h.next_offset + w.n,
-                first_append = coalesce(h.first_append, clock_timestamp())
+                first_append = coalesce(h.first_append, pg_catalog.clock_timestamp())
             FROM want w
             WHERE h.topic_id = $id AND h.partition_id = w.p
             RETURNING h.partition_id AS p, h.next_offset - w.n AS base, h.segment
         ), stored AS (
             INSERT INTO jpgmq.log_$id
                 (slot, partition_id, base_offset, last_offset, bytes, keys, vals, headers, key_prints)
-            SELECT m.segment % $slots, i.p, m.base + i.preceding, m.base + i.preceding + cardinality(i.keys) - 1,
+            SELECT m.segment OPERATOR(pg_catalog.%) $slots, i.p, m.base + i.preceding, m.base + i.preceding + pg_catalog.cardinality(i.keys) - 1,
                    i.bytes, i.keys, i.vals, i.headers, i.prints
             FROM (VALUES $input) i(p, preceding, bytes, keys, vals, headers, prints)
             JOIN $bases m USING (p)
             RETURNING 1
         ), checked AS MATERIALIZED (
-            SELECT jpgmq.check_publish(count(*), $count) AS async_commit FROM stored
+            SELECT jpgmq.check_publish(pg_catalog.count(*), $count) AS async_commit FROM stored
         )
         SELECT m.p, m.base, c.async_commit FROM checked c LEFT JOIN moved m ON true
     """.trimIndent()

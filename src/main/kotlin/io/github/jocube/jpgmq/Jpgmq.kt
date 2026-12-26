@@ -101,8 +101,8 @@ public object Jpgmq {
 
     private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes, " +
         "cleanup_policy, min_compaction_lag_millis, max_compaction_lag_millis, min_cleanable_dirty_ratio, delete_retention_millis"
-    private const val utf8 = "current_setting('server_encoding') = 'UTF8'"
-    private const val result = "id, current_setting('block_size')::int"
+    private const val utf8 = "pg_catalog.current_setting('server_encoding') = 'UTF8'"
+    private const val result = "id, pg_catalog.current_setting('block_size')::int"
 
     /** Read a topic on a borrowed connection. A missing topic throws [IllegalStateException]. */
     @JvmStatic
@@ -115,7 +115,7 @@ public object Jpgmq {
     @JvmStatic
     @Throws(SQLException::class)
     public fun openTopic(connection: Connection, name: String): Topic =
-        connection.prepareStatement("SELECT $result, $columns, $utf8 FROM jpgmq.topics WHERE name = ?").use { statement ->
+        connection.prepareStatement("SELECT $result, $columns, $utf8 FROM jpgmq.topics WHERE name = ?::pg_catalog.text").use { statement ->
             statement.setString(1, name)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "Topic $name not found. Check creation and transaction visibility." }
@@ -143,9 +143,9 @@ public object Jpgmq {
             Compression.LZ4 -> "COMPRESSION lz4"
             Compression.OFF -> "STORAGE EXTERNAL"
         }
-        val keyCheck = if (topic.compacted) "CHECK (array_position(keys, NULL) IS NULL)" else ""
+        val keyCheck = if (topic.compacted) "CHECK (pg_catalog.array_position(keys, NULL) IS NULL)" else ""
         val prints = if (topic.config.keyLookup) {
-            "key_prints IS NOT NULL AND cardinality(key_prints) = cardinality(keys)"
+            "key_prints IS NOT NULL AND pg_catalog.cardinality(key_prints) = pg_catalog.cardinality(keys)"
         } else "key_prints IS NULL"
         connection.createStatement().use { statement ->
             statement.execute(
@@ -153,18 +153,18 @@ public object Jpgmq {
                 CREATE TABLE $log (
                     base_offset bigint NOT NULL CHECK (base_offset >= 0),
                     last_offset bigint NOT NULL,
-                    appended_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                    appended_at pg_catalog.timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
                     partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
                     bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND ${topic.rowBytes}),
                     slot smallint NOT NULL,
-                    keys bytea[] $storage NOT NULL $keyCheck,
-                    vals bytea[] $storage NOT NULL,
-                    headers text[] $storage,
+                    keys pg_catalog.bytea[] $storage NOT NULL $keyCheck,
+                    vals pg_catalog.bytea[] $storage NOT NULL,
+                    headers pg_catalog.text[] $storage,
                     key_prints integer[],
-                    CHECK (cardinality(keys) BETWEEN 1 AND ${topic.rowLimit}),
-                    CHECK (last_offset - base_offset + 1 = cardinality(keys)),
-                    CHECK (cardinality(vals) = cardinality(keys)),
-                    CHECK (headers IS NULL OR cardinality(headers) = cardinality(keys)),
+                    CHECK (pg_catalog.cardinality(keys) BETWEEN 1 AND ${topic.rowLimit}),
+                    CHECK (last_offset - base_offset + 1 = pg_catalog.cardinality(keys)),
+                    CHECK (pg_catalog.cardinality(vals) = pg_catalog.cardinality(keys)),
+                    CHECK (headers IS NULL OR pg_catalog.cardinality(headers) = pg_catalog.cardinality(keys)),
                     CHECK ($prints),
                     PRIMARY KEY (partition_id, last_offset, slot) INCLUDE (key_prints)
                 ) PARTITION BY LIST (slot)
@@ -178,13 +178,13 @@ public object Jpgmq {
                     """
                     CREATE TABLE jpgmq.latest_$id (
                         record_offset bigint NOT NULL CHECK (record_offset >= 0),
-                        appended_at timestamptz NOT NULL,
-                        compacted_at timestamptz NOT NULL,
+                        appended_at pg_catalog.timestamptz NOT NULL,
+                        compacted_at pg_catalog.timestamptz NOT NULL,
                         partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
-                        key_hash bytea NOT NULL,
-                        key bytea $storage NOT NULL,
-                        value bytea $storage,
-                        headers text $storage,
+                        key_hash pg_catalog.bytea NOT NULL,
+                        key pg_catalog.bytea $storage NOT NULL,
+                        value pg_catalog.bytea $storage,
+                        headers pg_catalog.text $storage,
                         PRIMARY KEY (partition_id, key_hash),
                         UNIQUE (partition_id, record_offset)
                     )
@@ -194,11 +194,11 @@ public object Jpgmq {
                     "CREATE INDEX ON jpgmq.latest_$id (partition_id, record_offset) WHERE value IS NULL",
                 )
                 statement.executeUpdate(
-                    "UPDATE jpgmq.topics SET idle_leaf='${log}_0'::regclass, idle_inserts=0, " +
-                        "next_run=clock_timestamp()+interval '1 minute' WHERE id=$id",
+                    "UPDATE jpgmq.topics SET idle_leaf='${log}_0'::pg_catalog.regclass, idle_inserts=0, " +
+                        "next_run=pg_catalog.clock_timestamp()+interval '1 minute' WHERE id=$id",
                 )
                 statement.executeUpdate(
-                    "INSERT INTO jpgmq.floors (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
+                    "INSERT INTO jpgmq.floors (topic_id, partition_id) SELECT $id, pg_catalog.generate_series(0, ${topic.config.partitions - 1})",
                 )
             }
             // Topic names are restricted to ASCII. '$' cannot occur in a short name.
@@ -210,7 +210,7 @@ public object Jpgmq {
                     AND l.base_offset>=f.compacted_to
                 UNION ALL
                 SELECT v.partition_id, v.record_offset, v.appended_at, jpgmq.utf8(v.key),
-                       jpgmq.utf8(v.value), v.key, v.value, v.headers::json
+                       jpgmq.utf8(v.value), v.key, v.value, v.headers::pg_catalog.json
                 FROM jpgmq.latest_$id v JOIN jpgmq.floors f ON f.topic_id=$id AND f.partition_id=v.partition_id
                     AND v.record_offset<f.compacted_to
             """ else ""
@@ -225,7 +225,7 @@ public object Jpgmq {
                 """.trimIndent(),
             )
             statement.executeUpdate(
-                "INSERT INTO jpgmq.heads (topic_id, partition_id) SELECT $id, generate_series(0, ${topic.config.partitions - 1})",
+                "INSERT INTO jpgmq.heads (topic_id, partition_id) SELECT $id, pg_catalog.generate_series(0, ${topic.config.partitions - 1})",
             )
         }
     }

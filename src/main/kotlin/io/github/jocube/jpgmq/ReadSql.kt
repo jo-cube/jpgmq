@@ -71,7 +71,7 @@ internal class ReadGroup(
         }
         // Return the proof only once per compacted partition.
         val initial = if (compact.isEmpty()) "" else
-            ",row_number() OVER (PARTITION BY o.wrapped,o.t,o.p ORDER BY s.e)=1 AS initial"
+            ",pg_catalog.row_number() OVER (PARTITION BY o.wrapped,o.t,o.p ORDER BY s.e)=1 AS initial"
         fun fields(vararg names: String) = names.joinToString(",") {
             if (compact.isEmpty()) "o.$it" else "CASE WHEN initial THEN o.$it END"
         }
@@ -107,7 +107,7 @@ internal class ReadGroup(
                 CROSS JOIN LATERAL ($candidates) x
                 ORDER BY o.wrapped,o.t,o.p,x.e LIMIT ?
             ), sized AS (
-                SELECT *,sum(charge) OVER (ORDER BY wrapped,t,p,e ROWS UNBOUNDED PRECEDING)-charge AS prior
+                SELECT *,pg_catalog.sum(charge) OVER (ORDER BY wrapped,t,p,e ROWS UNBOUNDED PRECEDING)-charge AS prior
                 FROM candidates
             ), page AS MATERIALIZED (
                 SELECT * FROM sized WHERE prior<?
@@ -124,23 +124,23 @@ internal class ReadGroup(
     }
 }
 
-private const val refusal = """CASE WHEN pg_is_in_recovery() THEN 'standby'
-    WHEN current_setting('transaction_isolation')='read committed' THEN NULL
-    ELSE current_setting('transaction_isolation') END"""
+private const val refusal = """CASE WHEN pg_catalog.pg_is_in_recovery() THEN 'standby'
+    WHEN pg_catalog.current_setting('transaction_isolation')='read committed' THEN NULL
+    ELSE pg_catalog.current_setting('transaction_isolation') END"""
 
 private const val membership = """WITH me AS MATERIALIZED (
     SELECT m.group_id,m.member_id,CASE WHEN m.member_id IS NOT NULL THEN m.rebalance OR EXISTS (
-        SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.lease_until<=statement_timestamp()
+        SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.lease_until<=pg_catalog.statement_timestamp()
     ) END AS retry
-    FROM (VALUES (?::bigint,?::uuid)) v(g,id)
+    FROM (VALUES (?::bigint,?::pg_catalog.uuid)) v(g,id)
     LEFT JOIN jpgmq.members m ON m.group_id=v.g AND m.member_id=v.id
-        AND m.lease_until>statement_timestamp() AND m.server_started=pg_postmaster_start_time()
+        AND m.lease_until>pg_catalog.statement_timestamp() AND m.server_started=pg_catalog.pg_postmaster_start_time()
 )"""
 
 // A missing candidate inside the window proves expiry up to the head.
 private fun timeScan(id: Long): String = """
     SELECT l.base_offset AS b,l.last_offset AS e,coalesce(l.slot::int,-3) AS slot,
-           greatest(l.bytes,(l.last_offset-l.base_offset+1)::int*64,0) AS charge
+           greatest(l.bytes,(l.last_offset-l.base_offset+1)::int OPERATOR(pg_catalog.*) 64,0) AS charge
     FROM (VALUES (1)) v LEFT JOIN LATERAL (
         SELECT base_offset,last_offset,bytes,slot FROM jpgmq.log_$id
         WHERE partition_id=o.p AND last_offset>=o.c ORDER BY last_offset LIMIT o.cap
@@ -150,15 +150,15 @@ private fun timeScan(id: Long): String = """
 private fun compactScan(id: Long): String = """
     WITH low AS MATERIALIZED (
         SELECT record_offset AS b,record_offset AS e,-1 AS slot,
-            greatest(64,octet_length(key)+coalesce(octet_length(value),0)+coalesce(octet_length(headers),0)) AS charge
+            greatest(64,pg_catalog.octet_length(key)+coalesce(pg_catalog.octet_length(value),0)+coalesce(pg_catalog.octet_length(headers),0)) AS charge
         FROM jpgmq.latest_$id WHERE partition_id=o.p AND record_offset>=o.c AND record_offset<o.f
         ORDER BY record_offset LIMIT o.cap
     )
     TABLE low UNION ALL
-    (SELECT base_offset,last_offset,slot::int,greatest(bytes,(last_offset-base_offset+1)::int*64)
+    (SELECT base_offset,last_offset,slot::int,greatest(bytes,(last_offset-base_offset+1)::int OPERATOR(pg_catalog.*) 64)
      FROM jpgmq.log_$id WHERE partition_id=o.p AND last_offset>=greatest(o.c,o.f)
          AND o.n>greatest(o.c,o.f)
-     ORDER BY last_offset LIMIT o.cap-(SELECT count(*) FROM low))
+     ORDER BY last_offset LIMIT o.cap-(SELECT pg_catalog.count(*) FROM low))
     -- A sentinel in the byte window proves that the log reached N.
     UNION ALL SELECT o.n,o.n,-2,0 WHERE o.n>greatest(o.c,o.f)
 """

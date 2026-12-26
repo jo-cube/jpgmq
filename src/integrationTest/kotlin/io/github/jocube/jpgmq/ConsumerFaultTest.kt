@@ -180,7 +180,7 @@ internal open class TimeBasedTruncateTest : StorageFixture() {
             assertEquals(topic.id, maintain(source))
             val diagnostic = object : Connection by c {
                 override fun prepareStatement(sql: String): PreparedStatement =
-                    c.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
+                    c.prepareStatement(sql.replace("pg_catalog.current_setting('transaction_isolation')='read committed'", "true"))
             }
             val page = readPage(diagnostic, m, "snapshot", emptyMap(), ReadGroup(subscription, true), 500, MIB)!!
             assertEquals(0L, page.expired!!.from)

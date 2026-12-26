@@ -12,7 +12,7 @@ internal data class Member(val group: Long, val topics: Map<Long, Topic>, val id
 // the incarnation immediately, even if its assignment and offset match.
 internal const val currentMember = """
     SELECT group_id,member_id FROM jpgmq.members
-    WHERE group_id=? AND member_id=? AND server_started=pg_postmaster_start_time()
+    WHERE group_id=? AND member_id=? AND server_started=pg_catalog.pg_postmaster_start_time()
 """
 
 internal class Membership(source: DataSource, private val config: ConsumerConfig, private val topics: List<Topic>) {
@@ -72,7 +72,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         }
         c.prepareStatement("""
             INSERT INTO jpgmq.members(group_id,member_id,topics,lease_until)
-            VALUES (?, ?, ?, clock_timestamp() + ? * interval '1 millisecond')
+            VALUES (?, ?, ?, pg_catalog.clock_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond'))
         """).use {
             it.setLong(1, member.group)
             it.setObject(2, member.id)
@@ -112,7 +112,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     }
 
     private fun lockGroup(c: Connection): Long? = c.prepareStatement("""
-        SELECT id,current_setting('transaction_isolation') FROM jpgmq.groups WHERE name=? FOR NO KEY UPDATE
+        SELECT id,pg_catalog.current_setting('transaction_isolation') FROM jpgmq.groups WHERE name=?::pg_catalog.text FOR NO KEY UPDATE
     """).use {
         it.setString(1, config.groupId)
         it.executeQuery().use rows@{ r ->
@@ -126,21 +126,21 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     private fun balance(c: Connection, group: Long, leaving: Member?, missingStarts: Boolean = false) {
         val scope = "group_id=$group"
         // Take the member locks before testing expiry. A heartbeat may have finished while we waited.
-        val stale = "server_started<>pg_postmaster_start_time()"
+        val stale = "server_started<>pg_catalog.pg_postmaster_start_time()"
         val serverChanged = c.createStatement().use {
             it.executeQuery("""
-                SELECT bool_or($stale) FROM (
+                SELECT pg_catalog.bool_or($stale) FROM (
                     SELECT server_started FROM jpgmq.members WHERE $scope ORDER BY member_id FOR NO KEY UPDATE
                 ) locked
             """).use { rows -> rows.next(); rows.getBoolean(1) }
         }
-        c.prepareStatement("DELETE FROM jpgmq.members WHERE $scope AND (member_id=? OR lease_until<=clock_timestamp() OR $stale)").use {
+        c.prepareStatement("DELETE FROM jpgmq.members WHERE $scope AND (member_id=? OR lease_until<=pg_catalog.clock_timestamp() OR $stale)").use {
             it.setObject(1, leaving?.id)
             it.executeUpdate()
         }
         val subscribers = mutableMapOf<Long, MutableList<UUID>>()
         c.createStatement().use {
-            it.executeQuery("SELECT member_id,unnest(topics) FROM jpgmq.members WHERE $scope").use { r ->
+            it.executeQuery("SELECT member_id,pg_catalog.unnest(topics) FROM jpgmq.members WHERE $scope").use { r ->
                 while (r.next()) subscribers.getOrPut(r.getLong(2)) { mutableListOf() }.add(r.getObject(1, UUID::class.java))
             }
         }
@@ -194,7 +194,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
     // a delayed duplicate before the holder can resume fetching.
     fun release(member: Member, giving: Map<TopicPartition, Long>): Unit = source.borrow { c ->
         c.prepareStatement("""
-            WITH wanted(t,p,g) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[])),
+            WITH wanted(t,p,g) AS MATERIALIZED (SELECT * FROM ROWS FROM (pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::bigint[]))),
             held AS MATERIALIZED (
                 SELECT a.group_id,a.topic_id,a.partition_id,a.member_id,a.next_member_id,a.generation,w.g
                 FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
@@ -223,11 +223,11 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         c.prepareStatement("""
             WITH held AS MATERIALIZED (
                 SELECT group_id,member_id,lease_until FROM jpgmq.members
-                WHERE group_id=? AND member_id=? AND server_started=pg_postmaster_start_time() FOR NO KEY UPDATE
+                WHERE group_id=? AND member_id=? AND server_started=pg_catalog.pg_postmaster_start_time() FOR NO KEY UPDATE
             )
-            UPDATE jpgmq.members m SET lease_until=statement_timestamp() + ? * interval '1 millisecond'
+            UPDATE jpgmq.members m SET lease_until=pg_catalog.statement_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond')
             FROM held h WHERE (m.group_id,m.member_id)=(h.group_id,h.member_id)
-              AND h.lease_until>clock_timestamp() AND h.lease_until<statement_timestamp() + ? * interval '1 millisecond'
+              AND h.lease_until>pg_catalog.clock_timestamp() AND h.lease_until<pg_catalog.statement_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond')
             RETURNING 1
         """).use {
             it.setLong(1, member.group)
@@ -246,7 +246,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
 // constant in the UPDATE makes a newly joined group look like one row
 // after ANALYZE and can rescan every locked row for every assignment.
 internal const val sharingSql: String = """
-    WITH wanted(t,p,m,n) AS MATERIALIZED (SELECT * FROM unnest(?::bigint[],?::int[],?::uuid[],?::uuid[])),
+    WITH wanted(t,p,m,n) AS MATERIALIZED (SELECT * FROM ROWS FROM (pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::pg_catalog.uuid[]), pg_catalog.unnest(?::pg_catalog.uuid[]))),
     ready AS MATERIALIZED (
         SELECT a.group_id,a.topic_id,a.partition_id,w.m,w.n FROM jpgmq.assignments a
         JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p WHERE a.group_id=?

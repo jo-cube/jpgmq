@@ -1,4 +1,5 @@
 COMMENT ON SCHEMA jpgmq IS 'Managed by jpgmq';
+SET LOCAL search_path = pg_catalog, pg_temp;
 
 CREATE TABLE jpgmq.topics (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (id > 0),
@@ -73,7 +74,7 @@ CREATE TABLE jpgmq.floors (
 
 -- Run even if no head matched. An exception here aborts the implicit transaction too.
 CREATE FUNCTION jpgmq.check_publish(actual bigint, expected integer) RETURNS boolean
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'Publishing requires READ COMMITTED isolation';
@@ -86,7 +87,7 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.utf8(data bytea) RETURNS text
-IMMUTABLE STRICT PARALLEL SAFE LANGUAGE plpgsql AS $$
+IMMUTABLE STRICT PARALLEL SAFE LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RETURN convert_from(data, 'UTF8');
 EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN
@@ -102,11 +103,12 @@ CREATE TYPE jpgmq.message AS (
 
 CREATE FUNCTION jpgmq.expand_messages(
     p integer, base bigint, stamp timestamptz, keys bytea[], vals bytea[], fields text[]
-) RETURNS SETOF jpgmq.message IMMUTABLE PARALLEL SAFE LANGUAGE sql AS $$
+) RETURNS SETOF jpgmq.message IMMUTABLE PARALLEL SAFE LANGUAGE sql
+BEGIN ATOMIC
     SELECT p, base + r.n - 1, stamp,
            jpgmq.utf8(r.k), jpgmq.utf8(r.v), r.k, r.v, r.h::json
-    FROM unnest(keys, vals, fields) WITH ORDINALITY r(k, v, h, n)
-$$;
+    FROM unnest(keys, vals, fields) WITH ORDINALITY r(k, v, h, n);
+END;
 
 -- Every lookup starts here. A mistake is an error, so an empty answer
 -- always means that no such message is stored.
@@ -118,7 +120,7 @@ $$;
 -- snapshot after it has locked all of them. The stricter isolation levels
 -- keep their old snapshot.
 CREATE FUNCTION jpgmq.find_topic(topic_name text, parts integer[]) RETURNS jpgmq.topics
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     topic jpgmq.topics;
     unknown integer;
@@ -147,7 +149,7 @@ $$;
 -- print. Never trust a print alone. The planner would rather read whole
 -- tables, because it does not know that rows lie in the order of offsets.
 CREATE FUNCTION jpgmq.find_key(topic_name text, wanted bytea, in_partition integer, per_partition integer)
-RETURNS SETOF jpgmq.message LANGUAGE plpgsql
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 SET jit = off SET enable_seqscan = off SET enable_bitmapscan = off AS $$
 DECLARE
     topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
@@ -189,24 +191,28 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted bytea, in_partition integer DEFAULT NULL)
-RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.find_key(topic_name, wanted, in_partition, NULL)
-$$;
+RETURNS SETOF jpgmq.message LANGUAGE sql
+BEGIN ATOMIC
+    SELECT * FROM jpgmq.find_key(topic_name, wanted, in_partition, NULL);
+END;
 
 CREATE FUNCTION jpgmq.messages_for_key(topic_name text, wanted text, in_partition integer DEFAULT NULL)
-RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), in_partition, NULL)
-$$;
+RETURNS SETOF jpgmq.message LANGUAGE sql
+BEGIN ATOMIC
+    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), in_partition, NULL);
+END;
 
 CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted bytea)
-RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.find_key(topic_name, wanted, NULL, 1)
-$$;
+RETURNS SETOF jpgmq.message LANGUAGE sql
+BEGIN ATOMIC
+    SELECT * FROM jpgmq.find_key(topic_name, wanted, NULL, 1);
+END;
 
 CREATE FUNCTION jpgmq.latest_value(topic_name text, wanted text)
-RETURNS SETOF jpgmq.message LANGUAGE sql AS $$
-    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), NULL, 1)
-$$;
+RETURNS SETOF jpgmq.message LANGUAGE sql
+BEGIN ATOMIC
+    SELECT * FROM jpgmq.find_key(topic_name, convert_to(wanted, 'UTF8'), NULL, 1);
+END;
 
 -- The one reader behind the lookups by offset, age and time. It reads
 -- forwards from a start per partition, or backwards from the heads if there
@@ -215,7 +221,7 @@ $$;
 -- floor on, so the range on last_offset bounds the rows read there.
 -- A row holds at most 500 messages.
 CREATE FUNCTION jpgmq.read_messages(topic jpgmq.topics, parts integer[], starts bigint[], amount integer, by_time boolean)
-RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET jit = off AS $$
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     backwards boolean := starts IS NULL;
     direction text := CASE WHEN backwards THEN 'DESC' ELSE 'ASC' END;
@@ -277,7 +283,7 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.message_at(topic_name text, in_partition integer, wanted bigint)
-RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
 BEGIN
@@ -290,7 +296,7 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.latest_messages(topic_name text, amount integer, in_partition integer DEFAULT NULL)
-RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     topic jpgmq.topics := jpgmq.find_topic(topic_name, ARRAY[in_partition]);
 BEGIN
@@ -306,7 +312,7 @@ $$;
 -- clock was set back there can be several such places. Each round at least
 -- halves what is left, whatever it finds, so the search always ends.
 CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, parts integer[], times timestamptz[])
-RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE plpgsql SET jit = off AS $$
+RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     topic jpgmq.topics := jpgmq.find_topic(topic_name, parts);
     beginning text := 'f.expired_to';
@@ -353,18 +359,19 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, wanted timestamptz, in_partition integer DEFAULT NULL)
-RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE sql AS $$
+RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE sql
+BEGIN ATOMIC
     SELECT o.* FROM (
         SELECT CASE WHEN in_partition IS NULL
             THEN ARRAY(SELECT generate_series(0, (jpgmq.find_topic(topic_name, NULL)).partitions - 1))
             ELSE ARRAY[in_partition] END AS parts
-    ) p CROSS JOIN LATERAL jpgmq.offsets_for_times(topic_name, parts, array_fill(wanted, ARRAY[cardinality(parts)])) o
-$$;
+    ) p CROSS JOIN LATERAL jpgmq.offsets_for_times(topic_name, parts, array_fill(wanted, ARRAY[cardinality(parts)])) o;
+END;
 
 -- The locks of the first statement last until the end of the transaction,
 -- so no table can be emptied between the search and the reading.
 CREATE FUNCTION jpgmq.messages_since(topic_name text, since timestamptz, amount integer, in_partition integer DEFAULT NULL)
-RETURNS SETOF jpgmq.message LANGUAGE plpgsql AS $$
+RETURNS SETOF jpgmq.message LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     parts integer[];
     starts bigint[];
@@ -467,7 +474,7 @@ LEFT JOIN jpgmq.members m ON m.group_id=a.group_id AND m.member_id=a.member_id;
 -- Return the exclusive end of a contiguous prefix. Bound the cursor even
 -- for one message per row. A first row always fits a reduced budget.
 CREATE FUNCTION jpgmq.fold_end(t jpgmq.topics, part integer, a bigint, stop_at bigint)
-RETURNS bigint LANGUAGE plpgsql AS $$
+RETURNS bigint LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     r record;
     z bigint := a;
@@ -499,7 +506,7 @@ $$;
 -- The only intermediate between these two scans is one byte per position.
 -- Even a badly underestimated sort/hash cannot carry values to disk.
 CREATE FUNCTION jpgmq.fold(t jpgmq.topics, part integer, a bigint, z bigint)
-RETURNS void LANGUAGE plpgsql AS $$
+RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     winners bytea;
     expected bigint;
@@ -553,7 +560,7 @@ EXCEPTION WHEN cardinality_violation THEN
 END
 $$;
 
-CREATE FUNCTION jpgmq.should_turn(t jpgmq.topics) RETURNS boolean LANGUAGE plpgsql AS $$
+CREATE FUNCTION jpgmq.should_turn(t jpgmq.topics) RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     dirty numeric;
     live numeric;
@@ -585,7 +592,7 @@ $$;
 -- markers from live values, even when there are no markers at all.
 CREATE FUNCTION jpgmq.next_expiry(t jpgmq.topics, markers boolean,
     OUT part integer, OUT observe boolean, OUT deadline timestamptz)
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     r record;
     stamp timestamptz;
@@ -619,7 +626,7 @@ END
 $$;
 
 CREATE FUNCTION jpgmq.expire_prefix(t jpgmq.topics, part integer, markers boolean)
-RETURNS integer LANGUAGE plpgsql AS $$
+RETURNS integer LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     delay_ms bigint := CASE WHEN markers THEN t.delete_retention_millis ELSE t.retention_millis END;
     bound bigint;
@@ -671,27 +678,28 @@ INSERT INTO jpgmq.cleanup_clock DEFAULT VALUES;
 -- A shorter queue is not evidence of spare capacity until one pass
 -- could absorb it. One sample per fold, independent of worker identity.
 CREATE FUNCTION jpgmq.next_rest(factor numeric, previous numeric, pending numeric, budget integer)
-RETURNS numeric IMMUTABLE LANGUAGE sql AS $$
-    SELECT CASE WHEN pending <= budget THEN 10
-                WHEN pending > previous THEN
-                    CASE WHEN factor > 1 THEN trunc(factor/2) ELSE greatest(0.25,factor/2) END
-                ELSE factor END
-$$;
+RETURNS numeric IMMUTABLE LANGUAGE sql
+RETURN CASE WHEN pending <= budget THEN 10
+            WHEN pending > previous THEN
+                CASE WHEN factor > 1 THEN trunc(factor/2) ELSE greatest(0.25,factor/2) END
+            ELSE factor END;
 
 -- A short rest belongs to active work. A locked or inaccessible topic
 -- cannot renew its influence without folding. Age out a sample after
 -- ten times the automatic cancellation threshold.
 CREATE FUNCTION jpgmq.rest_delay(started timestamptz, finished timestamptz)
-RETURNS double precision STABLE LANGUAGE sql AS $$
+RETURNS double precision STABLE LANGUAGE sql
+BEGIN ATOMIC
     SELECT least(20000,greatest(1,extract(epoch FROM finished-started)*1000*coalesce(min(rest_factor),10)))
     FROM jpgmq.topics WHERE cleanup_policy<>'DELETE' AND idle_leaf IS NULL
       AND attempts=0 AND last_error IS NULL
-      AND last_fold BETWEEN finished-interval '20 seconds' AND finished
-$$;
+      AND last_fold BETWEEN finished-interval '20 seconds' AND finished;
+END;
 
 -- Check grants on every physical slot, not just the next one. A missing
 -- relation is a storage failure and must still reach the step's error path.
-CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql AS $$
+CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql
+BEGIN ATOMIC
     SELECT NOT EXISTS (
         SELECT FROM generate_series(0,t.slots-1) i
         WHERE has_table_privilege(to_regclass(format('jpgmq.log_%s_%s',t.id,i)), 'TRUNCATE') IS FALSE
@@ -701,15 +709,15 @@ CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE 
             SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) privilege
             WHERE has_table_privilege(to_regclass(format('jpgmq.latest_%s',t.id)), privilege) IS FALSE
         )
-    ))
-$$;
+    ));
+END;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 -- CALL avoids compiling even the outer function scan at jit_above_cost=0.
 CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, refused bigint[],
     OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
-    OUT denied boolean, OUT report boolean, OUT ticket bigint, OUT done text) LANGUAGE plpgsql SET jit = off AS $$
+    OUT denied boolean, OUT report boolean, OUT ticket bigint, OUT done text) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     t jpgmq.topics;
     oldest timestamptz;
@@ -1193,7 +1201,7 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
 FROM due;
 
 -- The pass claims the interval. Only after commit may its winner read the view.
-CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET jit = off AS $$
+CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 BEGIN
     SELECT array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
         'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on))

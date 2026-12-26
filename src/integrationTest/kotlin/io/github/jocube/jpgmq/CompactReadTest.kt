@@ -77,7 +77,7 @@ internal open class CompactReadTest : CompactFixture() {
                 steps(2)
                 object : Connection by connection {
                     override fun prepareStatement(sql: String): PreparedStatement =
-                        connection.prepareStatement(sql.replace("current_setting('transaction_isolation')='read committed'", "true"))
+                        connection.prepareStatement(sql.replace("pg_catalog.current_setting('transaction_isolation')='read committed'", "true"))
                 }
             } else {
                 connection.createStatement().use { s ->

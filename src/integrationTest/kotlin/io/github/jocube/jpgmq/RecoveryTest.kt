@@ -196,8 +196,8 @@ private class Delayed(private val source: DataSource) : DataSource by source {
                     delay = null
                     pid = c.createStatement().use { it.executeQuery("SELECT pg_backend_pid()").use { r -> r.next(); r.getInt(1) } }
                     c.setNetworkTimeout(Runnable::run, 800)
-                    return c.prepareStatement(sql.replace("SELECT * FROM unnest", "SELECT w.* FROM " +
-                        "(SELECT pg_advisory_xact_lock_shared(1717)) barrier CROSS JOIN unnest"))
+                    return c.prepareStatement(sql.replace("SELECT * FROM ROWS FROM", "SELECT w.* FROM " +
+                        "(SELECT pg_advisory_xact_lock_shared(1717)) barrier CROSS JOIN ROWS FROM"))
                 }
                 val statement = c.prepareStatement(sql)
                 if (!loseWrite || "SET position=h.target" !in sql) return statement

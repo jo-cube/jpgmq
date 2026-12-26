@@ -196,8 +196,8 @@ internal open class ServerChangeTest : StorageFixture() {
             val c = source.connection
             return object : Connection by c {
                 override fun prepareStatement(sql: String): PreparedStatement = c.prepareStatement(when {
-                    standby -> sql.replace("pg_is_in_recovery()", "true")
-                    churn -> sql.replace("m.server_started=pg_postmaster_start_time()", "false")
+                    standby -> sql.replace("pg_catalog.pg_is_in_recovery()", "true")
+                    churn -> sql.replace("m.server_started=pg_catalog.pg_postmaster_start_time()", "false")
                     else -> sql
                 })
             }

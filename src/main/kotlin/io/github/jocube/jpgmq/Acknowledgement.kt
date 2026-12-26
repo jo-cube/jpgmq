@@ -49,9 +49,14 @@ internal class Change(
         }
     }
 
+    private val wanted = """
+        SELECT * FROM ROWS FROM (pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::int[]),
+            pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::bigint[])) w(t,p,g,k,target)
+    """
+
     private val input get() = """
         WITH wanted AS MATERIALIZED (
-            SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[],?::bigint[],?::bigint[]) w(t,p,g,k,target)
+            $wanted
         ), held AS MATERIALIZED (
             SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
             WHERE (a.group_id,a.member_id)=($currentMember)
@@ -64,13 +69,13 @@ internal class Change(
     // Observe without pinning assignments during arbitrary application work.
     fun begin(c: Connection): String? = statement(c, """
         WITH wanted AS (
-            SELECT * FROM unnest(?::bigint[],?::int[],?::bigint[],?::bigint[],?::bigint[]) w(t,p,g,k,target)
+            $wanted
         )
-        SELECT pg_current_xact_id()::text
+        SELECT pg_catalog.pg_current_xact_id()::pg_catalog.text
         FROM wanted w JOIN jpgmq.assignments a ON a.topic_id=w.t AND a.partition_id=w.p
         WHERE (a.group_id,a.member_id)=($currentMember) AND a.generation=w.g
-            AND a.position=w.k ${if (seek) "" else "AND w.target>w.k"} AND current_setting('transaction_isolation')='read committed'
-        HAVING count(*)=(SELECT count(*) FROM wanted)
+            AND a.position=w.k ${if (seek) "" else "AND w.target>w.k"} AND pg_catalog.current_setting('transaction_isolation')='read committed'
+        HAVING pg_catalog.count(*)=(SELECT pg_catalog.count(*) FROM wanted)
     """).use { s ->
         s.executeQuery().use { r ->
             if (!r.next()) return null
@@ -98,14 +103,14 @@ internal class Change(
 
     fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, """
         $input, valid AS MATERIALIZED (
-            SELECT count(*)=(SELECT count(*) FROM wanted) AS ok
+            SELECT pg_catalog.count(*)=(SELECT pg_catalog.count(*) FROM wanted) AS ok
             FROM held WHERE generation=g AND position=k
-                ${if (transaction == null) "" else "AND pg_current_xact_id_if_assigned()=?::xid8"}
+                ${if (transaction == null) "" else "AND pg_catalog.pg_current_xact_id_if_assigned()=?::pg_catalog.xid8"}
         ), moved AS (
             UPDATE jpgmq.assignments a SET $update
             FROM held h,valid v WHERE $key AND v.ok RETURNING ${if (boundary != null) "a.position,a.topic_id,a.partition_id" else "1"}
         )
-        SELECT ${if (boundary != null) "position,topic_id,partition_id" else "count(*),NULL::bigint,NULL::int"} FROM moved
+        SELECT ${if (boundary != null) "position,topic_id,partition_id" else "pg_catalog.count(*),NULL::bigint,NULL::int"} FROM moved
         UNION ALL
         SELECT NULL,topic_id,partition_id FROM jpgmq.assignments
         WHERE group_id=? AND member_id=? AND next_member_id IS NOT NULL
@@ -171,10 +176,10 @@ internal enum class Boundary {
 
     fun read(c: Connection, partitions: Set<TopicPartition>): Map<TopicPartition, Long> = c.prepareStatement("""
         SELECT n.topic_id,n.partition_id,${offset(partitions)}
-        FROM unnest(?::bigint[],?::int[]) w(t,p)
+        FROM ROWS FROM (pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::int[])) w(t,p)
         JOIN jpgmq.heads n ON n.topic_id=w.t AND n.partition_id=w.p
         ${if (this == BEGINNING) "LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
-        WHERE NOT pg_is_in_recovery()
+        WHERE NOT pg_catalog.pg_is_in_recovery()
     """).use { s ->
         s.setObject(1, partitions.map { it.topic.id }.toLongArray(), Types.ARRAY)
         s.setObject(2, partitions.map { it.partition }.toIntArray(), Types.ARRAY)

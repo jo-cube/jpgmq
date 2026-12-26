@@ -15,10 +15,10 @@ private fun Instant.micros(): Long = coerceIn(searchable).let { it.epochSecond *
 internal fun searchTimes(c: Connection, wanted: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> =
     c.prepareStatement("""
         SELECT w.name,o.partition,o."offset",o."time" FROM (
-            SELECT name,array_agg(p) AS parts,array_agg(timestamptz 'epoch' + t*interval '1 microsecond') AS times
-            FROM unnest(?::text[],?::int[],?::bigint[]) u(name,p,t) GROUP BY name
+            SELECT name,pg_catalog.array_agg(p) AS parts,pg_catalog.array_agg(timestamp with time zone 'epoch' + (t OPERATOR(pg_catalog.*) interval '1 microsecond')) AS times
+            FROM ROWS FROM (pg_catalog.unnest(?::pg_catalog.text[]), pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::bigint[])) u(name,p,t) GROUP BY name
         ) w CROSS JOIN LATERAL jpgmq.offsets_for_times(w.name,w.parts,w.times) o
-        WHERE NOT pg_is_in_recovery()
+        WHERE NOT pg_catalog.pg_is_in_recovery()
     """).use { s ->
         val partitions = wanted.keys.toList()
         s.setObject(1, partitions.map { it.topic.config.name }.toTypedArray(), Types.ARRAY)
