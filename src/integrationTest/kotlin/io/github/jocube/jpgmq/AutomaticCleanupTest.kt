@@ -130,6 +130,17 @@ internal class AutomaticCleanupTest : StorageFixture() {
         }
     }
 
+    @ParameterizedTest @ValueSource(strings = ["flush", "publisher", "consumer", "maintenance"])
+    fun `long waits saturate at the nanosecond limit`(kind: String) {
+        val limit = Duration.ofMillis(Long.MAX_VALUE)
+        when (kind) {
+            "flush" -> Publisher(source).use { it.flush(limit) }
+            "publisher" -> Publisher(source).use { it.close(limit) }
+            "consumer" -> Consumer(source, ConsumerConfig("closing")).use { it.close(limit) }
+            else -> Maintenance(source).use { it.close(limit) }
+        }
+    }
+
     @ParameterizedTest @ValueSource(strings = ["publisher", "consumer", "maintenance"])
     fun `interrupted default close restores the flag and a second close drains the worker`(kind: String) {
         val pool = Gate(source)
@@ -145,6 +156,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
             val failure = assertThrows(TimeoutException::class.java) { handle.close() }
             assertTrue(Thread.interrupted())
             assertInstanceOf(InterruptedException::class.java, failure.cause)
+            assertTrue(failure.message!!.contains("Clear the interrupt"))
             assertTrue(worker.isAlive)
             val type = handle.javaClass
             assertFalse(InterruptedException::class.java in type.getMethod("close").exceptionTypes)

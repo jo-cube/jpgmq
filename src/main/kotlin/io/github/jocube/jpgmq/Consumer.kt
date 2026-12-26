@@ -493,7 +493,8 @@ public class Consumer(
         return future
     }
 
-    /** Leave without committing. Wait up to 30 seconds. Interruption restores the flag and throws [TimeoutException]. */
+    /** Leave without committing. Wait up to 30 seconds. Interruption restores the flag
+     * and throws [TimeoutException]. Clear the interrupt before calling close again. */
     @Throws(SQLException::class, TimeoutException::class)
     override fun close(): Unit = closeWithDefaultTimeout(::close)
 
@@ -505,7 +506,7 @@ public class Consumer(
     @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative) { "Use a nonnegative timeout." }
-        val end = System.nanoTime() + timeout.toNanos()
+        val end = System.nanoTime() + NANOSECONDS.convert(timeout)
         var failure: Throwable? = null
         val done = lock.withLock {
             admission.beginClose(Thread.currentThread())

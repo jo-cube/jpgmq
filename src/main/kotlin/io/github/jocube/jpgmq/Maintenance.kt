@@ -1,6 +1,7 @@
 package io.github.jocube.jpgmq
 
 import java.time.Duration
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
 
@@ -12,7 +13,8 @@ public class Maintenance @JvmOverloads constructor(
     private val telemetry = Telemetry.open(config.openTelemetry)
     private val handle = cleanup.register(dataSource, config, telemetry)
 
-    /** Stop with the default 30-second wait. Interruption restores the flag and throws [TimeoutException]. */
+    /** Stop with the default 30-second wait. Interruption restores the flag
+     * and throws [TimeoutException]. Clear the interrupt before calling close again. */
     @Throws(TimeoutException::class)
     override fun close(): Unit = closeWithDefaultTimeout(::close)
 
@@ -20,7 +22,7 @@ public class Maintenance @JvmOverloads constructor(
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
         require(!timeout.isNegative) { "Use a nonnegative close timeout." }
-        val deadline = System.nanoTime() + timeout.toNanos()
+        val deadline = System.nanoTime() + NANOSECONDS.convert(timeout)
         handle.stop()
         telemetry?.close()
         handle.await(deadline)

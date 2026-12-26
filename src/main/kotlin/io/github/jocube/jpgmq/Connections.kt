@@ -14,7 +14,7 @@ import javax.sql.DataSource
 internal inline fun closeWithDefaultTimeout(close: (Duration) -> Unit) {
     try { close(Duration.ofSeconds(30)) } catch (error: InterruptedException) {
         Thread.currentThread().interrupt()
-        throw TimeoutException("Interrupted while closing. Call close again.").initCause(error)
+        throw TimeoutException("Interrupted while closing. Clear the interrupt before calling close again.").initCause(error)
     }
 }
 

@@ -439,7 +439,7 @@ public class Publisher @JvmOverloads constructor(
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun flush(timeout: Duration = Duration.ofSeconds(30)) {
         require(!timeout.isNegative) { "Use a nonnegative flush timeout." }
-        val deadline = System.nanoTime() + timeout.toNanos()
+        val deadline = System.nanoTime() + NANOSECONDS.convert(timeout)
         val prefix = lock.withLock {
             sealAll()
             // Different topics can finish out of order. Snapshot only admitted work.
@@ -456,7 +456,8 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    /** Drain and close with the default 30-second wait. Interruption restores the flag and throws [TimeoutException]. */
+    /** Drain and close with the default 30-second wait. Interruption restores the flag
+     * and throws [TimeoutException]. Clear the interrupt before calling close again. */
     @Throws(TimeoutException::class)
     public override fun close(): Unit = closeWithDefaultTimeout(::close)
 
@@ -466,7 +467,7 @@ public class Publisher @JvmOverloads constructor(
      */
     @Throws(TimeoutException::class, InterruptedException::class)
     public fun close(timeout: Duration) {
-        var left = timeout.toNanos()
+        var left = NANOSECONDS.convert(timeout)
         require(left >= 0) { "Use a nonnegative close timeout." }
         val threads = lock.withLock {
             closing = true
