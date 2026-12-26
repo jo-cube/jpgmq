@@ -1,6 +1,7 @@
 package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
 import java.time.Instant
@@ -11,13 +12,16 @@ import java.time.Instant
  * [CatalogTest] checks the names of functions, this one covers operators in everything that reaches the server.
  */
 internal class OperatorTest : StorageFixture() {
-    @Test fun `no operator of another role takes the place of a built-in`() {
-        // Flyway compares inexactly by itself, so the schema already exists here.
+    @BeforeEach override fun initialize() {
         db.execute(STAND_INS)
         assertTrue(scalar("SELECT count(*) FROM pg_catalog.pg_operator WHERE oprcode::text COLLATE \"C\" ~ '^stand_in'").toInt() > 500)
         val error = assertThrows(java.sql.SQLException::class.java) { scalar("SELECT 1::bigint % 1") }
         assertTrue("stand-in" in error.message!!, "the stand-ins have to be noticed")
+        super.initialize()
+    }
 
+    @Test fun `no operator of another role takes the place of a built-in`() {
+        Jpgmq.initialize(source)
         val topics = CleanupPolicy.entries.map { policy ->
             Jpgmq.createTopic(source, TopicConfig("$policy", 2) {
                 cleanupPolicy = policy

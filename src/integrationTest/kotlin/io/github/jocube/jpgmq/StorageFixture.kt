@@ -30,7 +30,7 @@ internal abstract class StorageFixture {
     val source = db.dataSource()
     lateinit var topic: Topic
 
-    @BeforeEach fun initialize() {
+    @BeforeEach open fun initialize() {
         Jpgmq.initialize(source)
         topic = create(TopicConfig("events", 4) { cleanupPolicy = policy })
     }

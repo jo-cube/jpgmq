@@ -35,7 +35,31 @@ public object Jpgmq {
             }
         }
 
-        flyway().dataSource(pool).load().migrate()
+        val migrations = object : DataSource by pool {
+            override fun getConnection(): Connection = migrationConnection(pool.connection)
+        }
+        flyway().dataSource(migrations).load().migrate()
+    }
+
+    // Flyway restores the path it first sees. Restore the pool's own path on return.
+    private fun migrationConnection(c: Connection): Connection = try {
+        val auto = c.autoCommit
+        if (!auto) c.autoCommit = true
+        val path = c.createStatement().use { s ->
+            val original = s.executeQuery("SHOW search_path").use { it.next(); it.getString(1) }
+            s.execute("SET search_path = pg_catalog, pg_temp")
+            original
+        }
+        object : Connection by c {
+            override fun close() = c.useBorrowed {
+                c.prepareStatement("SELECT pg_catalog.set_config('search_path', ?, false)").use {
+                    it.setString(1, path); it.execute()
+                }
+                if (!auto) c.autoCommit = false
+            }
+        }
+    } catch (failure: Throwable) {
+        c.useBorrowed { throw failure }
     }
 
     @JvmSynthetic

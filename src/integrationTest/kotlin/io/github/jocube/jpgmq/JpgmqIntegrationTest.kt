@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.RepeatedTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
@@ -71,6 +73,35 @@ class JpgmqIntegrationTest {
         assertEquals(listOf("application_data"), database.query(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
         ))
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `migrations return both pooled sessions with their exact search paths even after failure`(auto: Boolean) {
+        oneSlot(database.dataSource()) {
+            maximumPoolSize = 2
+            isAutoCommit = auto
+            isIsolateInternalQueries = true
+            connectionInitSql = """SET search_path = "app, one", "O'Brien", public"""
+        }.use { pool ->
+            fun paths() = pool.connection.use { a -> pool.connection.use { b ->
+                listOf(a, b).associate { c ->
+                    assertEquals(auto, c.autoCommit)
+                    c.createStatement().use { s ->
+                        s.executeQuery("SELECT pg_backend_pid(), current_setting('search_path')").use {
+                            it.next()
+                            it.getInt(1) to it.getString(2)
+                        }
+                    }
+                }
+            } }
+            val original = paths()
+            assertEquals(setOf(""""app, one", "O'Brien", public"""), original.values.toSet())
+            Jpgmq.initialize(pool)
+            assertEquals(original, paths())
+            database.execute("UPDATE jpgmq.flyway_schema_history SET checksum=0 WHERE version='1'")
+            assertThrows(FlywayException::class.java) { Jpgmq.initialize(pool) }
+            assertEquals(original, paths())
+        }
     }
 
     @RepeatedTest(3)
