@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
+import java.time.Duration
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
@@ -234,7 +235,8 @@ class JpgmqIntegrationTest {
 
         val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
         assertTrue(failure.cause is FlywayException)
-        assertTrue("Nothing was changed" in failure.message!! && "Jpgmq.initialize" in failure.message!!, failure.message)
+        assertTrue("Nothing was changed" in failure.message!!, failure.message)
+        assertFalse("owner" in failure.message!! || "requestTimeout" in failure.message!!, failure.message)
         assertTrue(failure.message.orEmpty().contains("test migration failure"))
         assertEquals(listOf("0"), database.query(
             "SELECT count(*) FROM jpgmq.flyway_schema_history WHERE version = '1'",
@@ -256,6 +258,24 @@ class JpgmqIntegrationTest {
         assertEquals(listOf("1"), database.query(
             "SELECT version FROM jpgmq.flyway_schema_history WHERE type = 'SQL' AND success ORDER BY installed_rank",
         ))
+    }
+
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `only the library timer suggests raising requestTimeout`(serverTimeout: Boolean) {
+        val source = database.dataSource()
+        Jpgmq.initialize(source)
+        if (serverTimeout) database.executeAsAdmin("ALTER ROLE ${database.name} SET statement_timeout = '200ms'")
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("LOCK jpgmq.flyway_schema_history IN ACCESS EXCLUSIVE MODE") }
+            val failure = assertThrows(IllegalStateException::class.java) {
+                Jpgmq.initialize(source, if (serverTimeout) Duration.ofSeconds(5) else Duration.ofMillis(200))
+            }
+            val message = failure.message!!
+            assertTrue("57014" in message, message)
+            assertFalse("owner" in message, message)
+            assertEquals(!serverTimeout, "increase requestTimeout" in message, message)
+        }
     }
 
     @Test

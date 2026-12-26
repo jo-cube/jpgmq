@@ -21,6 +21,10 @@ In Spring Boot 3 applications without their own Flyway migrations, set
 If the application also runs migrations, use the same Flyway version for
 both. When instances call `initialize` together, they wait for the lock
 without a retry limit and proceed in turn, about one instance per second.
+For a permission error (`42501`), check that the pool uses the schema
+owner. If jpgmq cancels a slow migration statement, check for blocking
+locks before increasing `requestTimeout`. PostgreSQL's own
+`statement_timeout` is separate.
 
 A held partition can occupy up to `maxInFlightPerPartition` connections
 per publisher for shared `publish` statements (default 5). If transactions

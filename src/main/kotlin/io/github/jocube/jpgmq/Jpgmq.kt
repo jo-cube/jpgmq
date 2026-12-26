@@ -6,6 +6,7 @@ import org.flywaydb.core.api.FlywayException
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.time.Duration
 import javax.sql.DataSource
 
@@ -44,7 +45,11 @@ public object Jpgmq {
         flyway().dataSource(migrations).load().migrate()
         Unit
     } catch (e: SQLException) {
-        throw SQLException("${e.diagnostic()} Nothing was changed. Check the owner connection.", e.sqlState, e)
+        val hint = when (e.sqlState?.take(2)) {
+            "08", "28" -> " Check the owner connection."
+            else -> ""
+        }
+        throw SQLException("${e.initializationReason()} Nothing was changed.$hint", e.sqlState, e)
     } catch (e: Exception) {
         val sql = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<SQLException>().firstOrNull()
         val reason = when ((e as? FlywayException)?.errorCode) {
@@ -52,9 +57,16 @@ public object Jpgmq {
             CoreErrorCode.NON_EMPTY_SCHEMA_WITHOUT_SCHEMA_HISTORY_TABLE ->
                 "The jpgmq schema has no migration history. Use an empty schema for a new installation."
             null -> e.message
-            else -> "${sql?.diagnostic().orEmpty()} Run Jpgmq.initialize with the schema owner."
+            else -> sql?.initializationReason() ?: e.message
         }
         throw IllegalStateException("Could not initialize jpgmq. Nothing was changed in existing topics. $reason", e)
+    }
+
+    private fun SQLException.initializationReason() = when {
+        sqlState == "42501" -> "${diagnostic()} Run Jpgmq.initialize with the schema owner."
+        this is SQLTimeoutException && sqlState == "57014" ->
+            "${diagnostic()} For a longer statement, increase requestTimeout."
+        else -> diagnostic()
     }
 
     // Flyway restores the path it first sees. Restore the pool's own path on return.
