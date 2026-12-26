@@ -36,7 +36,9 @@ internal class Ticket(
     val ends: Map<History, Long>,
     val record: Pair<History, Long>?,
     val skip: History? = null,
-)
+) {
+    val advances: Boolean get() = record != null || skip != null
+}
 
 internal enum class Save { PLAIN, EFFECTS, THROW }
 internal enum class Seek { OFFSET, BEGIN, END, CLEAR, THROW }
@@ -207,6 +209,7 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
 
     fun save(ticket: Ticket?, how: Save): Any {
         if (how == Save.PLAIN && ticket?.ends?.isEmpty() == true) return Unit
+        if (how != Save.PLAIN && ticket?.advances == false) return Unit
         if (unsafe || ticket != null && ticket !in current) return reject()
         if (how == Save.PLAIN) {
             for ((h, end) in ticket?.ends ?: ends()) if (h.owned) h.saved = maxOf(h.saved, end)

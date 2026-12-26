@@ -322,7 +322,7 @@ internal class ConsumerStateTest : StorageFixture() {
 
     private fun save(index: Int? = null, how: Save = Save.PLAIN) = step("commit $index $how") {
         val pair = index?.let { tokens[it] }
-        outcome(model.save(pair?.first, how), how != Save.PLAIN) {
+        outcome(model.save(pair?.first, how), how != Save.PLAIN && pair?.first?.advances == true) {
             if (pair == null) reader.commit()
             else if (how == Save.PLAIN) reader.commit(pair.second)
             else reader.commit(pair.second, effects(how == Save.THROW))

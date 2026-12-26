@@ -209,7 +209,7 @@ unacknowledged record on a partition in this batch makes the call fail.
 Work on other partitions can still commit independently. A skipped
 compacted interval can already be partly saved. An empty batch with only
 new skips can run a block for those skips. An empty batch with no such
-progress is rejected, retiring outstanding tokens.
+progress does nothing. The block does not run and earlier batches stay valid.
 
 The consumer borrows one connection and runs the block on your thread.
 Use that connection synchronously, including for publishing. Do not keep it or its statements. Do not

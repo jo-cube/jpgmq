@@ -28,6 +28,23 @@ internal open class EffectsTest : StorageFixture() {
     private fun count() = scalar("SELECT count(*) FROM effects").toInt()
     private fun position() = scalar("SELECT sum(position) FROM jpgmq.assignments WHERE topic_id=${topic.id}").toLong()
 
+    @Test fun `empty effects without skips leave earlier deliveries outstanding and valid`() {
+        val pool = Intercept(source)
+        consumer(pool).use { c ->
+            val earlier = c.poll(ZERO)
+            assertEquals(2, earlier.size)
+            val empty = c.poll(ZERO)
+            assertTrue(empty.isEmpty())
+            val calls = pool.calls.get()
+            c.commit(empty) { fail<Unit>("empty effects ran") }
+            assertEquals(calls, pool.calls.get())
+            assertEquals(0L, position())
+            c.commit(earlier) { it.insert() }
+            assertEquals(2L, position())
+            assertEquals(1, count())
+        }
+    }
+
     @Test fun `application writes and publishing share the transaction and one connection`() {
         HikariDataSource(HikariConfig().apply {
             dataSource = source

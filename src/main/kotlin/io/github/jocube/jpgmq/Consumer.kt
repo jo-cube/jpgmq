@@ -385,13 +385,15 @@ public class Consumer(
     /**
      * Run [block] on this thread and save progress in the same transaction for the partitions in [batch] (or
      * partitions that advanced past compacted gaps in an empty batch). Pass each batch with progress in delivery
-     * order; an empty batch with no new progress is rejected before [block] runs. Unlike plain [commit], uncommitted
+     * order. Without records or skips there is no transaction and [block] does not run. Unlike plain [commit], uncommitted
      * records on other partitions are not saved here, so do not mix this method with plain empty commits. Errors
      * thrown by [block] roll back and propagate. Database failures throw [SQLException], including [CommitException]
      * when the write fails or its outcome is unknown.
      */
     @Throws(SQLException::class)
     public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
+        // Check admission and subscription, but never start a worker that cannot offer a connection.
+        if (batch.isEmpty() && batch.starts.isEmpty()) return@settle inspect { false }
         operation?.start().during { withEffects(block) { action -> effects(batch, action) } }
         true
     }

@@ -518,7 +518,7 @@ internal class Consumption(
     }
 
     fun effects(batch: ConsumerBatch, action: (java.sql.Connection) -> Unit) {
-        if (!run.isCurrent(batch) || batch.isEmpty() && batch.starts.isEmpty()) reject("Expected a current batch with progress.")
+        if (!run.isCurrent(batch)) reject("Batch is no longer valid.")
         val starts = if (compacted) batch.starts else buildMap {
             for (record in batch) putIfAbsent(record.topicPartition, record.offset)
         }
