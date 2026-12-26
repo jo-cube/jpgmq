@@ -156,7 +156,11 @@ internal class PublishingTest : StorageFixture() {
                     val descending = tasks.submit<List<PublishedRecord>> { p.publish(listOf(item(1), item())) }
                     try {
                         waitForBlocker(gate)
-                        gate.createStatement().use { it.execute("SELECT * FROM jpgmq.heads WHERE partition_id=1 FOR UPDATE NOWAIT") }
+                        gate.createStatement().use { statement ->
+                            statement.executeQuery("SELECT FROM jpgmq.heads WHERE partition_id=1 FOR UPDATE SKIP LOCKED").use {
+                                assertTrue(it.next(), "The publisher locked head 1 before head 0")
+                            }
+                        }
                     } finally { gate.rollback() }
                     descending.get(5, SECONDS)
                 }

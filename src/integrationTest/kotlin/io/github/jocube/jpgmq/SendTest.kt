@@ -14,6 +14,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.Condition
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal class SendTest : StorageFixture() {
     private fun item(n: Int = 0) = PublishRecord(topic, null, byteArrayOf(n.toByte()), partition = 0)
@@ -231,6 +234,23 @@ internal class SendTest : StorageFixture() {
         closed.pass()
         assertEquals(listOf(0L, 1L), listOf(a.get().offset, b.get().offset))
         assertEquals(2, gate.calls.get())
+    }
+
+    @Test fun `close must join even an idle sender after the last receipt`() {
+        Publisher(source, PublisherConfig { automaticCleanup = false; linger = Duration.ZERO }).use { p ->
+            p.send(item()).get(5, SECONDS)
+            // Hold the queue lock across close so the woken sender cannot exit until we let go.
+            fun field(name: String) = Publisher::class.java.getDeclaredField(name).apply { isAccessible = true }.get(p)
+            val lock = field("lock") as ReentrantLock
+            val changed = field("changed") as Condition
+            eventually {
+                lock.withLock {
+                    if (!lock.hasWaiters(changed)) return@withLock false
+                    assertThrows(TimeoutException::class.java) { p.close(Duration.ZERO) }
+                    true
+                }
+            }
+        }
     }
 
     @Test fun `deadline distinguishes executing and queued work then joins`() {
