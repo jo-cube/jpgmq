@@ -166,6 +166,62 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         }
     }
 
+    @Test fun `loss precedes reacquisition when a withdrawn handover expires during the heads read`() {
+        val topics = List(6) { create(TopicConfig("transfer-$it", 1)) }
+        val all = topics.map { TopicPartition(it, 0) }.toSet()
+        val moving = all.filterIndexed { i, _ -> i % 2 == 1 }.toSet()
+        topics.forEach { publish(it, 1) }
+        val events = mutableListOf<Pair<String, Set<TopicPartition>>>()
+        val input = Switch(source)
+        val clock = HandoverClock()
+        val config = config()
+        Consumer(input, config).use { c ->
+            c.subscribe(topics, object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    assertEquals(all, c.assignment())
+                    events.add("assigned" to partitions.toSet())
+                }
+
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                    assertTrue(c.assignment().containsAll(partitions))
+                    events.add("revoked" to partitions.toSet())
+                }
+
+                override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                    assertEquals(all - moving, c.assignment())
+                    for (p in partitions) {
+                        assertThrows(IllegalArgumentException::class.java) { c.position(p) }
+                        assertThrows(IllegalArgumentException::class.java) { c.pause(listOf(p)) }
+                    }
+                    events.add("lost" to partitions.toSet())
+                }
+            })
+            clock.install(c)
+            val first = c.poll(ZERO)
+            val unpaid = c.poll(ZERO)
+            assertEquals(2, unpaid.size)
+            assertEquals(all, (first + unpaid).map { it.topicPartition }.toSet())
+            assertEquals(listOf("assigned" to all), events)
+            events.clear()
+
+            val peer = Membership(source, config, topics)
+            val other = peer.join()
+            try {
+                assertEquals("3", scalar("SELECT count(*) FROM jpgmq.assignments WHERE next_member_id IS NOT NULL"))
+                c.commit(first)
+            } finally { peer.rebalance(other) }
+            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.assignments WHERE next_member_id IS NOT NULL"))
+            // Both groups are at their heads. Losing unpaid work rewinds the
+            // retained partition too, so a second read would find work.
+            input.next = clock.expireOnRead(source, config)
+            val replay = c.poll(ZERO)
+            assertEquals(listOf("lost" to moving, "assigned" to moving), events)
+            assertEquals(unpaid.map { it.topicPartition to it.offset }, replay.map { it.topicPartition to it.offset })
+            c.commit(replay)
+            assertTrue(c.poll(ZERO).isEmpty())
+        }
+    }
+
     @Test fun `withdrawn handover rewinds fetched offset and delivers remaining records`() {
         val t = create(TopicConfig("obs-fetched", 2))
         publish(t, 4)

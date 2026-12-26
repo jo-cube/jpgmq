@@ -96,6 +96,14 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
         chunkTurn = (ci + 1) % chunks.size
     }
 
+    fun reacquire(h: History) {
+        reset()
+        h.generation++
+        // The returning partition is absent when choosing a group to read.
+        // The read itself sees the new generation and can deliver from it.
+        chunkTurn = nextChunk(h) ?: chunkTurn
+    }
+
     private fun nextChunk(frozen: History?): Int? {
         if (chunks.size == 1) return 0
         for (i in chunks.indices) {

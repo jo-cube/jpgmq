@@ -125,6 +125,10 @@ this order, with a membership check after each callback.
    withdrawn transfer ends this assignment. Returning partitions are assigned anew.
 3. `onPartitionsAssigned` runs before delivery. Initialize state or seek here.
 
+Inside `onPartitionsLost`, the lost partitions are absent from `assignment()`.
+A partition can return in `onPartitionsAssigned` later in the same poll.
+During assignment and revocation, `assignment()` includes the reported partitions.
+
 Poll or close calls the listener on your thread without a reserved loan.
 You can inspect state, pause, seek or commit, including a transaction block.
 Do not poll, subscribe or close inside a callback. Heartbeats continue during

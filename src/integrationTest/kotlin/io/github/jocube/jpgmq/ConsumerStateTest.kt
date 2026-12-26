@@ -32,6 +32,7 @@ internal class ConsumerStateTest : StorageFixture() {
         }
     }
 
+    private val clock = HandoverClock()
     private lateinit var config: ConsumerConfig
     private var buffered = false
     private lateinit var model: ConsumerStateModel
@@ -152,6 +153,7 @@ internal class ConsumerStateTest : StorageFixture() {
         lookup()
         step("subscribe") {
             reader.subscribe(topics, listener.takeIf { listening })
+            if (parts.size > 1) clock.install(reader)
             subscribed = true
             assertThrows(IllegalStateException::class.java) { reader.subscribe(topics) }
         }
@@ -159,7 +161,10 @@ internal class ConsumerStateTest : StorageFixture() {
         val scenarios = mutableListOf<() -> Unit>(
             ::commits, ::interruptions, ::lostReply, ::cancel, ::membership, ::badHead, ::takeover,
         )
-        if (parts.size == 2) scenarios.add(::handover)
+        if (parts.size > 1) {
+            scenarios.add(::handover)
+            scenarios.add(::withdrawal)
+        }
         for (scenario in scenarios.shuffled(random)) {
             repeat(12) { randomStep() }
             resumeAll()
@@ -545,14 +550,14 @@ internal class ConsumerStateTest : StorageFixture() {
     }
 
     private fun handover() {
-        // The holder keeps the first topic. The second goes to the new member
-        // under the equal-share rule, independently of their random UUIDs.
+        // Only the last two partitions compete. The holder keeps the first
+        // of those two, independently of the members' UUIDs.
         val h = parts.last()
         val one = setOf(h.p)
-        seek(Seek.END, listOf(parts.first()))
+        seek(Seek.END, parts.dropLast(1))
         poll()
         drainBuffered()
-        val peer = Membership(source, config, all.map { it.topic })
+        val peer = Membership(source, config, all.takeLast(2).map { it.topic }.distinct())
         lateinit var member: Member
         step("request while the old snapshot is in flight") {
             waiting { _, result ->
@@ -577,6 +582,31 @@ internal class ConsumerStateTest : StorageFixture() {
         }
         h.owned = true
         poll(events = listOf("assigned" to one))
+    }
+
+    private fun withdrawal() {
+        val h = parts.last()
+        val kept = parts.dropLast(1).random(random)
+        seek(Seek.END)
+        // Leave unpaid work on both partitions, with no buffered suffix.
+        for (part in listOf(kept, h)) seek(Seek.OFFSET, listOf(part), HEAD - 2)
+        val first = tokens.size
+        repeat(4) { poll() }
+        val peer = Membership(source, config, all.takeLast(2).map { it.topic }.distinct())
+        val other = peer.join()
+        try {
+            step("peer requests ${h.p}") {
+                assertEquals("1", scalar("SELECT count(*) FROM jpgmq.assignments WHERE next_member_id IS NOT NULL"))
+            }
+            save(first)
+        } finally { peer.rebalance(other) }
+        step("withdraw before revoke and expire during read") {
+            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.assignments WHERE next_member_id IS NOT NULL"))
+            input.next = clock.expireOnRead(pool, config)
+        }
+        if (listening) model.reacquire(h)
+        val one = setOf(h.p)
+        poll(events = listOf("lost" to one, "assigned" to one))
     }
 
     private fun badHead() {

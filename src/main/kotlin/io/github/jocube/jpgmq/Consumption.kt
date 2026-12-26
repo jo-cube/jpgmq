@@ -426,7 +426,8 @@ internal class Consumption(
                 expired = page.expired,
             )
             giveUp()
-            if (chunk === heads && limit > 0 && poll.releasing.isEmpty() && nextGroup() !== heads) return@repeat
+            // Another read could reacquire a partition before its loss is reported.
+            if (chunk === heads && limit > 0 && poll.releasing.isEmpty() && notice() == null && nextGroup() !== heads) return@repeat
             return
         }
         error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")

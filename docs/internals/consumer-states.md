@@ -1,6 +1,6 @@
 # Consumer states
 
-A consumer has five independent state holders: `Consumer.Admission` (handle phase and caller slot under `lock`), `MembershipState` (group incarnation), `DeliveryRun` (batch token identity and bare-commit permission), `PollState` (buffered page status, read error, unresolved write, and pending releases), and `ConsumerView` (caller-visible snapshot). Partition cursors live in `Consumption.positions` alongside `Pauses` and `deadlines`; each `Cursor` tracks four offsets: durable saved offset `K` (`saved`), delivered offset `C` (`delivered`), highest delivered record end (`lastRecordEnd`), and fetched offset (`fetched`).
+A consumer tracks `Consumer.Admission` (handle phase and caller slot under `lock`), `MembershipState` (group incarnation), `DeliveryRun` (batch token identity and bare-commit permission), `PollState` (buffered page status, read error, unresolved write, and pending releases), `ConsumerView` (caller-visible snapshot), and optional `Notifications` (listener state). Partition cursors live in `Consumption.positions` alongside `Pauses` and `deadlines`; each `Cursor` tracks four offsets: durable saved offset `K` (`saved`), delivered offset `C` (`delivered`), highest delivered record end (`lastRecordEnd`), and fetched offset (`fetched`).
 
 Check admission first, then poll obligations, then per-partition state. Poll obligations can overlap: for example, an abandoned fetch can finish while a write recovery is pending. The [protocol](consuming.md) covers SQL and lock ordering.
 
@@ -24,6 +24,29 @@ Check admission first, then poll obligations, then per-partition state. Poll obl
 | Partition · Active | In `positions`, not in `pauses.partitions` or `deadlines` | Fetches ahead to `fetched`, delivers at `C`, and acknowledges to `K`. Loss retires the run and removes lost cursors. |
 | Partition · Paused | In `pauses.partitions`, optional held suffix in `Pauses.held` | Pause and resume are local. During `reading != null`, `ConsumerView.deferPause` coalesces changes and applies them only to the same `Cursor` instance. |
 | Partition · Giving up | In `deadlines` | Drops buffered and held suffixes and freezes delivery (can coexist with pause). Without a listener, withdrawal clears the deadline; with a listener, it stays latched until release. Poll releases after settlement or at the deadline. |
+
+## Callback handoff
+
+`observe` latches a listener's deadline on the first announcement, including one seen by a commit.
+A withdrawal can leave the same owner in PostgreSQL. Release still advances the generation.
+After a heads read, `fetch` can continue to a group with data only when no release or notice is pending.
+In particular, if the deadline passed before revocation, `giveUp` removes the cursor and queues loss.
+Reading again here could install the new generation before the caller reports the loss.
+
+Immediately before each callback, `notify` publishes the current cursors and pauses to `ConsumerView`
+and requires another ownership check before delivery. The callback arguments describe this snapshot.
+
+| Notice | State on entry | If the listener throws |
+|---|---|---|
+| Lost | The partitions are absent from the view, pauses and deadlines. Forgetting a known, unrevoked partition queued its loss. The callback takes and clears `lost`. | Loss stays consumed. A later acquisition starts fresh. |
+| Revoked | The partitions remain assigned. Move the giving partitions out of `fresh` and into `revoked`, calling the listener only for those in `known`. | Revocation stays consumed. Open work still delays release until settlement or the original deadline. |
+| Assigned | The partitions are assigned. Add `fresh` to `known` before entering the listener. | Clear `fresh` only on success. Surviving assignments can retry, and loss or revocation can now end them. |
+
+Forgetting removes a partition from `known`, `fresh`, `revoked` and `deadlines` before release SQL.
+A failed release leaves generations to retry before reading. It cannot restore the cursor or repeat a callback.
+An abandoned read can leave notices pending without publishing its page. The next poll checks ownership
+before delivery. Close checks behind the worker, reports outstanding loss, then revokes remaining known,
+unrevoked partitions without assigning unseen ones.
 
 ## Admission rules
 

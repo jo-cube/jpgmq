@@ -44,3 +44,20 @@ internal class Gate(source: DataSource) : Intercept(source) {
         return statement.executeQuery()
     }
 }
+
+// Consumer uses the real poll interval and lease. Advance only Consumption's
+// handover clock, on the worker after SQL and before it processes the reply.
+internal class HandoverClock {
+    private var now = 0L
+
+    fun install(consumer: Consumer) {
+        val state = Consumer::class.java.getDeclaredField("subscription").apply { isAccessible = true }.get(consumer)
+        val clock: () -> Long = { now }
+        Consumption::class.java.getDeclaredField("clock").apply { isAccessible = true }.set(state, clock)
+    }
+
+    fun expireOnRead(source: DataSource, config: ConsumerConfig): DataSource = object : Intercept(source) {
+        override fun execute(connection: Connection, statement: PreparedStatement): ResultSet =
+            statement.executeQuery().also { now += config.maxPollInterval.toNanos() }
+    }
+}
