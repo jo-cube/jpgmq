@@ -109,6 +109,36 @@ internal class ListenerTest : StorageFixture() {
         }
     }
 
+    @Test fun `a partition lost after its assignment failed is not reported while another member owns it`() {
+        val error = SQLException("try again")
+        val events = mutableListOf<Pair<String, Set<TopicPartition>>>()
+        owner().use { c ->
+            c.subscribe(topic, object : ConsumerRebalanceListener {
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    events.add("assigned" to partitions.toSet())
+                    if (events.size == 1) throw error
+                }
+                override fun onPartitionsLost(partitions: Collection<TopicPartition>) {
+                    events.add("lost" to partitions.toSet())
+                }
+            })
+            assertSame(error, runCatching { c.poll(ZERO) }.exceptionOrNull())
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+            consumer().use { other ->
+                other.poll(ZERO)
+                val all = other.assignment()
+                assertEquals(4, all.size)
+                repeat(3) { c.poll(ZERO) }
+                assertEquals(listOf("assigned" to all, "lost" to all), events)
+                other.poll(ZERO) // Hand over a fair share.
+                c.poll(ZERO)
+                assertEquals(2, c.assignment().size)
+                assertEquals("assigned" to c.assignment(), events.last())
+                assertEquals(3, events.size)
+            }
+        }
+    }
+
     @Test fun `a successful revoke is never repeated while work finishes two polls later`() {
         repeat(4) { publish(p = 3) }
         var revokes = 0
