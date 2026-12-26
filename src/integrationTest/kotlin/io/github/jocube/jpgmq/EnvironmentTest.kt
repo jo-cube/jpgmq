@@ -27,6 +27,9 @@ internal class EnvironmentTest : StorageFixture() {
                 }
             }
             db.execute(grants)
+            val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(app) }
+            assertTrue("Nothing was changed" in failure.message!! && "owner" in failure.message!!, failure.message)
+            assertTrue(failure.cause is org.flywaydb.core.api.FlywayException)
             for (name in listOf("first", "later", "state")) {
                 if (name == "first") create(TopicConfig(name, 4))
                 if (name == "later") create(TopicConfig(name, 1) { segments = 5 })

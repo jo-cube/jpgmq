@@ -92,6 +92,10 @@ internal class TopicStorageTest : StorageFixture() {
         val c = topic.config
         db.execute("UPDATE jpgmq.heads SET next_offset=9 WHERE partition_id=1")
         assertEquals(topic, create(c))
+        val conflict = assertThrows(IllegalArgumentException::class.java) {
+            create(TopicConfig(c.name, 2) { keyLookup = false })
+        }
+        assertEquals("Topic events already exists with partitions=4 (requested 2), keyLookup=true (requested false).", conflict.message)
         for (other in listOf(
             TopicConfig(c.name, 2),
             TopicConfig(c.name, c.partitions) { retention = Duration.ofMillis(1) },

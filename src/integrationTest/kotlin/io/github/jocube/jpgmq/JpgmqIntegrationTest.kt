@@ -99,7 +99,7 @@ class JpgmqIntegrationTest {
             Jpgmq.initialize(pool)
             assertEquals(original, paths())
             database.execute("UPDATE jpgmq.flyway_schema_history SET checksum=0 WHERE version='1'")
-            assertThrows(FlywayException::class.java) { Jpgmq.initialize(pool) }
+            assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(pool) }
             assertEquals(original, paths())
         }
     }
@@ -173,12 +173,25 @@ class JpgmqIntegrationTest {
     }
 
     @Test
+    fun `topic operations explain how to initialize an empty database`() {
+        val source = database.dataSource()
+        for (call in listOf({ Jpgmq.createTopic(source, TopicConfig("events", 1)) }, { Jpgmq.openTopic(source, "events") })) {
+            val failure = assertThrows(SQLException::class.java) { call() }
+            assertTrue("Jpgmq.initialize" in failure.message!! && "owner" in failure.message!!, failure.message)
+            assertEquals("42P01", failure.sqlState)
+            assertTrue(failure.cause is SQLException)
+        }
+    }
+
+    @Test
     fun `a nonempty unmanaged schema is refused without baselining`() {
         database.execute("CREATE SCHEMA jpgmq")
         database.execute("CREATE TABLE jpgmq.existing_data (value text)")
         database.execute("INSERT INTO jpgmq.existing_data VALUES ('preserved')")
 
-        assertThrows(FlywayException::class.java) { Jpgmq.initialize(database.dataSource()) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(database.dataSource()) }
+        assertTrue(failure.cause is FlywayException)
+        assertTrue("Nothing was changed" in failure.message!! && "empty" in failure.message!!, failure.message)
 
         assertEquals(listOf("preserved"), database.query("SELECT value FROM jpgmq.existing_data"))
         assertEquals(listOf("existing_data"), database.query(
@@ -193,7 +206,10 @@ class JpgmqIntegrationTest {
         database.execute("UPDATE jpgmq.flyway_schema_history SET checksum = checksum + 1 WHERE version = '1'")
         val alteredHistory = history()
 
-        assertThrows(FlywayException::class.java) { Jpgmq.initialize(source) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
+        assertTrue(failure.cause is FlywayException)
+        assertTrue("Nothing was changed" in failure.message!! && "version" in failure.message!!, failure.message)
+        assertFalse(failure.message!!.contains("repair", ignoreCase = true))
         assertEquals(alteredHistory, history())
 
         database.execute("UPDATE jpgmq.flyway_schema_history SET checksum = checksum - 1 WHERE version = '1'")
@@ -216,7 +232,9 @@ class JpgmqIntegrationTest {
         )
         val source = database.dataSource()
 
-        val failure = assertThrows(FlywayException::class.java) { Jpgmq.initialize(source) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
+        assertTrue(failure.cause is FlywayException)
+        assertTrue("Nothing was changed" in failure.message!! && "Jpgmq.initialize" in failure.message!!, failure.message)
         assertTrue(failure.message.orEmpty().contains("test migration failure"))
         assertEquals(listOf("0"), database.query(
             "SELECT count(*) FROM jpgmq.flyway_schema_history WHERE version = '1'",
@@ -245,6 +263,8 @@ class JpgmqIntegrationTest {
         val source = database.dataSource(password = "incorrect-password")
         val failure = assertThrows(SQLException::class.java) { Jpgmq.initialize(source) }
         assertEquals("28P01", failure.sqlState)
+        assertTrue("Nothing was changed" in failure.message!! && "connection" in failure.message!!, failure.message)
+        assertTrue(failure.cause is SQLException)
         assertFalse(database.query("SELECT nspname FROM pg_namespace").contains("jpgmq"))
         Jpgmq.initialize(database.dataSource())
     }

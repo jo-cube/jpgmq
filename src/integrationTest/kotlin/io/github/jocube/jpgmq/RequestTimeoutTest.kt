@@ -55,12 +55,26 @@ internal class RequestTimeoutTest : StorageFixture() {
                         } else assertThrows(PublicationException::class.java) { p.publish(record) }
                         assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                         assertEquals("57014", failure.sqlState)
+                        assertTrue("200 ms" in failure.message!! && "requestTimeout" in failure.message!!, failure.message)
+                        assertTrue("events" in failure.message!! && "partition" in failure.message!!, failure.message)
                         checkSession(pool, pid)
                     }
                 }
                 assertEquals(0L, p.publish(record).offset)
             }
             assertEquals("1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
+        }
+    }
+
+    @Test fun `an earlier server cancellation is not a request timeout`() {
+        oneSlot(source) { connectionInitSql = "SET statement_timeout = '100ms'" }.use { pool ->
+            Publisher(pool, PublisherConfig { automaticCleanup = false }).use { p ->
+                locked("heads") {
+                    val failure = assertThrows(PublicationException::class.java) { p.publish(record) }
+                    assertEquals("57014", failure.sqlState)
+                    assertFalse("requestTimeout" in failure.message!!)
+                }
+            }
         }
     }
 
@@ -82,6 +96,7 @@ internal class RequestTimeoutTest : StorageFixture() {
                         val failure = assertThrows(CommitException::class.java) { c.commit(batch) }
                         assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                         assertEquals("57014", failure.sqlState)
+                        assertTrue("requestTimeout" in failure.message!!, failure.message)
                         checkSession(pool, pid)
                         batch = c.poll(Duration.ZERO)
                     }

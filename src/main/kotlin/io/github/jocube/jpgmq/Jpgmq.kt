@@ -1,7 +1,10 @@
 package io.github.jocube.jpgmq
 
 import org.flywaydb.core.Flyway
+import org.flywaydb.core.api.CoreErrorCode
+import org.flywaydb.core.api.FlywayException
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.time.Duration
 import javax.sql.DataSource
@@ -11,12 +14,12 @@ public object Jpgmq {
     /**
      * Check PostgreSQL 18+ and migrate the jpgmq schema using borrowed connections. Allow Flyway several loans.
      * [requestTimeout] defaults to 30 seconds per timed statement. Bound checkout separately.
-     * Throws [IllegalStateException] for an unsupported server. Flyway validation and migration failures propagate.
+     * Throws [SQLException] for connection errors or [IllegalStateException] for unsupported servers and migration failures.
      */
     @JvmStatic
     @Throws(SQLException::class)
     @JvmOverloads
-    public fun initialize(dataSource: DataSource, requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT) {
+    public fun initialize(dataSource: DataSource, requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT): Unit = try {
         val pool = TimedSource(dataSource, requestTimeout)
         pool.borrow { connection ->
             val product = connection.metaData.databaseProductName
@@ -39,6 +42,19 @@ public object Jpgmq {
             override fun getConnection(): Connection = migrationConnection(pool.connection)
         }
         flyway().dataSource(migrations).load().migrate()
+        Unit
+    } catch (e: SQLException) {
+        throw SQLException("${e.diagnostic()} Nothing was changed. Check the owner connection.", e.sqlState, e)
+    } catch (e: Exception) {
+        val sql = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<SQLException>().firstOrNull()
+        val reason = when ((e as? FlywayException)?.errorCode) {
+            CoreErrorCode.VALIDATE_ERROR -> "Migration history differs. Use the matching version of jpgmq."
+            CoreErrorCode.NON_EMPTY_SCHEMA_WITHOUT_SCHEMA_HISTORY_TABLE ->
+                "The jpgmq schema has no migration history. Use an empty schema for a new installation."
+            null -> e.message
+            else -> "${sql?.diagnostic().orEmpty()} Run Jpgmq.initialize with the schema owner."
+        }
+        throw IllegalStateException("Could not initialize jpgmq. Nothing was changed in existing topics. $reason", e)
     }
 
     // Flyway restores the path it first sees. Restore the pool's own path on return.
@@ -113,11 +129,7 @@ public object Jpgmq {
             statement.setLong(11, config.maxCompactionLag.toMillis())
             statement.setDouble(12, config.minCleanableDirtyRatio)
             statement.setLong(13, config.deleteRetention.toMillis())
-            val result = try { statement.executeQuery() } catch (e: SQLException) {
-                if (e.sqlState == "42501") throw SQLException(message, e.sqlState, e)
-                throw e
-            }
-            result.use { rows ->
+            statement.queryTopic(message).use { rows ->
                 if (!rows.next() || !rows.getBoolean(4)) throw SQLException(message, "42501")
                 val id = rows.getLong(1)
                 if (rows.wasNull()) null else Topic(id, config, rowLimit(rows.getInt(2)), rows.getBoolean(3))
@@ -135,8 +147,27 @@ public object Jpgmq {
 
         // A fresh READ COMMITTED snapshot sees the winner after ON CONFLICT waits.
         return openTopic(connection, config.name).also {
-            require(it.config == config) { "Topic already exists with ${it.config}. Requested $config." }
+            require(it.config == config) { "Topic ${config.name} already exists with ${it.config.differences(config)}." }
         }
+    }
+
+    private fun TopicConfig.differences(requested: TopicConfig) = listOf(
+        TopicConfig::partitions, TopicConfig::retention, TopicConfig::partitioner, TopicConfig::compression,
+        TopicConfig::keyLookup, TopicConfig::segments, TopicConfig::maxMessageBytes, TopicConfig::cleanupPolicy,
+        TopicConfig::minCompactionLag, TopicConfig::maxCompactionLag, TopicConfig::minCleanableDirtyRatio, TopicConfig::deleteRetention,
+    ).mapNotNull { setting ->
+        val stored = setting(this)
+        val wanted = setting(requested)
+        if (stored == wanted) null else "${setting.name}=$stored (requested $wanted)"
+    }.joinToString()
+
+    private fun PreparedStatement.queryTopic(ownerHint: String? = null) = try { executeQuery() } catch (e: SQLException) {
+        val hint = when (e.sqlState) {
+            "42P01" -> "Missing jpgmq.topics. Run Jpgmq.initialize once as the schema owner."
+            "42501" -> ownerHint ?: throw e
+            else -> throw e
+        }
+        throw SQLException(hint, e.sqlState, e)
     }
 
     private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes, " +
@@ -157,7 +188,7 @@ public object Jpgmq {
     public fun openTopic(connection: Connection, name: String): Topic =
         connection.prepareStatement("SELECT $result, $columns, $utf8 FROM jpgmq.topics WHERE name = ?::pg_catalog.text").use { statement ->
             statement.setString(1, name)
-            statement.executeQuery().use { rows ->
+            statement.queryTopic().use { rows ->
                 check(rows.next()) { "Topic $name not found. Check creation and transaction visibility." }
                 val stored = TopicConfig(rows.getString(3), rows.getInt(4)) {
                     retention = Duration.ofMillis(rows.getLong(5))

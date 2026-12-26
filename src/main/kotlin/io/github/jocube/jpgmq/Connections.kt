@@ -5,10 +5,12 @@ import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.sql.Statement
 import java.time.Duration
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sql.DataSource
 
 internal inline fun closeWithDefaultTimeout(close: (Duration) -> Unit) {
@@ -48,7 +50,7 @@ internal inline fun <T> withCleanup(cleanup: () -> Unit, action: () -> T): T {
 // PostgreSQL detail, hints and context can quote a row or the statement.
 internal fun Throwable.diagnostic(): String {
     val server = (this as? PSQLException ?: cause as? PSQLException)?.serverErrorMessage
-    val reason = server?.message ?: message ?: javaClass.simpleName
+    val reason = (if (this is SQLTimeoutException) null else server?.message) ?: message ?: javaClass.simpleName
     val state = (this as? SQLException)?.sqlState ?: server?.sqlState
     return if (state == null) reason else "$reason (SQLSTATE $state)"
 }
@@ -139,25 +141,29 @@ private class TimedConnection(private val raw: Connection, millis: Int) : Connec
 // Each cancel can block on its own connection. Never serialize them across loans.
 private inline fun <T> Statement.timed(millis: Long, execute: () -> T): T {
     val deadline = System.nanoTime() + millis * 1_000_000
-    val gate = Any()
+    val cancelling = AtomicBoolean()
     val guard = Thread.startVirtualThread {
         try {
             NANOSECONDS.sleep(deadline - System.nanoTime())
         } catch (_: InterruptedException) {
             return@startVirtualThread
         }
-        synchronized(gate) {
+        synchronized(cancelling) {
             if (!Thread.interrupted()) {
+                cancelling.set(true)
                 try { cancel() } catch (_: SQLException) { /* The socket limit still applies. */ }
             }
         }
     }
     try {
         return execute()
+    } catch (e: SQLException) {
+        if (e.sqlState != "57014" || !cancelling.get()) throw e
+        throw SQLTimeoutException("Timed out after $millis ms (requestTimeout).", e.sqlState, e)
     } finally {
         // Disarm before cancel can start or wait for it to finish. The pool
         // may give the same statement object to another borrower immediately.
-        synchronized(gate) { guard.interrupt() }
+        synchronized(cancelling) { guard.interrupt() }
     }
 }
 

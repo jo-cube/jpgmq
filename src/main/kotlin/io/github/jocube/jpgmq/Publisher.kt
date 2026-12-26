@@ -6,6 +6,7 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -38,7 +39,7 @@ internal class Work {
     val result = CompletableFuture<List<PublishedRecord>>()
     private var dispatched = false
 
-    fun execute(statement: PreparedStatement): ResultSet {
+    fun execute(statement: PreparedStatement, topic: Topic): ResultSet {
         synchronized(this) {
             check(!result.isDone) { "Publisher closed before execution." }
             dispatched = true
@@ -46,6 +47,10 @@ internal class Work {
         // Only execution can report a server rejection. Decoding and release
         // can also fail with SQL states such as 22003 after a successful write.
         val rows = try { statement.executeQuery() } catch (error: SQLException) {
+            if (error is SQLTimeoutException && error.sqlState == "57014") {
+                throw executionFailure(SQLException("${error.message} Another transaction may hold a partition in topic " +
+                    "${topic.config.name}, or the server may be slow.", error.sqlState, error))
+            }
             throw executionFailure(error)
         }
         // PostgreSQL can cancel just the synchronous replication wait after
@@ -274,7 +279,7 @@ public class Publisher @JvmOverloads constructor(
                         val size = batch.messages.size
                         Append(batch.messages, if (size == routes.size) routes else IntArray(size) { routes[0] })
                     }
-                    work.result.complete(append.execute(loan, work::execute, ::warn))
+                    work.result.complete(append.execute(loan, { work.execute(it, batch.topic) }, ::warn))
                 }
             }
         } catch (error: Throwable) {
