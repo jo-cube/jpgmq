@@ -40,6 +40,12 @@ effects with the supplied connection. Keep blocks short enough for the
 lease even if checkout delays renewal. A stalled transaction can stop
 other work on a small pool.
 
+Slow statement logging can include keys, values and headers from a publish.
+Set PostgreSQL [`log_parameter_max_length`](https://www.postgresql.org/docs/18/runtime-config-logging.html#GUC-LOG-PARAMETER-MAX-LENGTH)
+to zero to omit bind parameters from those logs, and set pgJDBC
+[`logServerErrorDetail=false`](https://jdbc.postgresql.org/documentation/use/)
+to keep rejected rows out of exceptions logged by the application.
+
 ## Long transactions
 
 An open transaction or old snapshot can keep PostgreSQL from removing old
@@ -114,7 +120,8 @@ Bound retries and reconcile uncertain results.
 All handles support `close()` and `close(timeout)`. The default wait is
 30 seconds, also for publisher `flush`. Neither can preempt application
 callbacks on the caller’s thread. An interrupted `close()` restores the thread’s
-interrupt flag and throws `TimeoutException`. The timed overload propagates
+interrupt flag and throws `TimeoutException`. Clear the interrupt before
+calling close again. The timed overload propagates
 `InterruptedException`. On timeout or interruption, retry close
 before shutting down the pool. A consumer can also report a failed leave.
 See [consumer shutdown](consuming.md#assignment-callbacks) and

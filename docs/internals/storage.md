@@ -10,12 +10,13 @@ before the arrays to avoid padding between them. Index entries include optional
 32-bit prints. The maximum number of records is 500, reduced on small pages to leave room for B-tree overhead.
 
 Publishing groups records by partition, splitting at the page-dependent
-record cap and the larger of 1 MiB and the topic message limit. The client
-supplies each chunk's preceding record count and reserves the final count
-per partition. A single partition uses two scalars and the UPDATE itself
-takes the lock, even across several chunks. For multiple partitions the
-statement pairs two integer arrays and locks matching heads in partition
-order to prevent deadlock between opposite input orders.
+record cap and the larger of 1 MiB and the topic message limit. Each log
+table checks a fixed 4 MiB ceiling so raising the client limit needs no DDL.
+The client supplies each chunk’s preceding record count and reserves the
+final count per partition. A single partition uses two scalars and the
+UPDATE itself takes the lock, even across several chunks. For multiple
+partitions the statement pairs two integer arrays and locks matching
+heads in partition order to prevent deadlock between opposite input orders.
 
 Each head moves once. UPDATE RETURNING supplies the post-wait base and
 segment. The insert reads the payload directly from VALUES once. For
