@@ -106,7 +106,7 @@ in the primary key, updates and restart delete.
 SELECT partition, position, start_target, compacted_to, first_offset,
        forgotten_to, rebuild_distance, restarts, caught_up, distance
 FROM jpgmq.consumer_lag
-WHERE group_id='price-table' AND topic='prices';
+WHERE group_name='price-table' AND topic='prices';
 ```
 
 The view compares **saved** positions with current boundaries. It cannot

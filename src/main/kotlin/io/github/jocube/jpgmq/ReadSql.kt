@@ -49,7 +49,7 @@ internal class ReadGroup(
             ,f.compacted_to AS f,CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts
         """
         val history = if (compact.isEmpty()) "" else """
-            ,f.forgotten_to AS h,f.expired_to AS d,a.started_at,
+            ,f.forgotten_to AS h,f.expired_to AS d,a.start_floor,
             CASE WHEN i.pos>=0 AND i.pos<f.compacted_to THEN CASE a.topic_id
             ${compact.joinToString(" ") { "WHEN ${it.id} THEN (SELECT record_offset FROM jpgmq.latest_${it.id} WHERE partition_id=a.partition_id ORDER BY record_offset DESC LIMIT 1)" }}
             END END AS tail
@@ -77,7 +77,7 @@ internal class ReadGroup(
         }
         val proof = when {
             compact.isNotEmpty() ->
-                ",${fields("f","target","restarts","h","d","started_at","tail")},l.appended_at,l.key,l.value,l.headers"
+                ",${fields("f","target","restarts","h","d","start_floor","tail")},l.appended_at,l.key,l.value,l.headers"
             carryBounds -> ",o.f,o.target,o.restarts"
             else -> ""
         }

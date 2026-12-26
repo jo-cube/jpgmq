@@ -81,7 +81,7 @@ messages can be older than the time you gave.
 ```sql
 SELECT topic, partition, member_id, next_member_id, position, first_offset, head,
        distance, lease_until, caught_up
-FROM jpgmq.consumer_lag WHERE group_id = 'billing' ORDER BY distance DESC;
+FROM jpgmq.consumer_lag WHERE group_name = 'billing' ORDER BY distance DESC;
 ```
 
 - A missing `member_id` means this partition has no recorded owner.

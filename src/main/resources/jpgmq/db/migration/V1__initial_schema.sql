@@ -411,7 +411,7 @@ CREATE TABLE jpgmq.assignments (
     next_member_id uuid,
     generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
     position bigint NOT NULL CHECK (position >= 0),
-    started_at bigint,
+    start_floor bigint,
     start_target bigint,
     eligible boolean,
     restarts bigint,
@@ -460,9 +460,9 @@ CROSS JOIN LATERAL (
 ) d;
 
 CREATE VIEW jpgmq.consumer_lag AS
-SELECT g.name AS group_id, p.topic, p.partition, a.member_id, a.next_member_id,
+SELECT g.name AS group_name, p.topic, p.partition, a.member_id, a.next_member_id,
        a.position, p.first_offset, p.head, p.head - a.position AS distance, m.lease_until,
-       a.started_at, a.start_target, a.restarts, f.compacted_to, f.forgotten_to,
+       a.start_floor, a.start_target, a.restarts, f.compacted_to, f.forgotten_to,
        CASE WHEN a.eligible THEN greatest(0, greatest(a.start_target,f.compacted_to)-a.position) END AS rebuild_distance,
        a.eligible AND a.position>=a.start_target AND a.position>=f.compacted_to AS caught_up
 FROM jpgmq.assignments a
@@ -1176,7 +1176,7 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
                 AND (last_attempt IS NULL OR last_attempt<statement_timestamp()-interval '5 minutes')
                 THEN 'no progress'
             ELSE 'pending' END AS status,
-       last_attempt, blocked_on, blocked_since, attempts, last_error, error_since, retry_at, next_run, looked_at
+       last_attempt, blocked_on, last_error, error_since, retry_at, looked_at
 FROM due;
 
 -- The pass claims the interval. Only after commit may its winner read the view.

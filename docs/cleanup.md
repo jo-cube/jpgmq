@@ -83,7 +83,7 @@ Inspect the topic catalog when cleanup falls behind.
 
 ```sql
 SELECT topic, work, pending, overdue_since, status, looked_at, last_attempt,
-       blocked_on, blocked_since, last_error, retry_at, next_run
+       blocked_on, last_error, retry_at
 FROM jpgmq.cleanup
 WHERE overdue_since IS NOT NULL OR last_error IS NOT NULL
 ORDER BY overdue_since;

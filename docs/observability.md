@@ -225,10 +225,10 @@ systems can run a query and store the result.
 
 ```sql
 -- How far is every group behind, and does anybody read?
-SELECT group_id, topic, sum(distance) AS distance,
+SELECT group_name, topic, sum(distance) AS distance,
        count(*) FILTER (WHERE position < first_offset) AS lost_messages,
        count(*) FILTER (WHERE member_id IS NULL OR lease_until < now()) AS unread
-FROM jpgmq.consumer_lag GROUP BY group_id, topic;
+FROM jpgmq.consumer_lag GROUP BY group_name, topic;
 
 -- Does cleanup keep up?
 SELECT topic, work, status, extract(epoch FROM now() - overdue_since) AS overdue_seconds,

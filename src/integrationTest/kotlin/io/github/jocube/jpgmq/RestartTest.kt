@@ -33,7 +33,7 @@ internal open class RestartTest : CompactFixture() {
                     assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
                 }
                 assertEquals(if (!stored && advanced) "1" else "0", scalar(
-                    "SELECT position FROM jpgmq.consumer_lag WHERE topic='state' AND group_id='restart-$stored'",
+                    "SELECT position FROM jpgmq.consumer_lag WHERE topic='state' AND group_name='restart-$stored'",
                 ))
                 assertEquals(if (stored) "0" else "1", scalar("SELECT count(*) FROM effects"))
                 assertEquals(if (stored) "1" else "0", scalar("SELECT sum(restarts) FROM jpgmq.assignments WHERE topic_id=${topic.id}"))

@@ -41,7 +41,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             else pending.partition { !earliest || it.compacted }
         if (direct.isNotEmpty()) {
             c.prepareStatement("""
-                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,started_at,start_target,eligible,restarts)
+                INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,start_floor,start_target,eligible,restarts)
                 SELECT ?,h.topic_id,h.partition_id,
                        CASE WHEN f.topic_id IS NOT NULL AND ? THEN f.expired_to ELSE h.next_offset END,
                        f.compacted_to,
@@ -65,7 +65,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             val starts = chunk.joinToString(" UNION ALL ") { initialPositions(member.group, it, earliest) }
             c.createStatement().use {
                 inserted += it.executeUpdate("""
-                    INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,started_at,start_target,eligible,restarts)
+                    INSERT INTO jpgmq.assignments(group_id,topic_id,partition_id,position,start_floor,start_target,eligible,restarts)
                     $starts
                 """)
             }

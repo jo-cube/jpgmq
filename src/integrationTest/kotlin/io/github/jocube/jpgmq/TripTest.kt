@@ -455,7 +455,7 @@ internal open class TripTest : StorageFixture() {
                 sqlCall("view partitions", Budget(1, 1, 0, 14, "indexed heads + topic + segment for one topic"),
                     "SELECT * FROM jpgmq.partitions WHERE topic = '$tname'")
                 sqlCall("view consumer_lag", Budget(1, 1, 0, 48, "indexed assignments + group + partitions for one group"),
-                    "SELECT * FROM jpgmq.consumer_lag WHERE group_id = 'workers'")
+                    "SELECT * FROM jpgmq.consumer_lag WHERE group_name = 'workers'")
                 sqlCall("view cleanup", Budget(1, 1, 0, 48, "topic + 150-topic heads backlog aggregate + segment + clock"),
                     "SELECT * FROM jpgmq.cleanup WHERE topic = '$tname'")
                 if (topic.compacted) {

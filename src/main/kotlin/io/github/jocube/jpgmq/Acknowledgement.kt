@@ -85,7 +85,7 @@ internal class Change(
 
     private val update get() = when {
         boundary == Boundary.BEGINNING -> """
-            (position,started_at,start_target,eligible,restarts) = (
+            (position,start_floor,start_target,eligible,restarts) = (
                 SELECT ${boundary.offset(moves.map { it.partition })},f.compacted_to,
                        CASE WHEN f.topic_id IS NOT NULL THEN n.next_offset END,
                        CASE WHEN f.topic_id IS NOT NULL THEN true END,coalesce(h.restarts,0)+1

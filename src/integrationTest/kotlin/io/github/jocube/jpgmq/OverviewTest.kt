@@ -5,6 +5,19 @@ import org.junit.jupiter.api.Test
 import java.time.Duration
 
 internal class OverviewTest : StorageFixture() {
+    @Test fun `lag names the group and starting floor and cleanup exposes stable diagnostics`() {
+        fun columns(name: String) = db.query(
+            "SELECT attname FROM pg_attribute WHERE attrelid='jpgmq.$name'::regclass AND attnum>0 AND NOT attisdropped",
+        ).toSet()
+        val lag = columns("consumer_lag")
+        assertTrue("start_floor" in columns("assignments"))
+        assertTrue("group_name" in lag && "start_floor" in lag)
+        assertFalse("started_at" in lag || "group_id" in lag)
+        val cleanup = columns("cleanup")
+        assertTrue("blocked_on" in cleanup && "overdue_since" in cleanup)
+        assertEquals(emptySet<String>(), cleanup.intersect(setOf("blocked_since", "attempts", "next_run")))
+    }
+
     @Test fun `every view stays cheap with a thousand topics and no statistics`() {
         db.execute("""
             INSERT INTO jpgmq.topics(name,partitions,retention_millis,cleanup_policy,min_compaction_lag_millis,

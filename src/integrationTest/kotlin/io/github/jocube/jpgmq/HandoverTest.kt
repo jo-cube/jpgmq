@@ -226,7 +226,7 @@ internal class HandoverTest : StorageFixture() {
                 assertFalse(next.isCaughtUp(last))
                 next.commit(batch)
                 assertTrue(next.isCaughtUp(last))
-                assertEquals("0/3/1", scalar("SELECT started_at||'/'||start_target||'/'||restarts " +
+                assertEquals("0/3/1", scalar("SELECT start_floor||'/'||start_target||'/'||restarts " +
                     "FROM jpgmq.consumer_lag WHERE topic='prices' AND partition=3"))
             }
         }

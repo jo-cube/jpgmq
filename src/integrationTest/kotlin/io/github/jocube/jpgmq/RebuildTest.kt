@@ -117,7 +117,7 @@ internal open class RebuildTest : CompactFixture() {
         consumer().use { c ->
             val gap = assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
             assertEquals(1L, gap.from)
-            assertEquals("0/1", lag("started_at||'/'||start_target"))
+            assertEquals("0/1", lag("start_floor||'/'||start_target"))
             assertFalse(c.isCaughtUp())
             c.seekToBeginning(TopicPartition(topic, 0))
             val empty = c.poll(ZERO)
@@ -125,7 +125,7 @@ internal open class RebuildTest : CompactFixture() {
             assertTrue(c.isCaughtUp())
             c.commit(empty)
             assertTrue(c.isCaughtUp())
-            assertEquals("2/2/1", lag("started_at||'/'||start_target||'/'||restarts"))
+            assertEquals("2/2/1", lag("start_floor||'/'||start_target||'/'||restarts"))
         }
     }
 
