@@ -18,7 +18,7 @@ internal class EnvironmentTest : StorageFixture() {
     @Test fun `the documented role can open and use existing and future topics without DDL`() {
         val role = db.name + "_app"
         val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
-        val grants = guide.substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
+        val grants = guide.substringAfter("## Database rights").substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
             val app = object : DataSource by source {

@@ -19,7 +19,7 @@ public enum class CleanupPolicy {
 public enum class Compression { LZ4, OFF }
 
 /**
- * Permanent definition. Names use 1–249 ASCII letters, digits, dots, underscores or hyphens except `.` and `..`.
+ * Topic settings at creation or open. Names use 1–249 ASCII letters, digits, dots, underscores or hyphens except `.` and `..`.
  * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
  */
 public class TopicConfig @JvmOverloads constructor(

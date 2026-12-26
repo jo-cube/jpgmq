@@ -1,6 +1,6 @@
 package io.github.jocube.jpgmq
 
-/** A database-local topic. Use [Jpgmq.createTopic] or [Jpgmq.openTopic] on the same primary as your handles. */
+/** A database-local topic identified by id and name. Settings reflect when it was opened. Use [Jpgmq.createTopic] or [Jpgmq.openTopic] on the same primary as your handles. */
 public class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
@@ -11,8 +11,7 @@ public class Topic internal constructor(
     internal val slots: Int get() = config.segments
     internal val rowBytes: Int get() = maxOf(MIB, config.maxMessageBytes)
 
-    override fun equals(other: Any?): Boolean = this === other ||
-        other is Topic && id == other.id && config == other.config && rowLimit == other.rowLimit
+    override fun equals(other: Any?): Boolean = other is Topic && id == other.id && config.name == other.config.name
 
     override fun hashCode(): Int = id.hashCode()
     override fun toString(): String = "Topic(${config.name}, id=$id)"

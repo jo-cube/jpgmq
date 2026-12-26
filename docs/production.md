@@ -257,6 +257,28 @@ explains topic duration constraints. The publisher settings below govern
 | Publisher traceHeaders | — | true | Disable to save the bytes of [trace headers](observability.md#what-a-trace-header-costs). |
 | requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
 
+### Changing topic settings
+
+As the schema owner, update the topic once. For example, this sets
+retention to two days and raises the message limit to 2 MiB.
+
+```sql
+UPDATE jpgmq.topics SET retention_millis = 172800000, max_message_bytes = 2097152
+WHERE name = 'events';
+```
+
+| Setting | Can it change? | When it takes effect |
+|---|---|---|
+| `retention`, `deleteRetention`, both compaction lags and `minCleanableDirtyRatio` | Yes | At cleanup. A sleeping compacted topic may take an hour to wake. |
+| `COMPACT` to `COMPACT_DELETE` or back | Yes | At cleanup. Keep the minimum lag within retention for `COMPACT_DELETE`. |
+| `maxMessageBytes` | Yes, up to 4 MiB | Reopen the topic for the new limit. Old handles keep their limit. |
+| Name, partitions, partitioner, segments, compression, key lookup, switching to or from `DELETE` | No | Create a new topic. Changing routing or storage in place can lose messages. |
+
+Shorter retention can remove unread data on the next pass. Keep topic
+creation in one place and use `openTopic` in services. Handles for the
+same id and name compare equal across settings changes. `createTopic`
+still rejects a definition that differs from the stored settings.
+
 ## Several services in one database
 
 Give each trusted service a runtime role. These roles can read every topic,

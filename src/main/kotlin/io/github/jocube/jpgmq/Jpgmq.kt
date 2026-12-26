@@ -172,7 +172,7 @@ public object Jpgmq {
                     last_offset bigint NOT NULL,
                     appended_at pg_catalog.timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
                     partition_id integer NOT NULL CHECK (partition_id BETWEEN 0 AND ${topic.config.partitions - 1}),
-                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND ${topic.rowBytes}),
+                    bytes integer NOT NULL CHECK (bytes BETWEEN 0 AND 4194304),
                     slot smallint NOT NULL,
                     keys pg_catalog.bytea[] $storage NOT NULL $keyCheck,
                     vals pg_catalog.bytea[] $storage NOT NULL,

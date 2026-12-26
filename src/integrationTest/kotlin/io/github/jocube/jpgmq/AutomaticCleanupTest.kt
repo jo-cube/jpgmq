@@ -329,7 +329,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
             val grants = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
-                .substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
+                .substringAfter("## Database rights").substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
             if (partial) {
                 db.execute(grants)
                 db.execute("REVOKE EXECUTE ON PROCEDURE jpgmq.maintain FROM $role")

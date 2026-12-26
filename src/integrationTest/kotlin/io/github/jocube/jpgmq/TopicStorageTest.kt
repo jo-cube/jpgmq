@@ -12,6 +12,38 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
 internal class TopicStorageTest : StorageFixture() {
+    @Test fun `changing settings preserves the topic and its assignments`() {
+        val before = topic
+        consumer().use { reader ->
+            reader.poll(Duration.ZERO)
+            val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
+            db.execute(guide.substringAfter("### Changing topic settings").substringAfter("```sql").substringBefore("```"))
+            val after = Jpgmq.openTopic(source, before.config.name)
+            assertEquals(Duration.ofDays(2), after.config.retention)
+            assertEquals(before, after)
+            assertEquals(before.hashCode(), after.hashCode())
+            assertEquals(0L, reader.position(TopicPartition(after, 0)))
+            assertThrows(IllegalArgumentException::class.java) { create(before.config) }
+        }
+    }
+
+    @Test fun `the row check allows a larger batch after a single settings update`() {
+        db.execute("UPDATE jpgmq.topics SET max_message_bytes=2097152 WHERE id=${topic.id}")
+        val larger = Jpgmq.openTopic(source, topic.config.name)
+        val value = ByteArray(4096)
+        Publisher(source).use { writer ->
+            val records = List(500) { PublishRecord(larger, null, value, partition = 0) }
+            assertEquals(500, writer.publish(records).size)
+            assertTrue(scalar("SELECT max(bytes) FROM jpgmq.log_${topic.id}").toInt() > MIB)
+            val error = assertThrows(SQLException::class.java) { db.execute("UPDATE jpgmq.log_${topic.id} SET bytes=4194305") }
+            assertEquals("23514", error.sqlState)
+            db.execute("UPDATE jpgmq.topics SET max_message_bytes=1024 WHERE id=${topic.id}")
+            val smaller = Jpgmq.openTopic(source, topic.config.name)
+            assertThrows(PublicationException::class.java) { writer.publish(PublishRecord(smaller, value)) }
+            writer.publish(records.first())
+        }
+    }
+
     @ParameterizedTest @ValueSource(booleans = [false, true])
     fun `topic operations own the loan with either pool default`(auto: Boolean) {
         oneSlot(source) { isAutoCommit = auto }.use { pool ->
