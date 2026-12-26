@@ -30,72 +30,32 @@ public class Maintenance @JvmOverloads constructor(
 }
 
 internal class CleanupPass(
-    val id: Long?,
-    val waiting: Double?,
-    val failure: String?,
-    val restMillis: Double,
-    val report: Boolean,
-    val ticket: Long,
-    val done: String? = null,
+    val id: Long?, val waiting: Double?, val failure: String?, val restMillis: Double,
+    val report: Boolean, val ticket: Long, val done: String? = null,
 )
 
 internal fun cleanupPass(
-    source: DataSource,
-    after: Long,
-    requestTimeout: Duration,
-    goalMillis: Int,
-    automatic: Boolean = false,
+    source: DataSource, after: Long, requestTimeout: Duration, goalMillis: Int, automatic: Boolean = false,
 ): CleanupPass = TimedSource(source, requestTimeout).borrow { c ->
     c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, NULL)").use { s ->
         s.setLong(1, after)
         s.setInt(2, goalMillis)
         s.setBoolean(3, automatic)
-        s.executeQuery().use { r -> check(r.next()); decodePass(r.getString(1)) }
+        s.executeQuery().use { r -> check(r.next()); decodePass(r.getArray(1)) }
     }
 }
 
-// The procedure returns an extensible object of scalar fields. A report is an array of strings.
-internal fun decodePass(text: String): CleanupPass {
-    val fields = mutableMapOf<String, String>()
-    JsonCursor(text).read('{', '}') {
-        val name = string()
-        space()
-        expect(':')
-        space()
-        if (text[i] == '"') fields[name] = string()
-        else {
-            val start = i
-            while (text[i] != ',' && text[i] != '}') i++
-            val value = text.substring(start, i).trim()
-            if (value != "null") fields[name] = value
-        }
-    }
+// Alternating names and nullable values let newer servers add fields in any order.
+internal fun decodePass(reply: java.sql.Array): CleanupPass {
+    val values = reply.array as Array<*>
+    val fields = (values.indices step 2).associate { values[it] as String to values[it + 1] as String? }
     return CleanupPass(fields["id"]?.toLong(), fields["waiting"]?.toDouble(), fields["failure"],
         fields["rest"]?.toDouble() ?: 0.0, fields["report"].toBoolean(), fields["ticket"]?.toLong() ?: 0, fields["done"])
-}
-
-private fun JsonCursor.space() { while (text.getOrNull(i)?.isWhitespace() == true) i++ }
-
-private inline fun JsonCursor.read(open: Char, close: Char, entry: JsonCursor.() -> Unit) {
-    expect(open)
-    space()
-    if (text[i] != close) while (true) {
-        entry()
-        space()
-        if (text[i] == close) break
-        expect(',')
-        space()
-    }
-    expect(close)
-    check(i == text.length)
 }
 
 internal fun cleanupReport(source: DataSource, timeout: Duration): List<String> =
     TimedSource(source, timeout).borrow { c ->
         c.prepareStatement("CALL jpgmq.cleanup_report(NULL)").use { s ->
-            s.executeQuery().use { r ->
-                check(r.next())
-                buildList { JsonCursor(r.getString(1)).read('[', ']') { add(string()) } }
-            }
+            s.executeQuery().use { r -> check(r.next()); (r.getArray(1).array as Array<*>).map { it as String } }
         }
     }

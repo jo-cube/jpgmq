@@ -43,12 +43,22 @@ internal class UpgradeTest : CompactFixture() {
         assertEquals(topic, Jpgmq.openTopic(source, topic.config.name))
     }
 
-    @Test fun `maintenance accepts new scalar fields in any order and quoted diagnostics`() {
-        val reply = decodePass("""{"new": "field, with \"quotes\"", "report":true,"id":7,"failure":"23514 line\n2","ticket":42}""")
+    @Test fun `maintenance accepts new fields in any order and quoted diagnostics`() {
+        val message = "23514 line, \"quoted\" {NULL} \\ \n2"
+        db.execute("""
+            CREATE OR REPLACE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, OUT result text[])
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+            BEGIN result := ARRAY['new',NULL,'report','true','id','7','failure','$message','ticket','42','extra','unknown']; END $$;
+            CREATE OR REPLACE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[])
+            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+            BEGIN diagnostics := ARRAY['$message','NULL','']; END $$
+        """)
+        val reply = cleanupPass(source, 0, DEFAULT_REQUEST_TIMEOUT, 250)
         assertEquals(7L, reply.id)
-        assertEquals("23514 line\n2", reply.failure)
+        assertEquals(message, reply.failure)
         assertEquals(42L, reply.ticket)
         assertTrue(reply.report)
+        assertEquals(listOf(message, "NULL", ""), cleanupReport(source, DEFAULT_REQUEST_TIMEOUT))
     }
 
     @Test fun `unknown settings identify the topic value and required upgrade`() {

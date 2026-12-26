@@ -94,7 +94,7 @@ internal class LookupRaceTest : CompactFixture() {
                         cleaner.execute("LOCK TABLE ${log}_${before % topic.slots} IN ACCESS EXCLUSIVE MODE")
                         cleaner.executeQuery(MANUAL_PASS).use { rows ->
                             assertTrue(rows.next())
-                            assertEquals("empty 2 state", decodePass(rows.getString(1)).done, call)
+                            assertEquals("empty 2 state", decodePass(rows.getArray(1)).done, call)
                         }
                     }
                 }

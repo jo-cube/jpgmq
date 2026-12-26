@@ -64,8 +64,7 @@ public object Jpgmq {
 
     private fun create(connection: Connection, config: TopicConfig): Topic {
         val message = "Run createTopic as the owner of schema jpgmq."
-        val created = connection.prepareStatement(
-            """
+        val created = connection.prepareStatement("""
             WITH owner AS (
                 SELECT pg_catalog.pg_get_userbyid(nspowner)=current_user AS allowed
                 FROM pg_catalog.pg_namespace WHERE nspname='jpgmq'
@@ -75,8 +74,7 @@ public object Jpgmq {
                 ON CONFLICT (name) DO NOTHING RETURNING id
             )
             SELECT $result, $utf8, allowed FROM owner LEFT JOIN created ON true
-            """,
-        ).use { statement ->
+        """).use { statement ->
             statement.setString(1, config.name)
             statement.setInt(2, config.partitions)
             statement.setLong(3, config.retention.toMillis())
@@ -111,9 +109,9 @@ public object Jpgmq {
         }
 
         // A fresh READ COMMITTED snapshot sees the winner after ON CONFLICT waits.
-        val stored = openTopic(connection, config.name)
-        require(stored.config == config) { "Topic already exists with ${stored.config}. Requested $config." }
-        return stored
+        return openTopic(connection, config.name).also {
+            require(it.config == config) { "Topic already exists with ${it.config}. Requested $config." }
+        }
     }
 
     private const val columns = "name, partitions, retention_millis, partitioner, compression, key_lookup, slots, max_message_bytes, " +
@@ -211,9 +209,7 @@ public object Jpgmq {
                     )
                     """.trimIndent(),
                 )
-                statement.execute(
-                    "CREATE INDEX ON jpgmq.latest_$id (partition_id, record_offset) WHERE value IS NULL",
-                )
+                statement.execute("CREATE INDEX ON jpgmq.latest_$id (partition_id, record_offset) WHERE value IS NULL")
                 statement.executeUpdate(
                     "UPDATE jpgmq.topics SET idle_leaf='${log}_0'::pg_catalog.regclass, idle_inserts=0, " +
                         "next_run=pg_catalog.clock_timestamp()+interval '1 minute' WHERE id=$id",

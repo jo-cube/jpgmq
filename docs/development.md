@@ -44,8 +44,10 @@ Migrations must let every supported library keep running during a rolling
 upgrade. Add columns with defaults or allow nulls. Preserve names, types,
 meanings and procedure signatures until no supported version needs them.
 Keep both cleanup procedures owner-only by default, repeat SECURITY DEFINER
-and the fixed search path on replacement and add only scalar fields to
-the maintenance JSON object. Set a local `lock_timeout` so DDL waiting on
+and the fixed search path on replacement. Each returns one `text[]`. In
+`maintain`, alternate names and nullable values. Clients ignore unknown names.
+In `cleanup_report`, return one message per element.
+Set a local `lock_timeout` so DDL waiting on
 an old transaction cannot hold up incoming work indefinitely. From the
 second release, run the previous release's example on the new schema.
 Enable new topic settings only after all readers and writers support them.

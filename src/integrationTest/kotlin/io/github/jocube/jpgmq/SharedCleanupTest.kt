@@ -91,7 +91,7 @@ internal class SharedCleanupTest : CompactFixture() {
         assertEquals(listOf("cleanup_report", "maintain"), db.query("""
             SELECT proname FROM pg_proc p WHERE pronamespace='jpgmq'::regnamespace AND prokind='p'
               AND prosecdef AND 'search_path=pg_catalog, pg_temp'=ANY(proconfig) AND 'jit=off'=ANY(proconfig)
-              AND proargmodes[array_length(proargmodes,1)]='o' AND proallargtypes[array_length(proallargtypes,1)]='json'::regtype
+              AND proargmodes[array_length(proargmodes,1)]='o' AND proallargtypes[array_length(proallargtypes,1)]='text[]'::regtype
               AND NOT EXISTS (SELECT FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) WHERE grantee=0)
             ORDER BY proname
         """))

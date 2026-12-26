@@ -714,7 +714,7 @@ $$;
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 -- CALL avoids compiling even the outer function scan at jit_above_cost=0.
-CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, OUT result json)
+CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, OUT result text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     waiting numeric;
@@ -764,7 +764,7 @@ BEGIN
         ticket := tick.pass_number;
         stamp := clock_timestamp();
         IF tick.rest_until>stamp AND tick.rest_until<=stamp+max_rest THEN
-            result := json_build_object('rest',extract(epoch FROM tick.rest_until-stamp)*1000,'ticket',ticket);
+            result := ARRAY['rest',(extract(epoch FROM tick.rest_until-stamp)*1000)::text,'ticket',ticket::text];
             RETURN;
         END IF;
     END IF;
@@ -804,7 +804,7 @@ BEGIN
         stamp := clock_timestamp();
         PERFORM FROM jpgmq.cleanup_clock
         WHERE rest_until<=stamp OR rest_until>stamp+max_rest FOR UPDATE SKIP LOCKED;
-        IF NOT FOUND THEN result := '{}'::json; RETURN; END IF;
+        IF NOT FOUND THEN result := '{}'; RETURN; END IF;
     END IF;
 
     <<step>>
@@ -1125,8 +1125,8 @@ BEGIN
         UPDATE jpgmq.cleanup_clock SET looked_at=stamp, pass_number=tick.pass_number,
             reported_at=CASE WHEN report THEN stamp ELSE reported_at END, rest_until=tick.rest_until;
     END IF;
-    result := json_build_object('id',t.id,'waiting',waiting,'failure',failure,'rest',rest_ms,
-                                'report',report,'ticket',ticket,'done',done);
+    result := ARRAY['id',t.id::text,'waiting',waiting::text,'failure',failure,'rest',rest_ms::text,
+                    'report',report::text,'ticket',ticket::text,'done',done];
 END
 $$;
 
@@ -1184,11 +1184,11 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
 FROM due;
 
 -- The pass claims the interval. Only after commit may its winner read the view.
-CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics json)
+CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 BEGIN
-    SELECT coalesce(json_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
-        'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on)), '[]'::json)
+    SELECT coalesce(array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
+        'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on)), '{}')
     INTO diagnostics FROM jpgmq.cleanup
     WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR status='failing';
 END
