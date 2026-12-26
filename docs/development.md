@@ -35,6 +35,16 @@ indentation. Both source sets compile in `just verify`.
 The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.
 Never repair or baseline a mismatch. Add migrations after the first release.
+Migrations must let every supported library keep running during a rolling
+upgrade. Add columns with defaults or allow nulls. Preserve names, types,
+meanings and procedure signatures until no supported version needs them.
+Keep both cleanup procedures owner-only by default, repeat SECURITY DEFINER
+and the fixed search path on replacement and add only scalar fields to
+the maintenance JSON object. Set a local `lock_timeout` so DDL waiting on
+an old transaction cannot hold up incoming work indefinitely. From the
+second release, run the previous release's example on the new schema.
+Enable new topic settings only after all readers and writers support them.
+
 Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
 `check` compares the public JVM signatures with `api/jpgmq.api`. For an intentional
 change, run `./gradlew updateKotlinAbi` and review the diff.

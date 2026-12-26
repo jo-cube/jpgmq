@@ -58,7 +58,8 @@ internal class Change(
         WITH wanted AS MATERIALIZED (
             $wanted
         ), held AS MATERIALIZED (
-            SELECT a.*,w.g,w.k,w.target FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
+            SELECT a.group_id,a.topic_id,a.partition_id,a.generation,a.position,a.restarts,a.eligible,w.g,w.k,w.target
+            FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
             WHERE (a.group_id,a.member_id)=($currentMember)
             ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
         )

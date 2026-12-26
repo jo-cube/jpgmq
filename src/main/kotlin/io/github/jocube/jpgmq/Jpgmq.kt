@@ -138,12 +138,12 @@ public object Jpgmq {
                 check(rows.next()) { "Topic $name not found. Check creation and transaction visibility." }
                 val stored = TopicConfig(rows.getString(3), rows.getInt(4)) {
                     retention = Duration.ofMillis(rows.getLong(5))
-                    partitioner = Partitioner.valueOf(rows.getString(6))
-                    compression = Compression.valueOf(rows.getString(7))
+                    partitioner = setting(name, "partitioner", rows.getString(6))
+                    compression = setting(name, "compression", rows.getString(7))
                     keyLookup = rows.getBoolean(8)
                     segments = rows.getInt(9)
                     maxMessageBytes = rows.getInt(10)
-                    cleanupPolicy = CleanupPolicy.valueOf(rows.getString(11))
+                    cleanupPolicy = setting(name, "cleanup_policy", rows.getString(11))
                     minCompactionLag = Duration.ofMillis(rows.getLong(12))
                     maxCompactionLag = Duration.ofMillis(rows.getLong(13))
                     minCleanableDirtyRatio = rows.getDouble(14)
@@ -152,6 +152,10 @@ public object Jpgmq {
                 Topic(rows.getLong(1), stored, rowLimit(rows.getInt(2)), rows.getBoolean(16))
             }
         }
+
+    private inline fun <reified T : Enum<T>> setting(topic: String, column: String, value: String): T =
+        kotlin.enums.enumEntries<T>().firstOrNull { it.name == value }
+            ?: error("Topic $topic uses unknown $column '$value'. Upgrade jpgmq.")
 
     private fun createLog(connection: Connection, topic: Topic) {
         val id = topic.id

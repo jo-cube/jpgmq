@@ -48,7 +48,7 @@ internal open class ConsumerFaultTest : StorageFixture() {
         publish()
         for ((index, phase) in listOf(
             "INSERT INTO jpgmq.members", "WITH me AS", "SET position=h.target", "SET generation=h.g+1",
-            "SELECT pg_current_xact_id()", "SET lease_until", "DELETE FROM jpgmq.members",
+            "SELECT pg_catalog.pg_current_xact_id()", "SET lease_until", "DELETE FROM jpgmq.members",
         ).withIndex()) {
             val pool = StatementBarrier(source, phase)
             val name = "fault-$index"
