@@ -2,8 +2,6 @@ package io.github.jocube.jpgmq
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
-import java.nio.file.Files
-import java.nio.file.Path
 import java.sql.Connection
 import java.sql.SQLException
 import java.util.concurrent.ExecutionException
@@ -87,59 +85,39 @@ internal class SharedCleanupTest : CompactFixture() {
         }
     }
 
-    @Test fun `services skip incomplete grants and a later grant rescues an unattended topic`() {
-        val a = db.name + "_a"
-        val b = db.name + "_b"
-        val instructions = Files.readString(Path.of("docs/production.md")).substringAfter("```sql").substringBefore("```")
-        fun grant(role: String, name: String) = db.execute(instructions.replace("jpgmq_app", role)
-            .replace("FROM jpgmq.topics LOOP", "FROM jpgmq.topics WHERE name='$name' LOOP"))
-        fun pool(role: String) = object : DataSource by source {
-            override fun getConnection(): Connection = source.connection.also { c ->
-                c.createStatement().use { it.execute("SET ROLE $role") }
-            }
-        }
-        val first = topic
-        publish()
-        due()
+    @Test fun `only explicitly authorized callers can invoke owner cleanup`() {
+        assertEquals(listOf("cleanup_report", "maintain"), db.query("""
+            SELECT proname FROM pg_proc p WHERE pronamespace='jpgmq'::regnamespace AND prokind='p'
+              AND prosecdef AND 'search_path=pg_catalog, pg_temp'=ANY(proconfig) AND 'jit=off'=ANY(proconfig)
+              AND proargmodes[array_length(proargmodes,1)]='o' AND proallargtypes[array_length(proallargtypes,1)]='json'::regtype
+              AND NOT EXISTS (SELECT FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) WHERE grantee=0)
+            ORDER BY proname
+        """))
+    }
+
+    @Test fun `topic creation and cleanup agree on one owner`() {
         state()
-        val orphan = topic
         put(item("key"))
         due()
-        topic = create(TopicConfig("other", 1))
-        publish()
-        due()
-        db.execute("UPDATE jpgmq.heads SET first_append=now()-interval '30 days' WHERE first_append IS NOT NULL")
-        db.executeAsAdmin("CREATE ROLE $a; CREATE ROLE $b; GRANT $a,$b TO ${db.name}")
+        val role = db.name + "_other"
+        db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
-            grant(a, "events")
-            grant(a, "state")
-            grant(b, "other")
-            db.execute("REVOKE DELETE ON jpgmq.latest_${orphan.id} FROM $a")
-            val before = scalar("SELECT row_to_json(t) FROM jpgmq.topics t WHERE id=${orphan.id}")
-            val lines = mutableListOf<String>()
-            for ((role, expected) in listOf(a to first.id, b to topic.id)) {
-                val service = pool(role)
-                repeat(3) {
-                    db.execute("UPDATE jpgmq.cleanup_clock SET rest_until='-infinity'")
-                    val step = automatic(service)
-                    assertEquals(expected, step.id)
-                    assertNull(step.failure)
-                    if (step.report) lines.addAll(cleanupReport(service, DEFAULT_REQUEST_TIMEOUT))
-                }
+            db.execute("GRANT USAGE, CREATE ON SCHEMA jpgmq TO $role; GRANT ALL ON ALL TABLES IN SCHEMA jpgmq TO $role")
+            source.connection.use { c ->
+                c.createStatement().use { it.execute("SET ROLE $role") }
+                val error = assertThrows(SQLException::class.java) { Jpgmq.createTopic(c, TopicConfig("different", 1)) }
+                assertEquals("42501", error.sqlState)
+                assertTrue("owner" in error.message!!)
             }
-            assertEquals(1, lines.count { "state" in it && "no progress" in it })
-            assertEquals("no progress", scalar("SELECT status FROM jpgmq.cleanup WHERE topic='state'"))
-            assertEquals(before, scalar("SELECT row_to_json(t) FROM jpgmq.topics t WHERE id=${orphan.id}"))
-            db.execute("GRANT DELETE ON jpgmq.latest_${orphan.id} TO $a; REVOKE TRUNCATE ON jpgmq.log_${orphan.id}_2 FROM $a")
-            assertNull(maintain(pool(a)))
-            grant(a, "state")
-            db.execute("REVOKE UPDATE(expired_to) ON jpgmq.floors FROM $a")
-            assertNull(maintain(pool(a)))
-            db.execute("GRANT UPDATE(expired_to) ON jpgmq.floors TO $a")
-            repeat(4) { assertEquals(orphan.id, maintain(pool(a))) }
-            assertEquals("1", scalar("SELECT compacted_to FROM jpgmq.compaction WHERE topic='state'"))
+            assertEquals("0", scalar("SELECT count(*) FROM jpgmq.topics WHERE name='different'"))
+            for (table in listOf(latest, "${log}_2", log)) {
+                db.execute("ALTER TABLE $table OWNER TO $role")
+                assertNull(maintain(source), table)
+                db.execute("ALTER TABLE $table OWNER TO ${db.name}")
+            }
+            assertEquals(topic.id, maintain(source))
         } finally {
-            db.executeAsAdmin("DROP OWNED BY $a,$b; DROP ROLE $a,$b")
+            db.executeAsAdmin("REASSIGN OWNED BY $role TO ${db.name}; DROP OWNED BY $role; DROP ROLE $role")
         }
     }
 
@@ -160,8 +138,8 @@ internal class SharedCleanupTest : CompactFixture() {
         val config = MaintenanceConfig()
         repeat(4) { assertEquals(0L, schedule.run(source, config)) }
         assertEquals("1", scalar("SELECT count(*) FROM jpgmq.segments WHERE closed_at IS NOT NULL AND topic_id=${topic.id}"))
-        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.topics WHERE id=$first AND last_attempt IS NULL " +
-            "AND last_error IS NULL AND next_run='-infinity'"))
+        assertEquals("1", scalar("SELECT count(*) FROM jpgmq.topics WHERE id=$first AND last_attempt IS NOT NULL " +
+            "AND last_error LIKE '42501 %' AND isfinite(next_run)"))
     }
 
     @Test fun `only the latest winner follows the rest after repeated clock corrections`() {
@@ -330,7 +308,7 @@ internal class SharedCleanupTest : CompactFixture() {
             CREATE OR REPLACE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean LANGUAGE plpgsql AS $$
             BEGIN
                 IF t.id<>${topic.id} THEN RAISE EXCEPTION 'Checked sleeping topic %',t.id; END IF;
-                PERFORM nextval('probes');
+                PERFORM nextval('public.probes');
                 RETURN true;
             END $$
         """)

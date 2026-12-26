@@ -1,7 +1,7 @@
 # Cleanup
 
 Opening a publisher or subscribing a consumer starts cleanup for every
-topic its database role can clean, including new ones. Keep handles open.
+topic in the database, including new ones. Keep handles open.
 Short commands may finish before the first check. Run `Maintenance` in a
 long-lived process if needed. Without workers, retention and compaction stop.
 
@@ -60,9 +60,9 @@ A physical row, locks, checkout, cancellation or commit can exceed
 the target. Allow extra room for consumer heartbeat renewal and check latency
 on your own network.
 
-A role with no cleanup rights gets one warning and retries every four to
-six minutes. A refusal on one topic leaves the others runnable. Grant the
-missing rights or move cleanup to another pool. Other connection failures
+A worker without EXECUTE on `jpgmq.maintain` warns and retries every
+four to six minutes. Grant [both procedures](production.md#database-rights)
+or move cleanup to another pool. Other connection failures
 retry after an idle wait. Cleanup errors stay in the worker. A stopped
 worker leaves data in place.
 
@@ -104,7 +104,7 @@ visible.
   there has been no such check for five minutes.
 - `last_attempt` is specific to a topic. `no progress` means workers are
   checking the database but this topic has been overdue for at least five
-  minutes without a recent attempt. Check its grants and locks.
+  minutes without a recent attempt. Check table ownership and locks.
 - One worker logs failures and work overdue by five minutes on a shared
   five-minute schedule. A separate request reads the report after the
   pass commits. If that request fails, the work stands and the next

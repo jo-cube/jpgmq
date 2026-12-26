@@ -259,18 +259,9 @@ explains topic duration constraints. The publisher settings below govern
 
 ## Several services in one database
 
-Use one role per service. Give each the common metadata grants below and
-restrict the DO loop to its own topics, for example with
-`WHERE name IN ('orders', 'returns')` before `LOOP`. Run the grants again
-for new topics. The metadata tables and views are shared. These grants
-are for trusted services and allow changes to shared state. Use separate
-databases when services need stronger isolation.
-
-Each automatic worker skips topics outside its cleanup grants. Cleanup
-needs TRUNCATE on **every** leaf, plus SELECT on the parent and SELECT,
-INSERT, UPDATE and DELETE on the latest table for compacted topics.
-If no active role has the full set, overdue work remains in
-`jpgmq.cleanup`. Check for `no progress` and restore the grants.
+Give each trusted service a runtime role. These roles can read every topic,
+insert rows and change shared heads and group positions. Use separate
+databases for services that need isolation.
 
 All services share one automatic pass and its rest. If that cannot keep
 up, open Maintenance on a dedicated pool for the topics that need it.
@@ -281,113 +272,45 @@ pools, disable automaticCleanup on every publisher and consumer.
 
 ## Database rights
 
-Use a separate owner for `Jpgmq.initialize` and `createTopic`. Give the
-runtime role CONNECT on this database and the following grants as owner.
-Open topics with `Jpgmq.openTopic(connection, "events")`. Run the DO block
-again in the creation transaction for later topics. It grants parent
-access for publish and consume, and leaf TRUNCATE for cleanup. Grant
-table-level SELECT on the log parent so a compacted reader can take
-ACCESS SHARE locks when retrying a suspected log hole. A reader also
-needs SELECT on floors and the topic's latest table. Omit
-cleanup rights if another trusted process runs maintenance. Only grant
-that role to trusted applications. It can truncate live data directly
-and modify retained state. People and monitors get the
-[read-only role](#a-read-only-role) instead.
+Use one non-superuser owner for `Jpgmq.initialize` and `createTopic`.
+Keep CREATE on the jpgmq schema for this owner alone. Keep pg_catalog
+first (the default) and untrusted writers out of every schema on these
+roles' search paths.
 
-The role needs UPDATE on one groups column to lock the group. Identity
-columns need no explicit sequence grants. Grant access to application
-tables used in effects separately.
+As owner, run this once after initialization and before the first topic.
+The application needs CONNECT and uses `Jpgmq.openTopic`. The last line
+covers future topics, including INSERT on their latest tables. The
+examples assume PostgreSQL's default EXECUTE on functions. Grant access
+for application effects separately.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;
-GRANT SELECT ON jpgmq.topics, jpgmq.heads TO jpgmq_app;
-
--- Publish
-GRANT EXECUTE ON FUNCTION jpgmq.check_publish(bigint, integer) TO jpgmq_app;
+GRANT SELECT ON jpgmq.topics, jpgmq.heads, jpgmq.floors TO jpgmq_app;
 GRANT UPDATE(next_offset, first_append) ON jpgmq.heads TO jpgmq_app;
-
--- Consume
-GRANT SELECT ON jpgmq.floors TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.find_topic,
-    jpgmq.offsets_for_times(text, integer[], timestamptz[]) TO jpgmq_app;
-GRANT SELECT, INSERT(name), UPDATE(name) ON jpgmq.groups TO jpgmq_app;
-GRANT SELECT, INSERT(group_id, member_id, topics, lease_until), DELETE,
-    UPDATE(lease_until, rebalance) ON jpgmq.members TO jpgmq_app;
-GRANT SELECT, INSERT(group_id, topic_id, partition_id, position, started_at, start_target, eligible, restarts),
-    UPDATE(member_id, next_member_id, generation, position, started_at, start_target, eligible, restarts, boundary_seek)
-    ON jpgmq.assignments TO jpgmq_app;
-
--- Clean up
-GRANT SELECT ON jpgmq.cleanup TO jpgmq_app;
+GRANT SELECT, INSERT, UPDATE ON jpgmq.groups, jpgmq.assignments TO jpgmq_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON jpgmq.members TO jpgmq_app;
 GRANT EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.can_clean, jpgmq.next_rest, jpgmq.rest_delay TO jpgmq_app;
-GRANT EXECUTE ON FUNCTION jpgmq.fold_end, jpgmq.fold, jpgmq.should_turn,
-    jpgmq.next_expiry, jpgmq.expire_prefix TO jpgmq_app;
-GRANT SELECT, UPDATE(compacted_to, forgotten_to, expired_to, waiting_since, live_keys,
-    marker_seen_to, marker_seen_at, fold_error, fold_failures, fold_retry_at) ON jpgmq.floors TO jpgmq_app;
-GRANT UPDATE(segment, segment_start, first_append) ON jpgmq.heads TO jpgmq_app;
-GRANT SELECT, UPDATE(pass_number, rest_until, looked_at, reported_at) ON jpgmq.cleanup_clock TO jpgmq_app;
-GRANT UPDATE(seen_waiting, rest_factor, last_fold, first_segment, write_segment, next_partition, opened_at, next_run,
-    last_attempt, error_since, expiry_due, last_error, failures, blocked_on, blocked_since, attempts, next_phase, fold_partition,
-    marker_partition, age_partition, pass_limit, expiry_limit, idle_minutes, idle_leaf, idle_inserts) ON jpgmq.topics TO jpgmq_app;
-GRANT SELECT, INSERT(topic_id, number), DELETE, UPDATE(closed_at, ends) ON jpgmq.segments TO jpgmq_app;
-
-DO $$
-DECLARE t record;
-BEGIN
-    FOR t IN SELECT id, slots, cleanup_policy FROM jpgmq.topics LOOP
-        IF t.cleanup_policy <> 'DELETE' THEN
-            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON jpgmq.latest_%s TO jpgmq_app', t.id);
-        END IF;
-        EXECUTE format('GRANT INSERT(slot, partition_id, base_offset, last_offset,
-            bytes, keys, vals, headers, key_prints) ON jpgmq.log_%s TO jpgmq_app', t.id);
-        EXECUTE format('GRANT SELECT ON jpgmq.log_%s TO jpgmq_app', t.id);
-        FOR i IN 0..t.slots - 1 LOOP
-            EXECUTE format('GRANT TRUNCATE ON jpgmq.log_%s_%s TO jpgmq_app', t.id, i);
-        END LOOP;
-    END LOOP;
-END $$;
+ALTER DEFAULT PRIVILEGES IN SCHEMA jpgmq GRANT SELECT, INSERT ON TABLES TO jpgmq_app;
 ```
+
+The two procedures run as owner across all topics. A dedicated cleanup
+role needs only schema USAGE and the procedure grant. Omit that grant
+from application roles with `automaticCleanup=false`.
 
 ### A read-only role
 
-This role can use every view and function for [looking inside](looking-inside.md)
-and change nothing. It can read all stored messages. The functions run with
-the rights of their caller. Repeat the DO block for later topics. An
-application that looks inside as well can be granted this role.
+For every [lookup and view](looking-inside.md), run these grants as
+owner at the same point. The role can read every message.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_reader;
 GRANT SELECT ON jpgmq.topics, jpgmq.heads, jpgmq.floors TO jpgmq_reader;
 GRANT SELECT ON jpgmq.topic_overview, jpgmq.partitions, jpgmq.consumer_lag,
     jpgmq.cleanup, jpgmq.compaction TO jpgmq_reader;
-GRANT EXECUTE ON FUNCTION jpgmq.utf8, jpgmq.expand_messages,
-    jpgmq.find_topic, jpgmq.find_key, jpgmq.read_messages,
-    jpgmq.messages_for_key(text, bytea, integer), jpgmq.messages_for_key(text, text, integer),
-    jpgmq.latest_value(text, bytea), jpgmq.latest_value(text, text),
-    jpgmq.message_at, jpgmq.latest_messages, jpgmq.messages_since,
-    jpgmq.offsets_for_times(text, integer[], timestamptz[]),
-    jpgmq.offsets_for_times(text, timestamptz, integer) TO jpgmq_reader;
-
-DO $$
-DECLARE t record;
-BEGIN
-    FOR t IN SELECT id, name, cleanup_policy FROM jpgmq.topics LOOP
-        EXECUTE format('GRANT SELECT ON jpgmq.log_%s, jpgmq.%I TO jpgmq_reader', t.id, CASE WHEN length(t.name)<=54
-            THEN 'messages_'||t.name ELSE 'messages_'||left(t.name,53-length(t.id::text))||'$'||t.id END);
-        IF t.cleanup_policy <> 'DELETE' THEN
-            EXECUTE format('GRANT SELECT ON jpgmq.latest_%s TO jpgmq_reader', t.id);
-        END IF;
-    END LOOP;
-END $$;
+ALTER DEFAULT PRIVILEGES IN SCHEMA jpgmq GRANT SELECT ON TABLES TO jpgmq_reader;
 ```
 
-[Observability](observability.md#the-whole-database) has queries and alerts
-for a monitor.
-
-A monitoring role needs only USAGE on schema jpgmq and SELECT on
-jpgmq.cleanup to check overdue work. The cleanup role also needs this view
-for periodic warnings. Roles limited to publishing or consuming should set
-automaticCleanup to false and arrange a worker with the cleanup grants.
-Repeat topic-specific grants after creating topics. Without a worker
-retention and compaction stop until one returns.
+Default privileges affect only new tables and views. For existing topics,
+grant the same access on their log, partitions, message view and, where
+present, latest table. A [monitor](observability.md#the-whole-database)
+needs only schema USAGE and SELECT on `jpgmq.cleanup`.

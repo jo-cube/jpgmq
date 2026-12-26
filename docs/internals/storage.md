@@ -104,7 +104,7 @@ A worker calls the maintenance procedure in one auto-commit
 statement per step. The candidate scan skips locked topic rows and cycles
 through topic ids. The topic lock serializes the decision. All subordinate
 queries see fresh snapshots. A worker remembers the last topic id
-for fairness and temporarily skips ids refused by the server. It carries
+for fairness. It carries
 no table number or pre-authorized step.
 
 The write segment has no segments entry. Opening inserts an entry for
@@ -216,15 +216,14 @@ over the search window to cover multiple clock corrections.
 
 ## Cleanup scheduling and inspection
 
-Each checkout issues one maintenance statement. A candidate must be due
-and usable by the current role. Check shared metadata privileges once,
-then order due ids and check each candidate's leaves and, for compaction,
-its log and latest table until a topic can be locked. An empty due list
-needs no per-topic probes. If all candidates were refused or locked,
-stop at the first usable grant before deciding on permission backoff.
-A racing permission failure rolls back the step. The worker skips
-that topic locally for four to six minutes. Other roles see no retry
-deadline or error from that refusal.
+Each checkout issues one maintenance statement. Both procedures run as
+the schema owner with `pg_catalog, pg_temp` as their search path. PUBLIC
+has no EXECUTE on either. Topic creation checks ownership in the insert
+statement. For each due candidate the cleaner checks that its log,
+slots and latest table belong to the same owner before touching them.
+An empty due list needs no ownership checks. A missing relation reaches
+the ordinary error path. A caller without EXECUTE waits four to six
+minutes between attempts.
 
 An automatic worker checks the database deadline, takes a topic with
 SKIP LOCKED, then rechecks the deadline while taking the singleton

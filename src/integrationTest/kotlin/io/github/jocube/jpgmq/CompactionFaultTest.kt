@@ -29,7 +29,7 @@ internal class CompactionFaultTest : CompactFixture() {
                     val pid = c.unwrap(org.postgresql.PGConnection::class.java).backendPID
                     s.executeQuery(MANUAL_PASS).use {
                         it.next()
-                        assertEquals(topic.id, it.getLong(1))
+                        assertEquals(topic.id, decodePass(it.getString(1)).id)
                     }
                     if (kill) {
                         assertEquals("t", scalar("SELECT pg_terminate_backend($pid,5000)"))

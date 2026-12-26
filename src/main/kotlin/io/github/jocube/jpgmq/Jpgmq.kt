@@ -63,8 +63,19 @@ public object Jpgmq {
         if (connection.autoCommit) inTransaction(connection, auto = true) { create(it, config) } else create(connection, config)
 
     private fun create(connection: Connection, config: TopicConfig): Topic {
+        val message = "Run createTopic as the owner of schema jpgmq."
         val created = connection.prepareStatement(
-            "INSERT INTO jpgmq.topics ($columns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING $result, $utf8",
+            """
+            WITH owner AS (
+                SELECT nspowner=current_user::pg_catalog.regrole AS allowed
+                FROM pg_catalog.pg_namespace WHERE nspname='jpgmq'
+            ), created AS (
+                INSERT INTO jpgmq.topics ($columns)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM owner WHERE allowed
+                ON CONFLICT (name) DO NOTHING RETURNING id
+            )
+            SELECT $result, $utf8, allowed FROM owner LEFT JOIN created ON true
+            """,
         ).use { statement ->
             statement.setString(1, config.name)
             statement.setInt(2, config.partitions)
@@ -79,8 +90,14 @@ public object Jpgmq {
             statement.setLong(11, config.maxCompactionLag.toMillis())
             statement.setDouble(12, config.minCleanableDirtyRatio)
             statement.setLong(13, config.deleteRetention.toMillis())
-            statement.executeQuery().use { rows ->
-                if (rows.next()) Topic(rows.getLong(1), config, rowLimit(rows.getInt(2)), rows.getBoolean(3)) else null
+            val result = try { statement.executeQuery() } catch (e: SQLException) {
+                if (e.sqlState == "42501") throw SQLException(message, e.sqlState, e)
+                throw e
+            }
+            result.use { rows ->
+                if (!rows.next() || !rows.getBoolean(4)) throw SQLException(message, "42501")
+                val id = rows.getLong(1)
+                if (rows.wasNull()) null else Topic(id, config, rowLimit(rows.getInt(2)), rows.getBoolean(3))
             }
         }
         if (created != null) {

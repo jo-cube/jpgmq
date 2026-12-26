@@ -508,9 +508,9 @@ internal class TelemetryTest : CompactFixture() {
         }
         results.add(scalar("SELECT distance FROM jpgmq.consumer_lag WHERE partition=0"))
         val telemetry = Telemetry.open(api)
-        fun cleanup(pass: () -> CleanupPass) = CleanupSchedule(pass = { _, _, _, _, _, _ -> pass() }, warn = {})
+        fun cleanup(pass: () -> CleanupPass) = CleanupSchedule(pass = { _, _, _, _, _ -> pass() }, warn = {})
             .run(pool, MaintenanceConfig(), telemetry)
-        results.add(cleanup { CleanupPass(7, null, null, 3.0, false, true, 1, "fold 5 events") })
+        results.add(cleanup { CleanupPass(7, null, null, 3.0, true, 1, "fold 5 events") })
         results.add(cleanup { throw SQLException("offline") })
         collect()
         telemetry?.close()
@@ -736,9 +736,9 @@ internal class TelemetryTest : CompactFixture() {
         rotate()
         db.execute("ALTER TABLE $latest ADD CONSTRAINT refuse CHECK (key<>'b')")
         assertEquals("fold 0 state", step(telemetry))
-        telemetry.cleaned(CleanupPass(null, null, null, 0.0, true, false, 1), 1)
+        telemetry.cleanupFailed(java.sql.SQLException("permission", "42501"), 1)
         telemetry.close()
-        assertEquals(mapOf("database fold state" to 1L, "permission_denied look" to 1L), seen.values("jpgmq.cleanup.duration"))
+        assertEquals(mapOf("database fold state" to 1L, "permission_denied attempt" to 1L), seen.values("jpgmq.cleanup.duration"))
         assertTrue(seen.values("jpgmq.cleanup.messages").isEmpty())
     }
 
@@ -749,7 +749,7 @@ internal class TelemetryTest : CompactFixture() {
         db.execute("UPDATE jpgmq.cleanup_clock SET looked_at='-infinity',reported_at='-infinity'")
         val telemetry = Telemetry.open(seen.api)!!
         val warnings = ArrayList<String>()
-        CleanupSchedule(warn = warnings::add, pass = { _, _, _, _, _, _ -> CleanupPass(null, null, null, 0.0, false, true, 1) })
+        CleanupSchedule(warn = warnings::add, pass = { _, _, _, _, _ -> CleanupPass(null, null, null, 0.0, true, 1) })
             .run(source, null, telemetry)
         assertEquals(1, warnings.size)
         assertEquals(mapOf("" to 1L), seen.values("jpgmq.cleanup.overdue_topics"))

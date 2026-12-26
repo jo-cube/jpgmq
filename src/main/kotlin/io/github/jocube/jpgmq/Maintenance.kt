@@ -34,7 +34,6 @@ internal class CleanupPass(
     val waiting: Double?,
     val failure: String?,
     val restMillis: Double,
-    val denied: Boolean,
     val report: Boolean,
     val ticket: Long,
     val done: String? = null,
@@ -46,31 +45,57 @@ internal fun cleanupPass(
     requestTimeout: Duration,
     goalMillis: Int,
     automatic: Boolean = false,
-    refused: Set<Long> = emptySet(),
 ): CleanupPass = TimedSource(source, requestTimeout).borrow { c ->
-    c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, ?::bigint[], NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)").use { s ->
+    c.prepareStatement("CALL jpgmq.maintain(?, ?, ?, NULL)").use { s ->
         s.setLong(1, after)
         s.setInt(2, goalMillis)
         s.setBoolean(3, automatic)
-        s.setString(4, refused.joinToString(prefix = "{", postfix = "}"))
-        s.executeQuery().use { r ->
-            check(r.next()) { "Missing cleanup result. Check the installed schema." }
-            CleanupPass(
-                r.getLong(1).takeUnless { r.wasNull() },
-                r.getDouble(2).takeUnless { r.wasNull() },
-                r.getString(3), r.getDouble(4), r.getBoolean(5), r.getBoolean(6), r.getLong(7),
-                r.getString(8),
-            )
+        s.executeQuery().use { r -> check(r.next()); decodePass(r.getString(1)) }
+    }
+}
+
+// The procedure returns an extensible object of scalar fields. A report is an array of strings.
+internal fun decodePass(text: String): CleanupPass {
+    val fields = mutableMapOf<String, String>()
+    JsonCursor(text).read('{', '}') {
+        val name = string()
+        space()
+        expect(':')
+        space()
+        if (text[i] == '"') fields[name] = string()
+        else {
+            val start = i
+            while (text[i] != ',' && text[i] != '}') i++
+            val value = text.substring(start, i).trim()
+            if (value != "null") fields[name] = value
         }
     }
+    return CleanupPass(fields["id"]?.toLong(), fields["waiting"]?.toDouble(), fields["failure"],
+        fields["rest"]?.toDouble() ?: 0.0, fields["report"].toBoolean(), fields["ticket"]?.toLong() ?: 0, fields["done"])
+}
+
+private fun JsonCursor.space() { while (text.getOrNull(i)?.isWhitespace() == true) i++ }
+
+private inline fun JsonCursor.read(open: Char, close: Char, entry: JsonCursor.() -> Unit) {
+    expect(open)
+    space()
+    if (text[i] != close) while (true) {
+        entry()
+        space()
+        if (text[i] == close) break
+        expect(',')
+        space()
+    }
+    expect(close)
+    check(i == text.length)
 }
 
 internal fun cleanupReport(source: DataSource, timeout: Duration): List<String> =
     TimedSource(source, timeout).borrow { c ->
         c.prepareStatement("CALL jpgmq.cleanup_report(NULL)").use { s ->
             s.executeQuery().use { r ->
-                check(r.next()) { "Missing cleanup result. Check the installed schema." }
-                (r.getArray(1)?.array as? Array<*>)?.map { it.toString() }.orEmpty()
+                check(r.next())
+                buildList { JsonCursor(r.getString(1)).read('[', ']') { add(string()) } }
             }
         }
     }

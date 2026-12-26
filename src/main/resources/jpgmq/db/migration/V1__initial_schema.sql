@@ -696,29 +696,32 @@ BEGIN ATOMIC
       AND last_fold BETWEEN finished-interval '20 seconds' AND finished;
 END;
 
--- Check grants on every physical slot, not just the next one. A missing
--- relation is a storage failure and must still reach the step's error path.
+-- Check every table we can touch, including slots addressed directly by name.
+-- Missing relations still reach the step's error path.
 CREATE FUNCTION jpgmq.can_clean(t jpgmq.topics) RETURNS boolean STABLE LANGUAGE sql
 BEGIN ATOMIC
     SELECT NOT EXISTS (
-        SELECT FROM generate_series(0,t.slots-1) i
-        WHERE has_table_privilege(to_regclass(format('jpgmq.log_%s_%s',t.id,i)), 'TRUNCATE') IS FALSE
-    ) AND (t.cleanup_policy='DELETE' OR (
-        has_table_privilege(to_regclass(format('jpgmq.log_%s',t.id)), 'SELECT') IS NOT FALSE
-        AND NOT EXISTS (
-            SELECT FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) privilege
-            WHERE has_table_privilege(to_regclass(format('jpgmq.latest_%s',t.id)), privilege) IS FALSE
-        )
-    ));
+        SELECT FROM (
+            SELECT format('jpgmq.log_%s_%s',t.id,i) AS rel FROM generate_series(0,t.slots-1) i
+            UNION ALL SELECT format('jpgmq.log_%s',t.id)
+            UNION ALL SELECT format('jpgmq.latest_%s',t.id) WHERE t.cleanup_policy<>'DELETE'
+        ) names JOIN pg_class c ON c.oid=to_regclass(rel)
+        WHERE c.relowner<>current_user::regrole
+    );
 END;
 
 -- The candidate scan is a hint. Recompute every transition after locking the
 -- topic, in fresh snapshots of this volatile function.
 -- CALL avoids compiling even the outer function scan at jit_above_cost=0.
-CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, refused bigint[],
-    OUT worked bigint, OUT waiting numeric, OUT failure text, OUT rest_ms double precision,
-    OUT denied boolean, OUT report boolean, OUT ticket bigint, OUT done text) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+CREATE PROCEDURE jpgmq.maintain(after_id bigint, goal_ms integer, automatic boolean, OUT result json)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
+    waiting numeric;
+    failure text;
+    rest_ms double precision;
+    report boolean;
+    ticket bigint;
+    done text;
     t jpgmq.topics;
     oldest timestamptz;
     leaf text;
@@ -748,7 +751,6 @@ DECLARE
     consecutive integer;
     tick jpgmq.cleanup_clock;
     max_rest constant interval := interval '20 seconds';
-    compact_allowed boolean;
     candidate bigint;
     ends bigint[];
     amount bigint := 0;
@@ -761,39 +763,11 @@ BEGIN
         ticket := tick.pass_number;
         stamp := clock_timestamp();
         IF tick.rest_until>stamp AND tick.rest_until<=stamp+max_rest THEN
-            rest_ms := extract(epoch FROM tick.rest_until-stamp)*1000;
+            result := json_build_object('rest',extract(epoch FROM tick.rest_until-stamp)*1000,'ticket',ticket);
             RETURN;
         END IF;
     END IF;
-    -- Shared metadata grants are constant across topics. Check them once
-    -- before opening a segment that this role could not move or finish.
-    IF NOT (has_column_privilege('jpgmq.segments','topic_id','INSERT')
-        AND has_column_privilege('jpgmq.segments','number','INSERT')
-        AND has_column_privilege('jpgmq.segments','closed_at','UPDATE')
-        AND has_column_privilege('jpgmq.segments','ends','UPDATE')
-        AND has_table_privilege('jpgmq.segments','DELETE')
-        AND NOT EXISTS (SELECT FROM unnest(ARRAY['segment','segment_start','first_append']) col
-            WHERE NOT has_column_privilege('jpgmq.heads',col,'UPDATE'))
-        AND NOT EXISTS (SELECT FROM unnest(ARRAY['first_segment','write_segment','next_partition','opened_at',
-            'next_run','last_attempt','error_since','last_error','failures','blocked_on','blocked_since','attempts']) col
-            WHERE NOT has_column_privilege('jpgmq.topics',col,'UPDATE'))) THEN
-        denied := true;
-        RETURN;
-    END IF;
-    compact_allowed := has_table_privilege('jpgmq.floors','SELECT')
-        AND NOT EXISTS (SELECT FROM unnest(ARRAY['compacted_to','forgotten_to','expired_to','waiting_since',
-            'live_keys','marker_seen_to','marker_seen_at','fold_error','fold_failures','fold_retry_at']) col
-            WHERE NOT has_column_privilege('jpgmq.floors',col,'UPDATE'))
-        AND NOT EXISTS (SELECT FROM unnest(ARRAY['expiry_due','next_phase','fold_partition','marker_partition',
-            'age_partition','pass_limit','expiry_limit','idle_minutes','idle_leaf','idle_inserts',
-            'seen_waiting','rest_factor','last_fold']) col
-            WHERE NOT has_column_privilege('jpgmq.topics',col,'UPDATE'))
-        AND NOT EXISTS (SELECT FROM unnest(ARRAY['jpgmq.fold_end','jpgmq.fold','jpgmq.should_turn',
-            'jpgmq.next_expiry','jpgmq.expire_prefix','jpgmq.next_rest']) fn
-            WHERE NOT has_function_privilege(fn::regproc,'EXECUTE'));
-
-    -- Separate the due scan from the grant probe. The planner may
-    -- otherwise check every leaf before evaluating a cheap schedule hint.
+    -- Probe ownership only for due topics, stopping at the first winner.
     FOR candidate IN
         SELECT x.id FROM jpgmq.topics x
         WHERE CASE WHEN x.cleanup_policy <> 'DELETE' THEN
@@ -811,21 +785,14 @@ BEGIN
         ORDER BY x.id <= after_id, x.id
     LOOP
         SELECT * INTO t FROM jpgmq.topics x
-        WHERE x.id=candidate AND (x.cleanup_policy='DELETE' OR compact_allowed)
-          AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
+        WHERE x.id=candidate AND jpgmq.can_clean(x)
         FOR NO KEY UPDATE SKIP LOCKED;
         EXIT WHEN FOUND;
     END LOOP;
     IF t.id IS NULL THEN
-        -- No due topic means no per-topic checks. If every candidate
-        -- failed, distinguish a locked or idle grant from total denial.
-        denied := FOUND AND NOT EXISTS (
-            SELECT FROM jpgmq.topics x WHERE (x.cleanup_policy='DELETE' OR compact_allowed)
-                AND x.id<>ALL(refused) AND jpgmq.can_clean(x)
-        );
         -- A retry on any topic can fall just after the shared rest.
         -- This hint must never become a database-wide deadline.
-        IF automatic AND NOT denied AND after_id>0 THEN
+        IF automatic AND after_id>0 THEN
             SELECT greatest(1,extract(epoch FROM min(next_run)-clock_timestamp())*1000)
             INTO rest_ms FROM jpgmq.topics
             WHERE next_run>statement_timestamp() AND isfinite(next_run) HAVING count(*)>0;
@@ -836,13 +803,12 @@ BEGIN
         stamp := clock_timestamp();
         PERFORM FROM jpgmq.cleanup_clock
         WHERE rest_until<=stamp OR rest_until>stamp+max_rest FOR UPDATE SKIP LOCKED;
-        IF NOT FOUND THEN RETURN; END IF;
+        IF NOT FOUND THEN result := '{}'::json; RETURN; END IF;
     END IF;
-    worked := t.id;
 
     <<step>>
     BEGIN
-        IF worked IS NULL THEN EXIT step; END IF;
+        IF t.id IS NULL THEN EXIT step; END IF;
         SELECT s.closed_at, s.ends INTO oldest, ends FROM jpgmq.segments s WHERE topic_id=t.id AND number=t.first_segment;
         IF t.cleanup_policy = 'DELETE' AND
             extract(epoch FROM clock_timestamp()-oldest)*1000 >= t.retention_millis THEN
@@ -1082,9 +1048,6 @@ BEGIN
     EXCEPTION WHEN query_canceled OR OTHERS THEN
         IF SQLSTATE='57014' AND t.cleanup_policy='DELETE' THEN RAISE; END IF;
         failure := SQLSTATE || ' ' || SQLERRM;
-        -- A late REVOKE or server-side refusal is local to this role.
-        -- Never write its retry or error into another service's topic.
-        IF SQLSTATE='42501' THEN EXIT step; END IF;
         -- The failed subtransaction has rolled back. Leave other partitions
         -- and expiry runnable. Only a successful fold clears this error.
         IF phase=1 AND attempted IS NOT NULL THEN
@@ -1116,7 +1079,7 @@ BEGIN
 
     -- For metrics: the kind of work, its messages and the topic. A failed step
     -- may not have come to its action. Then the phase tells what it was about.
-    IF worked IS NOT NULL THEN
+    IF t.id IS NOT NULL THEN
         IF failure IS NOT NULL THEN
             amount := 0;
             action := coalesce(action, (ARRAY['open','fold','expire','expire','empty'])[phase+1]);
@@ -1129,13 +1092,13 @@ BEGIN
     -- Explicit workers never wait for or impose a rest. They too can
     -- publish a heartbeat or win the diagnostic interval when it is due.
     SELECT * INTO tick FROM jpgmq.cleanup_clock
-    WHERE (automatic AND worked IS NOT NULL) OR looked_at<=statement_timestamp()-interval '1 minute'
+    WHERE (automatic AND t.id IS NOT NULL) OR looked_at<=statement_timestamp()-interval '1 minute'
        OR looked_at>statement_timestamp()+max_rest
     FOR UPDATE SKIP LOCKED;
     IF FOUND THEN
         stamp := clock_timestamp();
         report := tick.reported_at<=stamp-interval '5 minutes' OR tick.reported_at>stamp+max_rest;
-        IF automatic AND worked IS NOT NULL THEN
+        IF automatic AND t.id IS NOT NULL THEN
             rest_ms := jpgmq.rest_delay(statement_timestamp(),stamp);
             ticket := tick.pass_number+1;
             tick.pass_number := ticket;
@@ -1144,6 +1107,8 @@ BEGIN
         UPDATE jpgmq.cleanup_clock SET looked_at=stamp, pass_number=tick.pass_number,
             reported_at=CASE WHEN report THEN stamp ELSE reported_at END, rest_until=tick.rest_until;
     END IF;
+    result := json_build_object('id',t.id,'waiting',waiting,'failure',failure,'rest',rest_ms,
+                                'report',report,'ticket',ticket,'done',done);
 END
 $$;
 
@@ -1201,14 +1166,17 @@ SELECT name AS topic, cleanup_policy, pending, first_segment, write_segment,
 FROM due;
 
 -- The pass claims the interval. Only after commit may its winner read the view.
-CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics text[]) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+CREATE PROCEDURE jpgmq.cleanup_report(OUT diagnostics json)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 BEGIN
-    SELECT array_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
-        'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on))
+    SELECT coalesce(json_agg(format('%sCleanup for %s needs %s since %s (%s), pending=%s, blocker=%s. Inspect jpgmq.cleanup.',
+        'SQLSTATE ' || last_error || ' - ', topic, work, overdue_since, status, pending, blocked_on)), '[]'::json)
     INTO diagnostics FROM jpgmq.cleanup
     WHERE overdue_since<=statement_timestamp()-interval '5 minutes' OR status='failing';
 END
 $$;
+
+REVOKE EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report FROM PUBLIC;
 
 -- Visible in database clients alongside the objects they describe.
 COMMENT ON TABLE jpgmq.topics IS 'Topic definitions and cleanup state. Read topic_overview for settings and counts.';

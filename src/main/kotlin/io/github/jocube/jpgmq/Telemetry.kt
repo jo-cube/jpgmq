@@ -322,7 +322,6 @@ internal class Telemetry private constructor(private val api: OpenTelemetry, pri
         val done = step.done?.split(' ')
         val topic = done?.get(2)
         val error = when {
-            step.denied -> "permission_denied"
             step.failure != null -> errorType(step.failure.take(5))
             done?.get(1) == "blocked" -> "blocked"
             else -> null

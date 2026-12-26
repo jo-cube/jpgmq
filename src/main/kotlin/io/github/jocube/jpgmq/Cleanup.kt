@@ -167,13 +167,11 @@ internal class CleanupSchedule(
     private val goalMillis: Int = 250,
     private val timeout: Duration = Duration.ofSeconds(2),
     private val clock: () -> Long = System::nanoTime,
-    private val pass: (DataSource, Long, Duration, Int, Boolean, Set<Long>) -> CleanupPass = ::cleanupPass,
+    private val pass: (DataSource, Long, Duration, Int, Boolean) -> CleanupPass = ::cleanupPass,
     private val warn: ((String) -> Unit)? = null,
 ) {
     private var after = 0L
     private var ticket: Long? = null
-    private val refused = mutableMapOf<Long, Long>()
-    private var denied = false
     private var retryAt = clock()
     private var unavailable = false
 
@@ -181,18 +179,14 @@ internal class CleanupSchedule(
 
     fun run(source: DataSource, config: MaintenanceConfig?, telemetry: Telemetry? = null): Long {
         val started = clock()
-        if (denied && retryAt - started > 0) return retryAt - started
+        if (retryAt - started > 0) return retryAt - started
         val limit = config?.requestTimeout ?: timeout
         val idle = config?.interval?.toNanos() ?: jitter(4000, 6000)
         val begun = System.nanoTime()
         try {
-            refused.values.removeIf { started - it >= 0 }
-            val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis,
-                config == null, refused.keys)
+            val step = pass(source, after, limit, config?.passTarget?.toMillis()?.toInt() ?: goalMillis, config == null)
             telemetry?.cleaned(step, System.nanoTime() - begun)
             if (step.report) report(source, limit, telemetry)
-            if (step.denied) return missingRights()
-            denied = false
             unavailable = false
             val delay = (step.restMillis * 1_000_000).toLong()
             if (step.id == null) {
@@ -204,14 +198,16 @@ internal class CleanupSchedule(
             }
             ticket = if (config == null) step.ticket else null
             after = step.id
-            if (step.failure?.startsWith("42501") == true) {
-                refused[after] = clock() + jitter(240000, 360000)
-            }
             return delay
         } catch (error: Exception) {
             if (error is Retired) return idle
             telemetry?.cleanupFailed(error, System.nanoTime() - begun)
-            if (error is SQLException && error.sqlState == "42501") return missingRights(error)
+            if (error is SQLException && error.sqlState == "42501") {
+                warning("Grant EXECUTE on the cleanup procedures or set automaticCleanup=false and run Maintenance separately.", error)
+                val delay = jitter(240000, 360000)
+                retryAt = clock() + delay
+                return delay
+            }
             if (!unavailable) warning("Cleanup unavailable. Will retry.", error)
             unavailable = true
             return idle
@@ -232,14 +228,6 @@ internal class CleanupSchedule(
             telemetry?.reported(null, error, System.nanoTime() - begun)
             warning("Cannot inspect jpgmq.cleanup.", error)
         }
-    }
-
-    private fun missingRights(error: SQLException? = null): Long {
-        if (!denied) warning("Cleanup permission denied. Grant cleanup rights or set automaticCleanup=false and run Maintenance with a privileged pool.", error)
-        denied = true
-        val delay = jitter(240000, 360000)
-        retryAt = clock() + delay
-        return delay
     }
 
     private fun warning(message: String, error: Throwable? = null) = warning(Maintenance::class.java, message, error, warn)

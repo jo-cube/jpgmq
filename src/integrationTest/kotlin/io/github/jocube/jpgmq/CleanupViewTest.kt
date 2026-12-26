@@ -41,7 +41,7 @@ internal class CleanupViewTest : CompactFixture() {
         db.execute("""
             CREATE TABLE restricted (v text CONSTRAINT no_customer CHECK (v IS NULL));
             CREATE FUNCTION reject_row() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN INSERT INTO restricted VALUES ('customer 4711'); RETURN NEW; END $$;
+            BEGIN INSERT INTO public.restricted VALUES ('customer 4711'); RETURN NEW; END $$;
             CREATE TRIGGER reject BEFORE INSERT ON $log FOR EACH ROW EXECUTE FUNCTION reject_row();
             CREATE TRIGGER reject BEFORE INSERT ON $latest FOR EACH ROW EXECUTE FUNCTION reject_row();
             UPDATE jpgmq.cleanup_clock SET looked_at='-infinity', reported_at='-infinity'
@@ -50,7 +50,7 @@ internal class CleanupViewTest : CompactFixture() {
         val cause = assertInstanceOf(PSQLException::class.java, failure.cause)
         assertTrue("customer 4711" in cause.serverErrorMessage!!.detail!!)
         val warnings = mutableListOf<String>()
-        CleanupSchedule(warn = warnings::add, pass = { _, _, _, _, _, _ -> throw cause }).run(source, null)
+        CleanupSchedule(warn = warnings::add, pass = { _, _, _, _, _ -> throw cause }).run(source, null)
         CleanupSchedule(warn = warnings::add).run(source, MaintenanceConfig())
         assertEquals(2, warnings.size)
         assertTrue("state" in warnings.last())

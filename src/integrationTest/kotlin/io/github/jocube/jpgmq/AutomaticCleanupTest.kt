@@ -332,7 +332,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
                 .substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
             if (partial) {
                 db.execute(grants)
-                db.execute("REVOKE TRUNCATE ON jpgmq.log_${topic.id}_1 FROM $role")
+                db.execute("REVOKE EXECUTE ON PROCEDURE jpgmq.maintain FROM $role")
             } else {
                 db.execute("GRANT USAGE ON SCHEMA jpgmq TO $role")
             }
@@ -347,7 +347,7 @@ internal class AutomaticCleanupTest : StorageFixture() {
             clock += delay
             val retry = plan.run(app, null)
             assertEquals(2, app.calls.get())
-            assertTrue(logs.single().contains("automaticCleanup=false"))
+            assertEquals(2, logs.count { "automaticCleanup=false" in it })
             db.execute(grants)
             clock += retry
             plan.run(app, null)

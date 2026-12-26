@@ -11,11 +11,11 @@ internal class CleanupScheduleTest {
     @Test fun `the pass target is independent of cancellation and automatic work rests after each loan`() {
         val pool = PGSimpleDataSource()
         var pause = 12.5
-        val schedule = CleanupSchedule(pass = { _, _, timeout, aim, automatic, _ ->
+        val schedule = CleanupSchedule(pass = { _, _, timeout, aim, automatic ->
             assertEquals(250, aim)
             assertTrue(timeout.toMillis() > aim)
             assertTrue(automatic)
-            CleanupPass(1, null, null, pause, false, false, 1)
+            CleanupPass(1, null, null, pause, false, 1)
         })
         assertEquals(12_500_000L, schedule.run(pool, null))
         pause = 2000.0

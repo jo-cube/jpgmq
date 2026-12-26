@@ -44,15 +44,14 @@ internal fun encodeHeaders(headers: List<Header>, remaining: Int): String? {
     }
 }
 
-// Only the wire grammar written by encodeHeaders. No arbitrary objects, numbers or recursion.
-internal fun decodeHeaders(text: String?): List<Header> {
-    if (text == null) return emptyList()
+// Shared string reader for encoded headers and PostgreSQL's flat cleanup replies.
+internal class JsonCursor(val text: String) {
     var i = 0
-    fun next(): Char = text.getOrNull(i++) ?: throw IllegalArgumentException("Truncated header JSON")
-    fun expect(c: Char) = require(next() == c) { "Malformed header at $i" }
+    fun next(): Char = text.getOrNull(i++) ?: throw IllegalArgumentException("Truncated JSON")
+    fun expect(c: Char) = require(next() == c) { "Malformed JSON at $i" }
     fun hex(): Int {
         val c = next()
-        require(c in '0'..'9' || c in 'a'..'f') { "Invalid hexadecimal digit in header at $i." }
+        require(c in '0'..'9' || c in 'a'..'f') { "Invalid hexadecimal digit at $i." }
         return c.digitToInt(16)
     }
     fun string(): String {
@@ -70,20 +69,34 @@ internal fun decodeHeaders(text: String?): List<Header> {
                     result.append(text, part, i - 1)
                     when (val escaped = next()) {
                         '"', '\\' -> result.append(escaped)
+                        'n' -> result.append('\n')
+                        'r' -> result.append('\r')
+                        't' -> result.append('\t')
+                        'b' -> result.append('\b')
+                        'f' -> result.append('\u000c')
                         'u' -> {
                             expect('0')
                             expect('0')
                             val code = hex() * 16 + hex()
-                            require(code < 32) { "Unexpected header escape at $i." }
+                            require(code < 32) { "Unexpected JSON escape at $i." }
                             result.append(code.toChar())
                         }
-                        else -> throw IllegalArgumentException("Unexpected header escape")
+                        else -> throw IllegalArgumentException("Unexpected JSON escape")
                     }
                     part = i
                 }
             }
         }
     }
+}
+
+// Only the wire grammar written by encodeHeaders. No arbitrary objects, numbers or recursion.
+internal fun decodeHeaders(text: String?): List<Header> {
+    if (text == null) return emptyList()
+    return JsonCursor(text).headers()
+}
+
+private fun JsonCursor.headers(): List<Header> {
     require(Charsets.UTF_8.newEncoder().canEncode(text)) { "Invalid UTF-8 in stored headers." }
     expect('[')
     return buildList {
