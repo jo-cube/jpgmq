@@ -158,7 +158,7 @@ public class Consumer(
     }
 
     /**
-     * Deliver up to [ConsumerConfig.maxPollRecords] in partition order. Zero waits for one attempt, a positive
+     * Deliver up to [ConsumerConfig.Options.maxPollRecords] in partition order. Zero waits for one attempt, a positive
      * timeout may leave a read running. Throws [InterruptedException] or [WakeupException] on cancellation,
      * [SQLException] on database errors including [ExpiredMessagesException] and [DataLossException]. Subscribe
      * first.

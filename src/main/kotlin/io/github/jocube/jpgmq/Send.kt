@@ -13,9 +13,11 @@ import java.util.concurrent.TimeoutException
  * Publisher settings. Buffer limits apply only to send.
  * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
  */
-public class PublisherConfig @JvmOverloads constructor(
-    configure: Configure<Options> = Configure {},
-) {
+public class PublisherConfig private constructor(options: Options) {
+    public constructor() : this(Options())
+    public constructor(configure: Configure<Options> = Configure {}) :
+        this(configure.options(Options()))
+
     /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Instance for this handle. Null selects the global instance at construction. */
@@ -40,32 +42,21 @@ public class PublisherConfig @JvmOverloads constructor(
         public var batchSize: Int = 16 * 1024
     }
 
-    public val automaticCleanup: Boolean
-    public val requestTimeout: Duration
+    internal val automaticCleanup = options.automaticCleanup
+    internal val requestTimeout = options.requestTimeout
     /** Maximum concurrent shared publish statements per partition, including checkout and release. */
-    public val maxInFlightPerPartition: Int
-    public val openTelemetry: OpenTelemetry?
-    public val traceHeaders: Boolean
-    public val linger: Duration
-    public val bufferMemory: Long
-    public val maxBlock: Duration
-    public val maxInFlightRequests: Int
-    public val batchSize: Int
+    internal val maxInFlightPerPartition = options.maxInFlightPerPartition
+    internal val openTelemetry = options.openTelemetry
+    internal val traceHeaders = options.traceHeaders
+    internal val linger = options.linger
+    internal val bufferMemory = options.bufferMemory
+    internal val maxBlock = options.maxBlock
+    internal val maxInFlightRequests = options.maxInFlightRequests
+    internal val batchSize = options.batchSize
 
     init {
-        val options = configure.options(Options())
-        automaticCleanup = options.automaticCleanup
-        openTelemetry = options.openTelemetry
-        traceHeaders = options.traceHeaders
-        requestTimeout = options.requestTimeout
         requestTimeout.requestMillis()
-        maxInFlightPerPartition = options.maxInFlightPerPartition
         require(maxInFlightPerPartition > 0) { "maxInFlightPerPartition must be positive." }
-        linger = options.linger
-        bufferMemory = options.bufferMemory
-        maxBlock = options.maxBlock
-        batchSize = options.batchSize
-        maxInFlightRequests = options.maxInFlightRequests
         require(maxInFlightRequests > 0) { "maxInFlightRequests must be positive." }
         require(bufferMemory > 0) { "bufferMemory must be positive." }
         require(batchSize in 1..MAX_CALL_BYTES) { "batchSize must be between 1 byte and 16 MiB." }

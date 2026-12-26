@@ -5,7 +5,11 @@ import java.sql.Types
 import java.time.Instant
 
 /** A message found by time. Seek to [offset] to continue from there. */
-public data class OffsetAndTimestamp(public val offset: Long, public val timestamp: Instant)
+public class OffsetAndTimestamp(public val offset: Long, public val timestamp: Instant) {
+    override fun equals(other: Any?): Boolean = other is OffsetAndTimestamp && offset == other.offset && timestamp == other.timestamp
+    override fun hashCode(): Int = 31 * offset.hashCode() + timestamp.hashCode()
+    override fun toString(): String = "OffsetAndTimestamp(offset=$offset, timestamp=$timestamp)"
+}
 
 // Stored times have whole microseconds. Round up, or a message stored just
 // before the wanted time would be found. Within these 285 years around 1970

@@ -49,7 +49,8 @@ internal class ConcurrentGroupsTest : StorageFixture() {
     private fun apply(db: Connection, group: String, batch: ConsumerBatch) {
         db.createStatement().use { statement ->
             for (record in batch) {
-                val (t, p) = record.topicPartition
+                val t = record.topic
+                val p = record.partition
                 val k = record.key!!.decodeToString().toInt()
                 val v = record.value?.decodeToString()?.toInt()
                 val o = record.offset

@@ -312,7 +312,7 @@ public class Publisher @JvmOverloads constructor(
     private val executing = mutableMapOf<Topic, SendBatch>()
 
     /**
-     * Snapshot a record and wait at most [PublisherConfig.maxBlock] for buffer space. Admission can throw
+     * Snapshot a record and wait at most [PublisherConfig.Options.maxBlock] for buffer space. Admission can throw
      * [PublicationException] or [PublishInterruptedException]. A sender stores the batch. Check the receipt.
      */
     @Throws(PublicationException::class, PublishInterruptedException::class)

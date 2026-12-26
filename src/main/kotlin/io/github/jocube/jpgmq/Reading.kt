@@ -8,8 +8,10 @@ import java.sql.Types
 import java.time.Instant
 
 /** A zero-based partition. Throws [IllegalArgumentException] outside the topic’s partition range. */
-public data class TopicPartition(public val topic: Topic, public val partition: Int) {
+public class TopicPartition(public val topic: Topic, public val partition: Int) {
     init { require(partition in 0 until topic.config.partitions) { "Invalid partition $partition for $topic." } }
+    override fun equals(other: Any?): Boolean = other is TopicPartition && topic == other.topic && partition == other.partition
+    override fun hashCode(): Int = 31 * topic.hashCode() + partition
     override fun toString(): String = "${topic.config.name} partition $partition"
 }
 

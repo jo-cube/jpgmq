@@ -9,7 +9,11 @@ import javax.sql.DataSource
  * Explicit cleanup settings for the shared worker.
  * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
  */
-public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Options> = Configure {}) {
+public class MaintenanceConfig private constructor(options: Options) {
+    public constructor() : this(Options())
+    public constructor(configure: Configure<Options> = Configure {}) :
+        this(configure.options(Options()))
+
     /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Idle delay between explicit cleanup checks, positive and at most a day. */
@@ -22,17 +26,12 @@ public class MaintenanceConfig @JvmOverloads constructor(configure: Configure<Op
         public var openTelemetry: OpenTelemetry? = null
     }
 
-    public val interval: Duration
-    public val passTarget: Duration
-    public val requestTimeout: Duration
-    public val openTelemetry: OpenTelemetry?
+    internal val interval = options.interval
+    internal val requestTimeout = options.requestTimeout
+    internal val passTarget = options.passTarget ?: Duration.ofMillis(maxOf(1, requestTimeout.requestMillis() / 4).toLong())
+    internal val openTelemetry = options.openTelemetry
 
     init {
-        val options = configure.options(Options())
-        interval = options.interval
-        requestTimeout = options.requestTimeout
-        openTelemetry = options.openTelemetry
-        passTarget = options.passTarget ?: Duration.ofMillis(maxOf(1, requestTimeout.requestMillis() / 4).toLong())
         require(passTarget.requestMillis() <= requestTimeout.requestMillis()) { "passTarget exceeds requestTimeout." }
         require(interval > Duration.ZERO && interval <= Duration.ofDays(1)) { "Use a positive interval up to one day." }
     }

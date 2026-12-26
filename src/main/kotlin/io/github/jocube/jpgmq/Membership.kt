@@ -14,10 +14,11 @@ public enum class AutoOffsetReset { LATEST, EARLIEST }
  * Reader settings for one group. Group names follow topic naming rules.
  * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
  */
-public class ConsumerConfig @JvmOverloads constructor(
-    public val groupId: String,
-    configure: Configure<Options> = Configure {},
-) {
+public class ConsumerConfig private constructor(internal val groupId: String, options: Options) {
+    @JvmOverloads
+    public constructor(groupId: String, configure: Configure<Options> = Configure {}) :
+        this(groupId, configure.options(Options()))
+
     /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Participate in the automatic cleaner shared by this pool. */
@@ -42,28 +43,18 @@ public class ConsumerConfig @JvmOverloads constructor(
 
     internal val heartbeatInterval: Long get() = minOf(sessionTimeout, maxPollInterval).toNanos() / 3
 
-    public val automaticCleanup: Boolean
-    public val requestTimeout: Duration
-    public val autoOffsetReset: AutoOffsetReset
-    public val maxPollRecords: Int
-    public val sessionTimeout: Duration
-    public val maxPollInterval: Duration
-    public val fetchMaxBytes: Int
-    public val fetchMaxWait: Duration
-    public val openTelemetry: OpenTelemetry?
+    internal val automaticCleanup = options.automaticCleanup
+    internal val requestTimeout = options.requestTimeout
+    internal val autoOffsetReset = options.autoOffsetReset
+    internal val maxPollRecords = options.maxPollRecords
+    internal val sessionTimeout = options.sessionTimeout
+    internal val maxPollInterval = options.maxPollInterval
+    internal val fetchMaxBytes = options.fetchMaxBytes
+    internal val fetchMaxWait = options.fetchMaxWait
+    internal val openTelemetry = options.openTelemetry
 
     init {
-        val options = configure.options(Options())
-        automaticCleanup = options.automaticCleanup
-        requestTimeout = options.requestTimeout
-        openTelemetry = options.openTelemetry
         requestTimeout.requestMillis()
-        autoOffsetReset = options.autoOffsetReset
-        maxPollRecords = options.maxPollRecords
-        sessionTimeout = options.sessionTimeout
-        maxPollInterval = options.maxPollInterval
-        fetchMaxWait = options.fetchMaxWait
-        fetchMaxBytes = options.fetchMaxBytes
         require(fetchMaxBytes > 0) { "fetchMaxBytes must be positive." }
         checkName(groupId, "Group ID")
         require(maxPollRecords in 1..MAX_RECORDS) { "maxPollRecords must be between 1 and $MAX_RECORDS." }
