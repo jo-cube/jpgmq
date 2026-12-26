@@ -45,9 +45,9 @@ public class Maintenance @JvmOverloads constructor(
     private val telemetry = Telemetry.open(config.openTelemetry)
     private val handle = cleanup.register(dataSource, config, telemetry)
 
-    /** Stop with the default 30-second wait. */
-    @Throws(TimeoutException::class, InterruptedException::class)
-    override fun close(): Unit = close(Duration.ofSeconds(30))
+    /** Stop with the default 30-second wait. Interruption restores the flag and throws [TimeoutException]. */
+    @Throws(TimeoutException::class)
+    override fun close(): Unit = closeWithDefaultTimeout(::close)
 
     /** Leave cleanup. The last handle waits for the worker. Retry close after [TimeoutException] or [InterruptedException]. */
     @Throws(TimeoutException::class, InterruptedException::class)

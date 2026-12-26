@@ -130,6 +130,34 @@ internal class AutomaticCleanupTest : StorageFixture() {
         }
     }
 
+    @ParameterizedTest @ValueSource(strings = ["publisher", "consumer", "maintenance"])
+    fun `interrupted default close restores the flag and a second close drains the worker`(kind: String) {
+        val pool = Gate(source)
+        val handle = when (kind) {
+            "publisher" -> Publisher(pool)
+            "consumer" -> Consumer(pool, ConsumerConfig("closing")).also { it.subscribe(topic) }
+            else -> Maintenance(pool)
+        }
+        val worker = cleanup.current(pool)!!.thread
+        try {
+            pool.entered.pass()
+            Thread.currentThread().interrupt()
+            val failure = assertThrows(TimeoutException::class.java) { handle.close() }
+            assertTrue(Thread.interrupted())
+            assertInstanceOf(InterruptedException::class.java, failure.cause)
+            assertTrue(worker.isAlive)
+            val type = handle.javaClass
+            assertFalse(InterruptedException::class.java in type.getMethod("close").exceptionTypes)
+            assertTrue(InterruptedException::class.java in type.getMethod("close", Duration::class.java).exceptionTypes)
+        } finally {
+            Thread.interrupted()
+            pool.proceed.countDown()
+            handle.close()
+        }
+        assertFalse(worker.isAlive)
+        source.assertReleased()
+    }
+
     @Test fun `last close joins a borrowed pass before returning the pool`() {
         val pool = Gate(source)
         val publisher = Publisher(pool)

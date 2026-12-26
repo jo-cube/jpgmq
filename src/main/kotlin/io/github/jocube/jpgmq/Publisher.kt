@@ -453,9 +453,9 @@ public class Publisher @JvmOverloads constructor(
         }
     }
 
-    /** Drain and close with the default 30-second wait. */
-    @Throws(TimeoutException::class, InterruptedException::class)
-    public override fun close(): Unit = close(Duration.ofSeconds(30))
+    /** Drain and close with the default 30-second wait. Interruption restores the flag and throws [TimeoutException]. */
+    @Throws(TimeoutException::class)
+    public override fun close(): Unit = closeWithDefaultTimeout(::close)
 
     /**
      * Refuse new work, drain sends and wait for workers and caller transactions to leave this handle.

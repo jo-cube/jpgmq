@@ -8,7 +8,15 @@ import java.sql.SQLException
 import java.sql.Statement
 import java.time.Duration
 import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeoutException
 import javax.sql.DataSource
+
+internal inline fun closeWithDefaultTimeout(close: (Duration) -> Unit) {
+    try { close(Duration.ofSeconds(30)) } catch (error: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw TimeoutException("Interrupted while closing. Call close again.").initCause(error)
+    }
+}
 
 // Even a failed close can hand the session to another borrower. Only repeat logical release.
 @JvmSynthetic

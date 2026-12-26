@@ -503,9 +503,9 @@ public class Consumer(
         return future
     }
 
-    /** Leave without acknowledging unsaved work. Default wait is 30 seconds. */
-    @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
-    override fun close(): Unit = close(Duration.ofSeconds(30))
+    /** Leave without committing. Wait up to 30 seconds. Interruption restores the flag and throws [TimeoutException]. */
+    @Throws(SQLException::class, TimeoutException::class)
+    override fun close(): Unit = closeWithDefaultTimeout(::close)
 
     /**
      * Stop polling, run remaining callbacks on this thread and leave without auto-commit. A deadline cannot preempt

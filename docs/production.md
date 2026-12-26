@@ -113,7 +113,9 @@ Bound retries and reconcile uncertain results.
 
 All handles support `close()` and `close(timeout)`. The default wait is
 30 seconds, also for publisher `flush`. Neither can preempt application
-callbacks on the caller’s thread. On timeout or interruption, retry close
+callbacks on the caller’s thread. An interrupted `close()` restores the thread’s
+interrupt flag and throws `TimeoutException`. The timed overload propagates
+`InterruptedException`. On timeout or interruption, retry close
 before shutting down the pool. A consumer can also report a failed leave.
 See [consumer shutdown](consuming.md#assignment-callbacks) and
 [publisher shutdown](publishing.md#gathering-messages).
