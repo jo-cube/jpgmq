@@ -35,6 +35,11 @@ indentation. Both source sets compile in `just verify`.
 The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.
 Never repair or baseline a mismatch. Add migrations after the first release.
+Start each migration with its own `SET LOCAL search_path = pg_catalog, pg_temp`.
+In client SQL, including generated DDL, qualify built-in calls with `pg_catalog`
+and use exact operand types or `OPERATOR(pg_catalog.*)` (with the relevant
+operator), even for comparisons.
+
 Migrations must let every supported library keep running during a rolling
 upgrade. Add columns with defaults or allow nulls. Preserve names, types,
 meanings and procedure signatures until no supported version needs them.
