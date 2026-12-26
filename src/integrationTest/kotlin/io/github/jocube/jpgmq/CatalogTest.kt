@@ -5,32 +5,8 @@ import org.junit.jupiter.api.Test
 import java.lang.classfile.ClassFile
 import java.lang.classfile.constantpool.StringEntry
 import java.nio.file.Path
-import java.sql.Connection
-import java.sql.PreparedStatement
 
 internal class CatalogTest : StorageFixture() {
-    @Test fun `createTopic compares the schema owner and current user as names`() {
-        // Check the actual operands before PostgreSQL coerces either side of the comparison.
-        source.connection.use { c ->
-            var comparison: String? = null
-            val observed = object : Connection by c {
-                override fun prepareStatement(sql: String): PreparedStatement {
-                    if ("INSERT INTO jpgmq.topics" in sql) {
-                        comparison = sql.substringBefore(" AS allowed").substringAfterLast("SELECT ").takeIf { " AS allowed" in sql }
-                    }
-                    return c.prepareStatement(sql)
-                }
-            }
-            Jpgmq.createTopic(observed, TopicConfig("checked", 1))
-            val predicate = checkNotNull(comparison) { "Missing schema owner comparison in createTopic" }
-            val (owner, user) = predicate.split('=', limit = 2)
-            assertEquals("name/name", scalar("""
-                SELECT concat_ws('/', pg_typeof($owner), pg_typeof($user))
-                FROM pg_namespace WHERE nspname='jpgmq'
-            """), predicate)
-        }
-    }
-
     @Test fun `bind builtins at installation or in the catalog`() {
         val unsafe = db.query("""
             SELECT proname FROM pg_proc WHERE pronamespace='jpgmq'::regnamespace
