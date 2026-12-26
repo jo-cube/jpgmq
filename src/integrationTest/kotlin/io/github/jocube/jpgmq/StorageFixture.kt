@@ -6,6 +6,13 @@ import org.junit.jupiter.api.Timeout
 import java.sql.Connection
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+internal fun faultSeed(): Long = when (val value = System.getenv("JPGMQ_FAULT_SEED")) {
+    null -> 29L
+    "random" -> Random.nextLong()
+    else -> value.toLong()
+}
 
 @Timeout(35)
 internal abstract class StorageFixture {

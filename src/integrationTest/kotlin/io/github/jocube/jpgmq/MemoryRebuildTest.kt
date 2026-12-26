@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 internal class MemoryRebuildTest : StorageFixture() {
-    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
+    private val seed = faultSeed()
     private val owners = ConcurrentHashMap<TopicPartition, Replica>()
     private val claims = AtomicInteger()
     private val handovers = AtomicInteger()

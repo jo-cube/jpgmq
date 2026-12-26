@@ -15,7 +15,7 @@ import kotlin.random.Random
 
 /** Random lookups while publishers, cleaners and faults change everything they read. */
 internal class LookupTrafficTest : StorageFixture() {
-    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
+    private val seed = faultSeed()
     private val answered = AtomicInteger()
     private val explained = AtomicInteger()
 

@@ -108,8 +108,8 @@ internal class TimeSearchTest : CompactFixture() {
 
     @ParameterizedTest @EnumSource(CleanupPolicy::class)
     fun `after the clock was set back each answer is a crossing and an earlier time misses nothing`(policy: CleanupPolicy) {
-        val seed = Random.nextLong()
-        println("time seed=$seed")
+        val seed = faultSeed()
+        println("time $policy seed=$seed")
         val random = Random(seed)
         topic = create(TopicConfig("t", 2) { cleanupPolicy = policy; segments = 3 })
         journal(listOf(topic))

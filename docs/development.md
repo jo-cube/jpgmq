@@ -24,6 +24,12 @@ Integration tests run classes in separate JVMs, one per two host
 processors up to three. Each JVM runs one test at a time. Use
 `--max-workers=1` to reproduce a failure with a single JVM.
 
+The concurrent group, mixed traffic, lookup traffic, memory rebuild and
+clock rollback tests use seed 29 by default. Set `JPGMQ_FAULT_SEED=random`
+to draw a fresh seed per case. Repeat a case with its printed number, for
+example `JPGMQ_FAULT_SEED=42 ./gradlew integrationTest --tests '*MixedTrafficTest'`.
+The seed controls the random choices. Thread scheduling can still vary.
+
 To repeat a consumer state failure on the disposable stack, run
 `./gradlew --offline integrationTest --tests '*ConsumerStateTest' -PconsumerSeeds=29`.
 Use comma-separated integer seeds to extend the run. Each runs all six

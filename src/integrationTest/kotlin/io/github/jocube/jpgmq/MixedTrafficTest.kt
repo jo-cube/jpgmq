@@ -24,7 +24,7 @@ internal class MixedTrafficTest : StorageFixture() {
     private val rollbacks = AtomicInteger()
     private class Rollback : RuntimeException()
 
-    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
+    private val seed = faultSeed()
 
     @Test @Timeout(28)
     fun `every stored offset has one committed effect or an explicit gap under competition`() {

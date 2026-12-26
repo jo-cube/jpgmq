@@ -16,7 +16,7 @@ import javax.sql.DataSource
 import kotlin.random.Random
 
 internal class ConcurrentGroupsTest : StorageFixture() {
-    private val seed = System.getenv("JPGMQ_FAULT_SEED")?.toLong() ?: Random.nextLong()
+    private val seed = faultSeed()
     private val claims = AtomicInteger()
     private val handovers = AtomicInteger()
     private val killed = AtomicInteger()
@@ -103,7 +103,7 @@ internal class ConcurrentGroupsTest : StorageFixture() {
 
     @Test @Timeout(55)
     fun `simultaneous readers survive deaths lost replies killed sessions and changing subscriptions`() {
-        println("mixed seed=$seed")
+        println("groups seed=$seed")
         db.execute("""
             CREATE TABLE journal(t bigint,p int,o bigint,k int,v int,PRIMARY KEY(t,p,o));
             CREATE TABLE state(g text,t bigint,p int,k int,o bigint,v int,PRIMARY KEY(g,t,p,k));
