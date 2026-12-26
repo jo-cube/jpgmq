@@ -1,6 +1,7 @@
 package io.github.jocube.jpgmq
 
 import java.sql.Connection
+import java.sql.SQLException
 import java.sql.Types
 import java.time.Instant
 
@@ -37,7 +38,7 @@ internal fun searchTimes(c: Connection, wanted: Map<TopicPartition, Instant>): M
                     val p = TopicPartition(topics.getValue(rows.getString(1)), rows.getInt(2))
                     put(p, rows.getTimestamp(4)?.let { OffsetAndTimestamp(rows.getLong(3), it.toInstant()) })
                 }
-                check(size == partitions.size) { "Missing head or standby server." }
+                if (size != partitions.size) throw SQLException("Missing head or standby server.")
             }
         }
     }

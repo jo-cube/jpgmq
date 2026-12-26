@@ -171,7 +171,7 @@ elsewhere can change hands without invalidating that work.
 | `DataLossException` | The requested position exceeds the head. Check your seek target, failover and authoritative history before proceeding. |
 | `CommitException` with `WriteOutcome.NOT_COMMITTED` | Discard outstanding batches and poll again. Includes a confirmed cancellation of the position update. |
 | `CommitException` with `WriteOutcome.UNKNOWN` | Reconcile effects before replay. Poll resolves pending writes before delivery. A successor reaching the target cannot prove who committed. |
-| Other `SQLException` | Inspect SQLSTATE, connectivity, pool deadlines and grants before retrying. |
+| Other `SQLException` | Includes standby reads, wrong isolation and repeated membership changes. Inspect SQLSTATE, connectivity, pool deadlines and grants before retrying. |
 | Invalid arguments or concurrent use | Correct the caller. Use only assigned partitions for position, lag, pause and seek. |
 
 On DELETE finish and save earlier outstanding batches in order before

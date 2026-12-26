@@ -196,7 +196,7 @@ internal enum class Boundary {
                     put(p, rows.getLong(3))
                     check(!rows.wasNull()) { "Missing floor for $p." }
                 }
-                check(size == partitions.size) { "Missing head or standby server." }
+                if (size != partitions.size) throw SQLException("Missing head or standby server.")
             }
         }
     }

@@ -2,6 +2,7 @@ package io.github.jocube.jpgmq
 
 import io.opentelemetry.api.OpenTelemetry
 import java.sql.Connection
+import java.sql.SQLException
 import java.sql.Types
 import java.time.Duration
 import java.util.UUID
@@ -178,7 +179,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         it.executeQuery().use rows@{ r ->
             if (!r.next()) return@rows null
             val level = r.getString(2)
-            check(level == "read committed") { "Consumer groups require READ COMMITTED. Found ${level.uppercase()}." }
+            if (level != "read committed") throw SQLException("Consumer groups require READ COMMITTED. Found ${level.uppercase()}.")
             r.getLong(1)
         }
     }

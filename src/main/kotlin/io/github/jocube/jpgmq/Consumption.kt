@@ -430,7 +430,7 @@ internal class Consumption(
             if (chunk === heads && limit > 0 && poll.releasing.isEmpty() && notice() == null && nextGroup() !== heads) return@repeat
             return
         }
-        error("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
+        throw SQLException("Membership changed repeatedly. Retry poll and check the lease and pool timeouts.")
     }
 
     // This is still a private page. Delivery and acknowledgement move separate boundaries.

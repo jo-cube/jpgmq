@@ -120,8 +120,8 @@ internal fun readPage(
         // interpreting a null retry flag as loss of membership.
         check(rows.next())
         rows.getString(if (heads) 7 else 14)?.let { reason ->
-            check(reason != "standby") { "Poll requires the primary. Connected to a standby." }
-            error("Poll requires READ COMMITTED. Found ${reason.uppercase()}.")
+            if (reason == "standby") throw SQLException("Poll requires the primary. Connected to a standby.")
+            throw SQLException("Poll requires READ COMMITTED. Found ${reason.uppercase()}.")
         }
         val page = Page()
         page.rebalance = rows.getBoolean(1)

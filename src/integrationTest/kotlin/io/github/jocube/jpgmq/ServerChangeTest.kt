@@ -6,7 +6,9 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.SQLException
 import java.time.Duration.ZERO
+import java.time.Instant
 import javax.sql.DataSource
 
 internal class CompactServerChangeTest : ServerChangeTest() {
@@ -187,25 +189,59 @@ internal open class ServerChangeTest : StorageFixture() {
         }
     }
 
-    @Test fun `a standby cannot retire the membership on the primary`() {
-        val pool = object : DataSource by source {
-            var standby = false
-            override fun getConnection(): Connection {
-                val c = source.connection
-                if (!standby) return c
-                return object : Connection by c {
-                    override fun prepareStatement(sql: String): PreparedStatement =
-                        c.prepareStatement(sql.replace("pg_is_in_recovery()", "true"))
-                }
+    private inner class ChangedServer : DataSource by source {
+        var standby = false
+        var churn = false
+        override fun getConnection(): Connection {
+            val c = source.connection
+            return object : Connection by c {
+                override fun prepareStatement(sql: String): PreparedStatement = c.prepareStatement(when {
+                    standby -> sql.replace("pg_is_in_recovery()", "true")
+                    churn -> sql.replace("m.server_started=pg_postmaster_start_time()", "false")
+                    else -> sql
+                })
             }
         }
+    }
+
+    @Test fun `repeated membership changes can be retried on the same consumer`() {
+        val pool = ChangedServer()
+        publish()
+        consumer(pool).use { c ->
+            pool.churn = true
+            val failure = assertThrows(SQLException::class.java) { c.poll(ZERO) }
+            assertTrue("repeatedly" in failure.message!!)
+            pool.churn = false
+            assertEquals(0L, c.poll(ZERO).single().offset)
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["beginning", "end", "time"])
+    fun `standby offset queries can be retried on the primary`(query: String) {
+        val pool = ChangedServer()
+        consumer(pool).use { c ->
+            fun lookup() = when (query) {
+                "beginning" -> c.beginningOffsets(listOf(first))
+                "end" -> c.endOffsets(listOf(first))
+                else -> c.offsetsForTimes(mapOf(first to Instant.EPOCH))
+            }
+            pool.standby = true
+            val failure = assertThrows(SQLException::class.java) { lookup() }
+            assertTrue("standby" in failure.message!!)
+            pool.standby = false
+            assertEquals(setOf(first), lookup().keys)
+        }
+    }
+
+    @Test fun `a standby cannot retire the membership on the primary`() {
+        val pool = ChangedServer()
         publish()
         Consumer(pool, config).use { c ->
             c.subscribe(topic, listener)
             val batch = c.poll(ZERO)
             changeServer()
             pool.standby = true
-            val failure = assertThrows(IllegalStateException::class.java) { c.poll(ZERO) }
+            val failure = assertThrows(SQLException::class.java) { c.poll(ZERO) }
             assertTrue("primary" in failure.message!!)
             pool.standby = false
             db.execute("UPDATE jpgmq.members SET server_started=pg_postmaster_start_time()")
