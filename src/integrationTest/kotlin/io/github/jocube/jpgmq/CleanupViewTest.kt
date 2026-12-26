@@ -127,6 +127,22 @@ internal class CleanupViewTest : CompactFixture() {
         assertEquals("", scalar("SELECT coalesce(last_error,'') FROM jpgmq.cleanup WHERE topic='state'"))
     }
 
+    @Test fun `cleanup and warnings show the three highest priority errors and count the rest`() {
+        topic = create(TopicConfig("wide", 1000) { cleanupPolicy = CleanupPolicy.COMPACT })
+        db.execute("""
+            UPDATE jpgmq.floors SET fold_retry_at=now()+interval '1 hour',
+                fold_error=CASE WHEN partition_id=0 THEN '57014 cancelled' ELSE 'P0001 part '||partition_id END,
+                fold_failures=CASE WHEN partition_id=0 THEN 10 ELSE greatest(1,9-partition_id) END
+            WHERE topic_id=${topic.id};
+            UPDATE jpgmq.topics SET last_error='previous', next_run='-infinity' WHERE id=${topic.id}
+        """)
+        assertEquals(topic.id, maintain(source))
+        val summary = "P0001 part 1 | P0001 part 2 | P0001 part 3 | 997 more"
+        assertEquals(summary, scalar("SELECT last_error FROM $catalog"))
+        assertEquals("10", scalar("SELECT failures FROM $catalog"))
+        assertTrue(cleanupReport(source, DEFAULT_REQUEST_TIMEOUT).single().startsWith("SQLSTATE $summary - "))
+    }
+
     @Test fun `a real fold error marks failing immediately even if another partition timed out`() {
         topic = create(TopicConfig("two", 2) { cleanupPolicy = CleanupPolicy.COMPACT })
         put(*Array(16) { item("k$it") })

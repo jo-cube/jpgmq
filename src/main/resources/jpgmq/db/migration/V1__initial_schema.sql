@@ -1117,13 +1117,17 @@ BEGIN
 
     IF failure IS NOT NULL OR (t.cleanup_policy<>'DELETE' AND t.last_error IS NOT NULL) THEN
         -- Keep real errors ahead of cancellations. Counts are per failing job.
-        SELECT string_agg(msg,' | ' ORDER BY msg LIKE '57014 %', n DESC, msg), max(n)
-        INTO problem,consecutive FROM (
+        WITH faults AS (
             SELECT fold_error AS msg, fold_failures AS n FROM jpgmq.floors
             WHERE topic_id=t.id AND fold_error IS NOT NULL
             UNION ALL SELECT e.message,e.attempts FROM unnest(pending_retries) e
             UNION ALL SELECT step_error,least(t.failures+1,10) WHERE step_error IS NOT NULL
-        ) faults;
+        ), ranked AS (
+            SELECT *, row_number() OVER (ORDER BY msg LIKE '57014 %', n DESC, msg) AS pos FROM faults
+        )
+        SELECT string_agg(msg,' | ' ORDER BY pos) FILTER (WHERE pos<=3) ||
+               CASE WHEN count(*)>3 THEN format(' | %s more',count(*)-3) ELSE '' END, max(n)
+        INTO problem,consecutive FROM ranked;
         UPDATE jpgmq.topics SET retries=pending_retries, last_error=problem, failures=coalesce(consecutive,0),
             error_since=CASE WHEN problem IS NOT NULL THEN coalesce(t.error_since,clock_timestamp()) END
         WHERE id=t.id;

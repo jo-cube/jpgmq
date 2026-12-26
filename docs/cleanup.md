@@ -140,7 +140,8 @@ A cancelled fold rolls back, halves its work limit and retries after
 backoff on that partition. If the floor is locked, the worker records
 the retry on the topic.
 
-`last_error` lists outstanding errors, with non-cancellation errors first.
+`last_error` shows up to three outstanding errors and counts the rest.
+Non-cancellation errors come first, then the most repeated errors within each group.
 A cancelled retry leaves the original error visible. One or two cancellations
 (`57014`) of the same work appear here without a warning. A third consecutive
 cancellation or any other error marks the topic `failing` immediately. Check
