@@ -22,6 +22,8 @@ repositories {
 kotlin {
     jvmToolchain(25)
     explicitApi()
+    @OptIn(org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation::class)
+    abiValidation()
     compilerOptions {
         jvmTarget = JvmTarget.JVM_25
         allWarningsAsErrors = true

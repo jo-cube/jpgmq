@@ -36,6 +36,8 @@ The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
 Check fresh initialization, concurrent startup, rollback and validation failures.
 Never repair or baseline a mismatch. Add migrations after the first release.
 Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
+`check` compares the public JVM signatures with `api/jpgmq.api`. For an intentional
+change, run `./gradlew updateKotlinAbi` and review the diff.
 
 ## Local distribution
 
