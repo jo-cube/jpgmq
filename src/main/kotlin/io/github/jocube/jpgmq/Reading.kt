@@ -15,7 +15,6 @@ internal data class Cursor(
     var fetched: Long = saved,
     var folded: Long = 0,
     var target: Long? = null,
-    var restarts: Long = 0,
     var skipTo: Long = 0,
     var head: Long = 0,
     var suppressed: Boolean = false,
@@ -81,9 +80,9 @@ internal fun readPage(
                 val number = rows.getInt(2)
                 if (rows.wasNull()) continue
                 val p = TopicPartition(member.topics.getValue(rows.getLong(6)), number)
-                if (rows.getBoolean(11)) page.announced.add(p)
+                if (rows.getBoolean(10)) page.announced.add(p)
                 page.positions[p] = Cursor(rows.getLong(3), rows.getLong(4), head = rows.getLong(5),
-                    folded = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() }, restarts = rows.getLong(10))
+                    folded = rows.getLong(8), target = rows.getLong(9).takeUnless { rows.wasNull() })
             } while (rows.next())
         } else {
             val single = if (member.topics.size == 1) group.topics.single() else null

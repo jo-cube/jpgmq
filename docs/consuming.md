@@ -255,8 +255,10 @@ is invalid. Pass a nonempty `assignment()` to select all assigned partitions.
 `seek(p, offset)` sets a nonnegative next offset.
 `seekToBeginning` and `seekToEnd` sample and save the retention floor or
 exclusive head for one assigned partition or a nonempty collection. Each
-distinct partition moves once, atomically. The block form of
-`seekToBeginning` runs once under the commit block rules above.
+distinct partition advances its generation once in the same atomic write,
+even at an unchanged offset. This lets recovery identify a stored seek
+after a lost reply. The block form of `seekToBeginning` runs once under
+the commit block rules above.
 
 ## Pausing partitions
 

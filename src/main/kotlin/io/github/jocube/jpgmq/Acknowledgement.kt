@@ -4,11 +4,10 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.sql.Types
-import java.util.UUID
 
-internal data class Move(val partition: TopicPartition, val generation: Long, val saved: Long, val target: Long, val restarts: Long = 0)
+internal data class Move(val partition: TopicPartition, val generation: Long, val saved: Long, val target: Long)
 
-internal data class Saved(val position: Long, val restarts: Long, val eligible: Boolean, val receipt: UUID?)
+internal data class Saved(val position: Long, val generation: Long)
 
 internal class Change(
     val member: Member,
@@ -18,17 +17,6 @@ internal class Change(
 ) {
     val announced = mutableSetOf<TopicPartition>()
     val targets = if (boundary == null) null else mutableMapOf<TopicPartition, Long>()
-    // A compacted restart has a known previous counter. Time topics do
-    // not send one, and seeking to the end must not count as a restart.
-    private val receipt = if (boundary == Boundary.END ||
-        boundary == Boundary.BEGINNING && moves.any { !it.partition.topic.compacted }) UUID.randomUUID() else null
-
-    fun stored(move: Move, seen: Saved): Boolean = when {
-        boundary == Boundary.BEGINNING && move.partition.topic.compacted -> seen.restarts == move.restarts + 1
-        boundary != null -> seen.receipt == receipt
-        seek && move.partition.topic.compacted -> !seen.eligible && seen.position == move.target
-        else -> seen.position == move.target
-    }
 
     fun partitions(): String = moves.joinToString(limit = 16) { it.partition.toString() }
 
@@ -58,7 +46,7 @@ internal class Change(
         WITH wanted AS MATERIALIZED (
             $wanted
         ), held AS MATERIALIZED (
-            SELECT a.group_id,a.topic_id,a.partition_id,a.generation,a.position,a.restarts,a.eligible,w.g,w.k,w.target
+            SELECT a.group_id,a.topic_id,a.partition_id,a.generation,a.position,w.g,w.k,w.target
             FROM jpgmq.assignments a JOIN wanted w ON a.topic_id=w.t AND a.partition_id=w.p
             WHERE (a.group_id,a.member_id)=($currentMember)
             ORDER BY a.topic_id,a.partition_id FOR NO KEY UPDATE OF a
@@ -89,14 +77,14 @@ internal class Change(
             (position,start_floor,start_target,eligible,restarts) = (
                 SELECT ${boundary.offset(moves.map { it.partition })},f.compacted_to,
                        CASE WHEN f.topic_id IS NOT NULL THEN n.next_offset END,
-                       CASE WHEN f.topic_id IS NOT NULL THEN true END,coalesce(h.restarts,0)+1
+                       CASE WHEN f.topic_id IS NOT NULL THEN true END,coalesce(a.restarts,0)+1
                 FROM jpgmq.heads n LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
                 WHERE n.topic_id=h.topic_id AND n.partition_id=h.partition_id
-            )${if (receipt != null) ",boundary_seek=?" else ""}
+            )
         """
         boundary == Boundary.END -> """
             position=(SELECT next_offset FROM jpgmq.heads WHERE topic_id=h.topic_id AND partition_id=h.partition_id),
-            eligible=CASE WHEN h.eligible IS NOT NULL THEN false END,boundary_seek=?
+            eligible=CASE WHEN a.eligible IS NOT NULL THEN false END
         """
         seek && moves.first().partition.topic.compacted -> "position=h.target,eligible=false"
         else -> "position=h.target"
@@ -108,7 +96,7 @@ internal class Change(
             FROM held WHERE generation=g AND position=k
                 ${if (transaction == null) "" else "AND pg_catalog.pg_current_xact_id_if_assigned()=?::pg_catalog.xid8"}
         ), moved AS (
-            UPDATE jpgmq.assignments a SET $update
+            UPDATE jpgmq.assignments a SET $update${if (seek) ",generation=h.g+1" else ""}
             FROM held h,valid v WHERE $key AND v.ok RETURNING ${if (boundary != null) "a.position,a.topic_id,a.partition_id" else "1"}
         )
         SELECT ${if (boundary != null) "position,topic_id,partition_id" else "pg_catalog.count(*),NULL::bigint,NULL::int"} FROM moved
@@ -118,7 +106,6 @@ internal class Change(
     """).use { s ->
         var param = 8
         if (transaction != null) s.setString(param++, transaction)
-        if (receipt != null) s.setObject(param++, receipt)
         s.setLong(param++, member.group)
         s.setObject(param, member.id)
         // Only a rejection during execution proves the auto-commit write failed.
@@ -142,20 +129,22 @@ internal class Change(
         }
     }
 
-    // The locked versions, including changes committed after our snapshot, decide.
-    // Write a fixed successor. A delayed repeat must never increment it again.
+    // A seek already advanced g if it was stored. Fence both outcomes
+    // beyond g+1, preserving the distinction even on a repeated recovery.
+    private val fence get() = if (seek)
+        "CASE WHEN h.generation<=h.g+1 THEN h.generation+2 ELSE h.generation END" else "h.g+1"
+
     fun recover(c: Connection): Map<TopicPartition, Saved> = statement(c, """
         $input
-        UPDATE jpgmq.assignments a SET generation=h.g+1
-        FROM held h WHERE $key AND h.generation IN (h.g,h.g+1)
-        RETURNING a.partition_id,a.position,a.restarts,a.eligible,a.topic_id,a.boundary_seek
+        UPDATE jpgmq.assignments a SET generation=$fence
+        FROM held h WHERE $key AND h.generation BETWEEN h.g AND h.g+${if (seek) 3 else 1}
+        RETURNING a.topic_id,a.partition_id,a.position,a.generation
     """).use { s ->
         s.executeQuery().use { r ->
-            val topics = moves.associateBy { it.partition.topic.id }
             buildMap {
                 while (r.next()) {
-                    val topic = topics.getValue(r.getLong(5)).partition.topic
-                    put(TopicPartition(topic, r.getInt(1)), Saved(r.getLong(2), r.getLong(3), r.getBoolean(4), r.getObject(6, UUID::class.java)))
+                    val p = TopicPartition(member.topics.getValue(r.getLong(1)), r.getInt(2))
+                    put(p, Saved(r.getLong(3), r.getLong(4)))
                 }
             }
         }

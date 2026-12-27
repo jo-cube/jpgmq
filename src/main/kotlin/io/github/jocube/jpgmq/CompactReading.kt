@@ -32,7 +32,6 @@ internal fun decodePage(
             if (topic.compacted) {
                 cursor.folded = getLong(16)
                 cursor.target = getLong(17).takeUnless { wasNull() }
-                cursor.restarts = getLong(18)
             }
             if (getInt(7) == -4) {
                 page.announced.add(p)
@@ -41,14 +40,14 @@ internal fun decodePage(
             if (group.index(p) == null || start < 0) continue
             if (start > cursor.head) page.loss = DataLossException(groupId, p, start, cursor.head)
             if (topic.compacted) {
-                val forgotten = getLong(19)
-                val expired = getLong(20)
-                if (expired > start || forgotten > maxOf(start, getLong(21))) {
+                val forgotten = getLong(18)
+                val expired = getLong(19)
+                if (expired > start || forgotten > maxOf(start, getLong(20))) {
                     page.expired = ExpiredMessagesException(groupId, p, start, maxOf(expired, forgotten))
                     stopped = true
                 }
                 if (limit == 0) continue
-                tail = getLong(22).let { if (wasNull()) -1 else it }
+                tail = getLong(21).let { if (wasNull()) -1 else it }
                 if (start > tail && start < cursor.folded) {
                     cursor.fetched = cursor.folded
                     cursor.skipTo = cursor.folded
@@ -78,8 +77,8 @@ internal fun decodePage(
         val batch = records ?: ArrayDeque<ConsumerRecord>().also { records = it; page.records.add(it) }
         if (slot == -1) {
             check(end < cursor.folded && end <= tail) { "Invalid retained offset $end for $p" }
-            batch.add(ConsumerRecord(p, end, getTimestamp(23).toInstant(), getBytes(24),
-                getBytes(25), getString(26)))
+            batch.add(ConsumerRecord(p, end, getTimestamp(22).toInstant(), getBytes(23),
+                getBytes(24), getString(25)))
             cursor.fetched = if (end == tail) cursor.folded else end + 1
         } else {
             check(base == next || base < next && next == start) { "Overlapping log rows in $p at $base" }

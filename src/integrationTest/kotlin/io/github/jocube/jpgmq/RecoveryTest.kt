@@ -31,8 +31,33 @@ internal open class RecoveryTest : StorageFixture() {
             assertEquals("2/2", state())
             faults.loseWrite = true
             c.seek(TopicPartition(topic, 0), 4)
-            assertEquals("3/4", state())
+            assertEquals("5/4", state())
             assertEquals(4L, c.poll(ZERO).single().offset)
+        }
+    }
+
+    @Test fun `an unchanged seek distinguishes both outcomes even after losing the first recovery reply`() {
+        val faults = LostReplies(source)
+        consumer(faults).use { c ->
+            c.poll(ZERO)
+            val ps = subscription.map { TopicPartition(it, 1) }
+            fun generations() = db.query("SELECT generation FROM jpgmq.assignments WHERE partition_id=1 ORDER BY topic_id").map(String::toLong)
+            val seeks = mutableListOf<() -> Unit>({ c.seekToBeginning(ps) }, { c.seekToEnd(ps) })
+            if (!multiple) seeks.add { c.seek(ps.single(), 0) }
+            for (seek in seeks) for (store in listOf(false, true)) for (lost in 0..1) {
+                val before = generations()
+                faults.loseWrite = true
+                faults.store = store
+                faults.recoveries = lost
+                if (store && lost == 0) assertDoesNotThrow { seek() }
+                else assertEquals(if (lost == 1) WriteOutcome.UNKNOWN else WriteOutcome.NOT_COMMITTED,
+                    assertThrows(CommitException::class.java, seek).outcome)
+                val expected = before.map { it + if (store) 3 else 2 }
+                assertEquals(expected, generations())
+                c.poll(ZERO)
+                assertEquals(expected, generations())
+                assertTrue(ps.all { c.position(it) == 0L })
+            }
         }
     }
 
@@ -111,13 +136,21 @@ internal open class RecoveryTest : StorageFixture() {
 
     @Test fun `a disconnected commit or seek arriving after recovery cannot overwrite K`() {
         publish(4)
-        for (seek in listOf(false, true)) {
+        for (kind in listOf("commit", "offset", "begin", "end")) {
             val faults = Delayed(source)
-            consumer(faults, "g-$seek", 1).use { c ->
+            consumer(faults, "g-$kind", 1).use { c ->
                 val a = c.poll(ZERO)
-                faults.delay = "SET position=h.target"
-                val failure = delayed(faults) { if (seek) c.seek(TopicPartition(topic, 0), 3) else c.commit(a) }
+                faults.delay = "FROM held h,valid v"
+                val failure = delayed(faults) {
+                    when (kind) {
+                        "commit" -> c.commit(a)
+                        "offset" -> c.seek(TopicPartition(topic, 0), 3)
+                        "begin" -> c.seekToBeginning(c.assignment())
+                        "end" -> c.seekToEnd(c.assignment())
+                    }
+                }
                 assertEquals(WriteOutcome.NOT_COMMITTED, failure.outcome)
+                assertEquals("0", scalar("SELECT coalesce(sum(restarts),0) FROM jpgmq.assignments"))
                 assertThrows(CommitException::class.java) { c.commit(a) }
                 assertEquals(0L, c.poll(ZERO).single().offset)
                 c.commit()
@@ -127,10 +160,11 @@ internal open class RecoveryTest : StorageFixture() {
 
     @Test fun `first recovery can arrive after a second and new work`() {
         publish(3)
-        val faults = Delayed(source)
+        val replies = LostReplies(source)
+        val faults = Delayed(replies)
         consumer(faults, limit = 1).use { c ->
             val a = c.poll(ZERO)
-            faults.loseWrite = true
+            replies.loseWrite = true
             faults.delay = "SET generation=h.g+1"
             delayed(faults, beforeRelease = {
                 assertEquals(1L, c.poll(ZERO).single().offset)
@@ -162,22 +196,25 @@ internal open class RecoveryTest : StorageFixture() {
 
 internal class LostReplies(source: DataSource) : Intercept(source) {
     var loseWrite = false
+    var store = true
     var recoveries = 0
     var beforeRecovery = {}
     override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
         val sql = statement.toString()
-        val recovery = "SET generation=h.g+1" in sql
-        if (recovery) beforeRecovery()
-        val rows = statement.executeQuery()
-        if (loseWrite && "SET position=h.target" in sql) {
+        if (loseWrite && "FROM held h,valid v" in sql) {
             loseWrite = false
+            if (store) statement.executeQuery().close()
             throw SQLException("Lost write reply", "08006")
         }
-        if (recovery && recoveries > 0) {
-            recoveries--
-            throw SQLException("Lost recovery reply", "08006")
+        if ("SET generation=" in sql) {
+            beforeRecovery()
+            if (recoveries > 0) {
+                recoveries--
+                statement.executeQuery().close()
+                throw SQLException("Lost recovery reply", "08006")
+            }
         }
-        return rows
+        return statement.executeQuery()
     }
 }
 
@@ -185,7 +222,6 @@ internal class LostReplies(source: DataSource) : Intercept(source) {
 // also stop the recovery UPDATE. Keep the original parameter order and plan dependency.
 private class Delayed(private val source: DataSource) : DataSource by source {
     var delay: String? = null
-    var loseWrite = false
     @Volatile var pid = 0
 
     override fun getConnection(): Connection {
@@ -199,15 +235,7 @@ private class Delayed(private val source: DataSource) : DataSource by source {
                     return c.prepareStatement(sql.replace("SELECT * FROM ROWS FROM", "SELECT w.* FROM " +
                         "(SELECT pg_advisory_xact_lock_shared(1717)) barrier CROSS JOIN ROWS FROM"))
                 }
-                val statement = c.prepareStatement(sql)
-                if (!loseWrite || "SET position=h.target" !in sql) return statement
-                loseWrite = false
-                return object : PreparedStatement by statement {
-                    override fun executeQuery(): ResultSet {
-                        statement.executeQuery().close()
-                        throw SQLException("No reply", "08006")
-                    }
-                }
+                return c.prepareStatement(sql)
             }
         }
     }

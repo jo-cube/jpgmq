@@ -235,6 +235,7 @@ internal class ConsumerStateModel(val parts: List<History>, private val buffered
             held.removeAll(selected)
         }
         for (h in selected) {
+            h.generation++
             h.position = when (how) {
                 Seek.OFFSET -> offset
                 Seek.END -> HEAD

@@ -4,10 +4,6 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import java.sql.Connection
-import java.sql.PreparedStatement
-import java.sql.ResultSet
-import java.sql.SQLException
 import java.time.Duration.ZERO
 
 internal class BoundaryTest : StorageFixture() {
@@ -16,13 +12,13 @@ internal class BoundaryTest : StorageFixture() {
     private fun counters() = db.query("SELECT restarts FROM jpgmq.assignments ORDER BY topic_id,partition_id")
 
     @ParameterizedTest @ValueSource(booleans = [false, true])
-    fun `a lost commit reply compares each partition with its own previous restart count`(store: Boolean) {
+    fun `one restart resolves across different initial generations and counts`(store: Boolean) {
         val fault = CommitFault(source)
         db.execute("CREATE TABLE cleared(v int)")
         consumer(fault).use { c ->
             c.poll(ZERO)
             c.seekToBeginning(first)
-            c.seekToBeginning(first)
+            assertDoesNotThrow { c.seekToBeginning(first) }
             val all = c.assignment()
             fault.commit = store
             var calls = 0
@@ -44,29 +40,19 @@ internal class BoundaryTest : StorageFixture() {
         val log = create(TopicConfig("stream", 2))
         publish(2)
         Publisher(source).use { it.publish(PublishRecord(log, null, byteArrayOf(1), partition = 1)) }
-        val pool = object : Intercept(source) {
-            var lose = false
-            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                if (lose && "boundary_seek=" in statement.toString()) {
-                    lose = false
-                    statement.executeQuery().close()
-                    throw SQLException("Missing reply", "08006")
-                }
-                return statement.executeQuery()
-            }
-        }
+        val pool = LostReplies(source)
         Consumer(pool, ConsumerConfig("g") { automaticCleanup = false }).use { c ->
             c.subscribe(listOf(topic, log))
             c.poll(ZERO)
             val all = c.assignment()
             for (lose in listOf(false, true)) {
                 pool.calls.set(0)
-                pool.lose = lose
+                pool.loseWrite = lose
                 c.seekToBeginning(all + first)
                 assertEquals(if (lose) 2 else 1, pool.calls.get())
                 assertEquals(3, c.poll(ZERO).size)
                 pool.calls.set(0)
-                pool.lose = lose
+                pool.loseWrite = lose
                 c.seekToEnd(all)
                 assertEquals(if (lose) 2 else 1, pool.calls.get())
                 assertTrue(c.poll(ZERO).isEmpty())

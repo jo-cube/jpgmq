@@ -20,8 +20,8 @@ internal class ReadGroup(
     var first = 0
     val compact = topics.filter { it.compacted }
     val topicColumn = when {
-        compact.isNotEmpty() -> 27
-        carryBounds -> 19
+        compact.isNotEmpty() -> 26
+        carryBounds -> 18
         else -> 16
     }
     val sql = readSql()
@@ -32,7 +32,7 @@ internal class ReadGroup(
         if (topics.isEmpty()) return """
             $membership
             SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$refusal,
-                   f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.restarts,a.next_member_id IS NOT NULL
+                   f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.next_member_id IS NOT NULL
             FROM me LEFT JOIN jpgmq.assignments a USING (group_id,member_id)
             LEFT JOIN jpgmq.heads h USING (topic_id,partition_id)
             LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
@@ -46,7 +46,7 @@ internal class ReadGroup(
         // Even an idle compacted partition outside this group can have
         // restarted or changed hands while another group stays busy.
         val bounds = if (!carryBounds) "" else """
-            ,f.compacted_to AS f,CASE WHEN a.eligible THEN a.start_target END AS target,a.restarts
+            ,f.compacted_to AS f,CASE WHEN a.eligible THEN a.start_target END AS target
         """
         val history = if (compact.isEmpty()) "" else """
             ,f.forgotten_to AS h,f.expired_to AS d,a.start_floor,
@@ -77,8 +77,8 @@ internal class ReadGroup(
         }
         val proof = when {
             compact.isNotEmpty() ->
-                ",${fields("f","target","restarts","h","d","start_floor","tail")},l.appended_at,l.key,l.value,l.headers"
-            carryBounds -> ",o.f,o.target,o.restarts"
+                ",${fields("f","target","h","d","start_floor","tail")},l.appended_at,l.key,l.value,l.headers"
+            carryBounds -> ",o.f,o.target"
             else -> ""
         }
         val topic = if (single) "" else ",o.t"

@@ -9,7 +9,7 @@ import java.time.Duration.ZERO
 
 internal open class RestartTest : CompactFixture() {
     @ParameterizedTest @ValueSource(booleans = [false, true])
-    fun `a restart reply at unchanged and changed positions needs the durable restart count`(advanced: Boolean) {
+    fun `a lost restart reply resolves even when the position stays unchanged`(advanced: Boolean) {
         state()
         put(item("first"))
         db.execute("CREATE TABLE effects(v int)")

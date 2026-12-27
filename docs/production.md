@@ -326,7 +326,8 @@ As owner, run this once after initialization and before the first topic.
 The application needs CONNECT and uses `Jpgmq.openTopic`. The last line
 covers future topics, including INSERT on their latest tables. The
 examples assume PostgreSQL's default EXECUTE on functions. Grant access
-for application effects separately.
+for application effects separately. The assignment UPDATE grant covers
+generation changes during handover, seeks and write recovery.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;

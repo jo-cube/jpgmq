@@ -232,7 +232,7 @@ internal class Consumption(
             for (p in scope) {
                 val cursor = positions.getValue(p)
                 pauses.discard(p)
-                positions[p] = Cursor(cursor.generation, cursor.saved, restarts = cursor.restarts, head = cursor.head,
+                positions[p] = Cursor(cursor.generation, cursor.saved, head = cursor.head,
                     suppressed = cursor.suppressed)
             }
         }
@@ -427,14 +427,13 @@ internal class Consumption(
         for ((p, seen) in page.positions) {
             val cursor = positions.getOrPut(p) {
                 notices?.fresh?.add(p)
-                if (page.expired == null) seen else Cursor(seen.generation, seen.saved, restarts = seen.restarts)
+                if (page.expired == null) seen else Cursor(seen.generation, seen.saved)
             }
             cursor.head = seen.head
             if (p in page.announced || notices != null && p in deadlines) continue
             if (p.topic.compacted) {
                 cursor.folded = seen.folded
                 cursor.target = seen.target
-                cursor.restarts = seen.restarts
             }
             if (cursor.fetched > seen.head) page.loss = DataLossException(config.groupId, p, cursor.fetched, seen.head)
             if (cursor.suppressed || chunk.index(p) == null || page.expired != null) continue
@@ -553,7 +552,7 @@ internal class Consumption(
         require(offset == null || offset >= 0) { "Negative position." }
         val moves = selected.map { p ->
             val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
-            Move(p, cursor.generation, cursor.saved, offset ?: cursor.saved, cursor.restarts)
+            Move(p, cursor.generation, cursor.saved, offset ?: cursor.saved)
         }
         val clean = positions.values.none { it.lastRecordEnd > it.saved }
         val change = Change(checkNotNull(currentMember), moves, seek = true, boundary = boundary)
@@ -585,7 +584,7 @@ internal class Consumption(
         for (move in change.moves) {
             val cursor = positions.getValue(move.partition)
             cursor.saved = change.targets?.getValue(move.partition) ?: move.target
-            if (change.boundary == Boundary.BEGINNING) cursor.restarts++
+            if (change.seek) cursor.generation++
         }
         observe(change.announced)
     }
@@ -605,22 +604,19 @@ internal class Consumption(
             throw CommitException(WriteOutcome.UNKNOWN, error)
         }
         poll.pending = null
+        var stored = saved.isNotEmpty()
+        var unchanged = stored
         for (move in change.moves) {
+            val seen = saved[move.partition] ?: continue
             val cursor = positions.getValue(move.partition)
-            saved[move.partition]?.let {
-                cursor.generation = move.generation + 1
-                cursor.saved = it.position
-                cursor.restarts = it.restarts
-            }
-        }
-        val retained = change.moves.filter { it.partition in saved }
-        val stored = retained.isNotEmpty() && retained.all {
-            val seen = saved.getValue(it.partition)
-            change.stored(it, seen)
+            cursor.generation = seen.generation
+            cursor.saved = seen.position
+            val applied = if (change.seek) seen.generation == move.generation + 3 else seen.position == move.target
+            if (!applied) stored = false
+            if (!change.seek && seen.position != move.saved) unchanged = false
         }
         if (failure == null || !stored || saved.size != change.moves.size) retireRun()
         if (failure != null && !stored) {
-            val unchanged = retained.isNotEmpty() && retained.all { saved.getValue(it.partition).position == it.saved }
             throw CommitException(if (unchanged) WriteOutcome.NOT_COMMITTED else WriteOutcome.UNKNOWN, failure)
         }
     }

@@ -87,9 +87,8 @@ Sort topics by ID and divide them into fixed groups of at most four.
 A single group always reads in one statement. For more groups poll all
 heads when idle, then choose a group with outstanding data in rotation.
 Every page includes all heads, so a backlog needs no preliminary check.
-In a mixed subscription also carry the compacted floor, eligible target
-and restart count for idle topics outside the group. A hot group must
-not hide a restarted or newly acquired partition at its head.
+Carry the compacted floor and eligible target even for idle topics
+outside the group so a busy group cannot hide a restart or acquisition.
 Within a group, index generation and offset arrays by the topic's base
 plus its partition. Never reuse a buffered position for a new generation.
 One SQL byte window spans the group's time-based and compacted scans.
@@ -147,14 +146,19 @@ Invalidate deliveries without trying to lock the same rows for recovery.
 Errors after execution, including during release, still need recovery.
 Cancellation of recovery itself leaves the original outcome unresolved.
 
-A locked reread of an unchanged position does not exclude a delayed write.
-On lost reply, lock in the same order and set generation g+1 for this
-member at g or g+1. Holding a row makes recovery wait for an earlier writer.
-Getting there first fences the delayed writer. A repeated recovery cannot
-increment again or undo a newer write. Going away and returning needs at
-least two owner changes. Thus one retained assignment proves the outcome
-of an atomic move, whereas no retained row proves nothing. A compacted seek also checks the saved rebuild status. An unresolved fence blocks further
-delivery. Recovery uses the same request timeout as the original write. It never extends a lease.
+After a lost reply, lock in the same order. An earlier writer must finish
+first or fail its generation check later. For a commit at generation g,
+map g and g+1 to g+1 and compare K with the target. A seek increments g
+in its own UPDATE even when K stays put. Its recovery maps g to g+2
+(rejected) and g+1 to g+3 (stored), leaving g+2 and g+3 unchanged.
+Install the returned generation and K before the next read.
+
+An announcement or withdrawal preserves g. This member resolves pending
+writes before releasing, and a removed member rejoins with a new UUID.
+Thus no handover can mimic a seek while its outcome is pending. One
+retained row proves the entire atomic write. With none the outcome is
+unknown. Recovery uses the same request timeout and never extends a lease.
+Unresolved recovery blocks delivery.
 
 ## Effects
 
@@ -204,10 +208,9 @@ intervening commit of an empty interval can advance K within that gap.
 The locked comparison still uses the exact observed K.
 
 A restart block uses the effects transaction and final generation check.
-The update samples D, F and N again and increments the restart count.
-If the reply is lost, compare the count after fencing. The position can
-be identical after a rollback and a commit. Other seeks disable rebuild
-eligibility even when the requested position is unchanged.
+The update samples D, F and N again and increments the restart count
+for inspection in `consumer_lag`. Other seeks disable rebuild eligibility
+even when the requested position is unchanged.
 
 ## Readiness
 
@@ -222,7 +225,7 @@ Age expiry does not generate deletes.
 
 The client checks local cursors and the last observed ownership. SQL sees
 saved positions only. On a new assignment invalidate the old deliveries
-and load the stored bounds, qualification and restart count along with K.
+and load the stored bounds and qualification along with K.
 
 ## Callback admission
 
@@ -251,15 +254,8 @@ dispatched heartbeat cannot recreate a deleted member.
 A collection seek uses one ordered lock set and one validity test for all
 rows. The UPDATE samples each head or first retained log offset, and D,
 F and N for a compacted restart. RETURNING identifies each target by topic
-and partition. Never aggregate restart counts. If two rows start at 2
-and 0, the only successful result is 3 and 1.
-
-A boundary chosen in SQL may never reach the caller. A recovered K equal
-to its old value cannot distinguish a successful seek to the same offset
-from rollback. Compacted restarts compare each previous count. Time-based
-reads do not carry that count and an end seek never increments it. For
-those statements a fresh UUID in assignments.boundary_seek identifies
-the write after fencing. Neither ordinary polls nor commits send the UUID.
+and partition. If the reply is lost, the generation proves the outcome
+without resampling a possibly newer boundary.
 
 ## Pause and position
 
