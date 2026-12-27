@@ -11,8 +11,10 @@ public final class Dispatch {
         try (var db = pool.getConnection()) {
             db.setAutoCommit(false);
             try (var statement = db.createStatement()) {
-                statement.executeUpdate("INSERT INTO orders VALUES (1)");
-                publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+                int inserted = statement.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING");
+                if (inserted == 1) {
+                    publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+                }
                 db.commit();
             } catch (SQLException | RuntimeException | Error failure) {
                 try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }

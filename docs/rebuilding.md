@@ -1,6 +1,7 @@
 # Choose retention and rebuild state
 
 For a price list, choose `COMPACT` when [creating the topic](production.md#settings).
+For example, use `val prices = Jpgmq.createTopic(pool, TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })` as owner.
 Publish the product ID as the key. Apply changes in partition order.
 A null value is a **delete marker**. Remove that key from your map.
 Cleanup eventually forgets the marker itself.
@@ -25,13 +26,14 @@ overall deadline for startup.
 Use [PriceTable.kt](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
 for a small map of UTF-8 keys and decimal integers. Call
 `priceTable(pool, prices, "prices-1")` for one snapshot. To follow
-changes, run `watchPrices` on a worker thread. Pass a `running` function
+changes, run `followPrices` on a worker thread. Pass a `running` function
 that returns false to stop, and a `show` function that replaces the
 snapshot atomically, for example with `AtomicReference.set`. Null means
 stop serving. An empty map means there are no prices.
 
 ```kotlin
 import io.github.jocube.jpgmq.*
+import java.sql.SQLException
 import java.time.Duration
 import javax.sql.DataSource
 
@@ -89,11 +91,31 @@ fun watchPrices(
         show(null)
     }
 }
+
+fun followPrices(
+    pool: DataSource,
+    prices: Topic,
+    groupId: String,
+    running: () -> Boolean,
+    show: (Map<String, Int>?) -> Unit,
+) {
+    while (running()) {
+        try {
+            watchPrices(pool, prices, groupId, running, show)
+        } catch (error: SQLException) {
+            if (error is DataLossException) throw error
+            System.err.println(error)
+            if (running()) Thread.sleep(1000)
+        }
+    }
+}
 ```
 
 The default loss callback calls `onPartitionsRevoked`, so either event
-withdraws the map. On expiry or any failure, discard the map and restart
-after fixing the cause. Each assignment rebuilds every owned partition.
+withdraws the map. Each SQL retry starts with an empty map and reads
+from the beginning, even after expiry. Stop on `DataLossException`.
+Use `running` to bound retries and investigate persistent errors.
+Each assignment rebuilds every owned partition.
 For large maps avoid copying all keys on each change. Synchronize updates
 and readiness per partition, initialize and rewind new partitions and
 withdraw each copy on revocation, loss, expiry or shutdown. Compare binary
@@ -102,10 +124,11 @@ keys by content, for example as hex strings.
 ## What ready means
 
 Apply every delivery, commit it and then check `isCaughtUp(p)`. For
-that partition the reader must have reached both the end seen at startup
-and the latest boundary it has seen between compacted and recent messages.
-Cleanup can move that boundary forward. You get a snapshot per partition.
-New writes may already be ahead. Committing past a missed record can
+example, if the partition ended at 80 on startup, read through offset 79.
+If cleanup has since compacted through offset 89 and the reader sees
+that change, it must reach position 90. Each partition has its own
+target. New writes can already be ahead of a ready snapshot.
+Committing past a missed record can
 make an incomplete map look ready.
 
 `isCaughtUp()` checks all assigned compacted partitions and needs at
@@ -177,8 +200,10 @@ maximum lag or, for `COMPACT_DELETE`, retention.
 For each partition cleanup reads closed segments and keeps the newest
 value or marker for each key in a separate table. We call this a fold.
 `minCompactionLag` protects recent appends. `maxCompactionLag` prompts rotation even on quiet
-topics. For `COMPACT_DELETE` the earlier of that and retention / (segments − 2)
-applies. To close a segment early, cleanup needs at least 10,000 pending
+topics. With `COMPACT_DELETE`, seven days of retention and eight segments,
+a nonempty segment is due to close 7 days / (8 − 2) = 28 hours after it
+opened, or sooner if `maxCompactionLag` is shorter.
+To close a segment early, cleanup needs at least 10,000 pending
 messages or 64 MiB of pending data. It also needs a ratio at or above
 `minCleanableDirtyRatio` (0–1). The ratio is the number of pending
 messages divided by that number plus the count of retained keys.

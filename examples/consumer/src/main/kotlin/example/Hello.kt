@@ -29,7 +29,7 @@ fun hello(pool: DataSource) {
     Consumer(pool, config).use { reader ->
         reader.subscribe(topic)
         val batch = reader.poll(Duration.ZERO)
-        println("Received greeting at offset ${batch.single().offset}")
+        for (record in batch) println("Received greeting at offset ${record.offset}")
         reader.commit(batch)
     }
 }

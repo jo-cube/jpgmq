@@ -1,6 +1,7 @@
 package example
 
 import io.github.jocube.jpgmq.*
+import java.sql.SQLException
 import java.time.Duration
 import javax.sql.DataSource
 
@@ -56,5 +57,23 @@ fun watchPrices(
         }
     } finally {
         show(null)
+    }
+}
+
+fun followPrices(
+    pool: DataSource,
+    prices: Topic,
+    groupId: String,
+    running: () -> Boolean,
+    show: (Map<String, Int>?) -> Unit,
+) {
+    while (running()) {
+        try {
+            watchPrices(pool, prices, groupId, running, show)
+        } catch (error: SQLException) {
+            if (error is DataLossException) throw error
+            System.err.println(error)
+            if (running()) Thread.sleep(1000)
+        }
     }
 }

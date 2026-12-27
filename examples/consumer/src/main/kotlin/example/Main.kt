@@ -68,9 +68,14 @@ private fun seed(pool: DataSource) {
     Publisher(pool).use { publisher ->
         traced("checkout") {
             pool.transaction { db ->
-                db.createStatement().use { it.executeUpdate("INSERT INTO orders VALUES (1)") }
-                publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+                val inserted = db.createStatement().use {
+                    it.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING")
+                }
+                if (inserted == 1) {
+                    publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+                }
             }
+            Dispatch.createOrder(pool, publisher, orders) // Retrying the same ID adds no second event.
             val receipt = publisher.send(PublishRecord(orders, "paid".toByteArray()))
             LoggerFactory.getLogger("checkout").info("Payment stored at {}", receipt.get())
         }

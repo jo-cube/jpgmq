@@ -81,7 +81,7 @@ fun hello(pool: DataSource) {
     Consumer(pool, config).use { reader ->
         reader.subscribe(topic)
         val batch = reader.poll(Duration.ZERO)
-        println("Received greeting at offset ${batch.single().offset}")
+        for (record in batch) println("Received greeting at offset ${record.offset}")
         reader.commit(batch)
     }
 }
@@ -99,6 +99,8 @@ Open `orders` and `invoices` as `DELETE` topics (they keep history by age).
 Give each worker a fresh `Consumer` and share a `Publisher`. Each order
 contains a short UTF-8 ID. To stop, set the `AtomicBoolean` flag `stopping`
 and call `reader.wakeup()`. Import `java.sql.SQLException` for retries.
+That catch includes `CommitException` and `PublicationException`.
+A bad order that keeps failing publication will retry forever.
 See the full [Kotlin](examples/consumer/src/main/kotlin/example/Forward.kt)
 and [Java](examples/consumer/src/main/java/example/Forward.java) functions.
 
@@ -166,12 +168,16 @@ while (!stopping.get()) {
 |---|---|
 | ProducerRecord, send | `PublishRecord(topic, key, value)` takes bytes. `send` batches. `publish` waits or joins your transaction. No producer deduplication or cross-system atomicity. |
 | Subscribe, assign | Subscribe once to opened topics. No manual `assign`. One owner per partition per group. Give each process its own group to read everything. |
-| Rebalance | Listeners run on poll or close. Commit even if you store offsets yourself. A planned transfer (handover) can wait `maxPollInterval` for outstanding work. |
+| Rebalance | Listeners run on poll or close. Commit to tell jpgmq the work is done, even if you also store offsets. Otherwise a waiting member may wait `maxPollInterval` for the partition. |
 | ConsumerRecord | `timestamp` is database append time. Put event time in a header or value. |
 | commitSync, seek | No automatic commit or `commitAsync`. Plain `commit(batch)` covers earlier polls. A seek saves immediately and invalidates all batches. |
 | auto.offset.reset | Applies only where no position exists. Use `EARLIEST` in tests. |
 | delete, compact, compact with delete | `DELETE`, `COMPACT`, `COMPACT_DELETE`. Null values delete only on compacted topics. |
 | Brokers | PostgreSQL provides replication. No Kafka wire protocol. |
+
+For a complete example, [follow one order through two processes](examples/consumer/README.md).
+It saves the order and event together, commits billing results with progress
+and rebuilds a price map on restart.
 
 [Publish with SQL](docs/publishing.md) · [Consume](docs/consuming.md) ·
 [Rebuild](docs/rebuilding.md) · [Inspect](docs/looking-inside.md) ·

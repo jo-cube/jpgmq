@@ -1,10 +1,12 @@
 package io.github.jocube.jpgmq
 
+import example.followPrices
 import example.priceTable
 import example.watchPrices
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
@@ -49,6 +51,23 @@ internal class PriceTableTest : CompactFixture() {
         }
         assertTrue(deleted)
         assertNull(current)
+    }
+
+    @Test fun `a failed price watcher withdraws and rebuilds even the previously saved keys`() {
+        topic = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+        put(item("tea", "3"))
+        val seen = mutableListOf<Map<String, Int>?>()
+        val deadline = System.nanoTime() + SECONDS.toNanos(10)
+        followPrices(source, topic, "shop-1", { seen.count { it != null } < 2 && System.nanoTime() < deadline }) { snapshot ->
+            seen.add(snapshot)
+            if (snapshot != null && "milk" !in snapshot) {
+                put(item("milk", "4"))
+                throw SQLException("Lost the connection after saving the tea offset", "08006")
+            }
+        }
+        assertEquals(listOf(mapOf("tea" to 3), mapOf("tea" to 3, "milk" to 4)), seen.filterNotNull())
+        assertNull(seen[seen.indexOfFirst { it != null } + 1])
+        assertNull(seen.last())
     }
 
     @Test fun `the guide keeps the table and position together across restarts and deletes`() {

@@ -36,8 +36,12 @@ internal fun <T> DataSource.transaction(work: (Connection) -> T): T = connection
 
 ```kotlin
 pool.transaction { db ->
-    db.createStatement().use { it.executeUpdate("INSERT INTO orders VALUES (1)") }
-    publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+    val inserted = db.createStatement().use {
+        it.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING")
+    }
+    if (inserted == 1) {
+        publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+    }
 }
 ```
 
@@ -51,8 +55,10 @@ public static void createOrder(DataSource pool, Publisher publisher, Topic order
     try (var db = pool.getConnection()) {
         db.setAutoCommit(false);
         try (var statement = db.createStatement()) {
-            statement.executeUpdate("INSERT INTO orders VALUES (1)");
-            publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+            int inserted = statement.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING");
+            if (inserted == 1) {
+                publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+            }
             db.commit();
         } catch (SQLException | RuntimeException | Error failure) {
             try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }
@@ -67,7 +73,8 @@ transaction ends. You control timeouts, cancellation and recovery.
 Interrupting a socket read can close the connection. Discard offsets
 rolled back to a savepoint. Locks last until commit or rollback. When
 making several calls, take locks in topic ID order and then partition
-order to avoid deadlocks. Two-phase commit is unsupported.
+order to avoid deadlocks. For example, if the orders topic has the lower
+ID, publish the order event first and its product price second. Two-phase commit is unsupported.
 
 Inside a [consumer commit block](consuming.md#saving-results-with-the-acknowledgement)
 use `publish(db, records)` directly. The consumer owns that transaction.
@@ -79,11 +86,9 @@ jpgmq outcome. Even a successful rollback afterwards cannot tell you
 whether the order committed. Close the connection. Retry the **whole
 transaction** on a fresh connection with the **same unique order number**.
 
-For example, use `INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING`.
-Publish only when `executeUpdate()` returns 1. If it returns 0, check
-that the existing row represents this request and do not publish again.
-This works when every writer inserts the order and event together and
-keeps the unique row through retries. A SELECT that finds nothing while
+Both samples publish only on a new insert. If you store more than the ID,
+check that an existing order matches the request. Every writer must insert
+the order and event together and keep the unique row through retries. A SELECT that finds nothing while
 the original commit is in flight cannot settle the question.
 
 ## Records and routing
@@ -146,8 +151,8 @@ Inspect `PublicationException.outcome`. jpgmq never retries a publication.
   transactions and correct the cause.
 - `UNKNOWN` includes lost replies, server termination, decoding failures and
   cancelled [standby waits](production.md#crash-and-failover). The message
-  may be stored. Retry with the same event ID in the key or a header and
-  let readers ignore repeats. An empty lookup proves nothing while the
+  may be stored. Retry with the same event ID in the value or a header so
+  readers can ignore repeats. Changing the key can change the partition. An empty lookup proves nothing while the
   first write may still finish. For caller transactions follow the
   [unique order number procedure](#if-your-commit-loses-its-reply).
 - After interruption check `PublishInterruptedException.pending`. Null

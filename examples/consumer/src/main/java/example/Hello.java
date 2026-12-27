@@ -27,7 +27,9 @@ public final class Hello {
             try (var reader = new Consumer(pool, printer)) {
                 reader.subscribe(topic);
                 var batch = reader.poll(Duration.ZERO);
-                System.out.println("Received greeting at offset " + batch.getFirst().getOffset());
+                for (var record : batch) {
+                    System.out.println("Received greeting at offset " + record.getOffset());
+                }
                 reader.commit(batch);
             }
         }
