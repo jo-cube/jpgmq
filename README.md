@@ -10,7 +10,7 @@ simpler when workers delete finished jobs. Choose Kafka for its clients,
 connectors or independent broker scaling.
 
 **Pre-release.** API and schema can change. Start this checkout on an
-empty database. [Check compatibility before upgrading](docs/troubleshooting.md#a-new-version).
+empty database. [There is no upgrade from this checkout](docs/troubleshooting.md#a-new-version).
 
 ## First message
 
@@ -91,7 +91,7 @@ fun hello(pool: DataSource) {
    `JPGMQ_DB_USER` and `JPGMQ_DB_PASSWORD` in the environment.
    Run `gradle run` in the project. Expect `Received greeting at offset 0`,
    then offset 1 on the next run. A new group defaults to `LATEST` and
-   misses earlier messages. `EARLIEST` includes the greeting we just wrote.
+   starts after all existing messages. `EARLIEST` includes the greeting we just wrote.
 
 ## A service loop
 
@@ -129,16 +129,17 @@ while (!stopping.get()) {
 - **Order within a partition.** Equal non-null key bytes go to the same
   partition unless you override routing. Readers see its append order.
   There is no order across partitions.
-- **At least once.** A group saves the next offset in each partition.
+- **At least once.** Each group saves the next offset to read per partition.
   A crash before acknowledgement can repeat a delivery. After another
   member takes ownership (a takeover), the previous owner cannot advance
   that position.
 - **One transaction.** SQL through `db` and the position commit together.
-  Even if the answer is lost, that SQL counts once as the group advances.
+  Even after a lost reply, those changes count once as the group advances.
   Deliberate replay can run it again. Calls to other systems can repeat.
-- **Limited history.** Age retention defaults to seven days, even for
-  slow readers. If unread history expires, `ExpiredMessagesException`
-  reports the partition and missing range until you decide how to resume.
+- **Limited history.** By default cleanup can empty a whole log table
+  seven days after it closes, even for slow readers. If unread history
+  expires, `ExpiredMessagesException` reports the partition and missing
+  range until you decide how to resume.
   [Compaction](docs/rebuilding.md) deliberately replaces older values per key.
 - **Durability follows PostgreSQL.** Use durable storage and synchronous
   commits. [Failover to an asynchronous replica](docs/production.md#crash-and-failover)

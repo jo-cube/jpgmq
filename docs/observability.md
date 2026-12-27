@@ -3,13 +3,14 @@
 Use [OpenTelemetry](https://opentelemetry.io/docs/languages/java/) for this
 process and [SQL](#the-whole-database) for all groups. jpgmq includes
 only the API. It issues no instrumentation SQL and starts no exporters.
-Ordinary provider failures warn once per loaded copy. JVM errors including
+If the provider fails, jpgmq warns once per loaded copy. JVM errors including
 memory exhaustion can still interrupt work.
 
 ## Switching it on
 
-Install the Java agent or register the global SDK **before constructing
-handles**. Alternatively pass the same instance to each handle with
+Install the Java agent or register the global SDK **before creating
+a publisher, consumer or `Maintenance` instance**. These objects are
+called handles. You can also pass the same SDK instance to each with
 `openTelemetry = instance` or `o.setOpenTelemetry(instance)`.
 [Spring Boot](spring.md#collect-metrics) may require a meter provider and
 reader. With no instance or `OpenTelemetry.noop()` that handle reports nothing.
@@ -44,19 +45,21 @@ Topic, group and cleanup operation mean `messaging.destination.name`,
 Series grow with topics times groups. Attributes exclude message keys,
 values, offsets, partitions, member IDs and error text.
 
-The three duration histograms suggest second bounds of 0.005, 0.01,
+The three duration histograms suggest bucket limits in seconds of 0.005, 0.01,
 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5 and 10.
 
-Watch `last_poll` near `maxPollInterval`. It shows the longest elapsed
-time per topic and group from the first attempt, including blocked polls.
-Further attempts and buffered deliveries reset it. At the limit a reader
-stops contributing partitions and lag but its clock continues. Other gauges
+Investigate when `last_poll` approaches `maxPollInterval`. For each topic
+and group it shows how long the slowest reader has gone without polling.
+The clock starts on the first attempt, keeps running while a poll blocks
+and resets on each attempt or buffered delivery. At the limit a reader
+stops contributing to partition and lag gauges but its clock continues. Other gauges
 (partitions, lag, buffer messages and bytes, overdue topics) add across
 handles. All end on close, even on timeout.
 
 For slow writes check pool waits, locks, disk and standby commits.
-If buffer duration exceeds `linger` regularly, consider more senders
-with spare connections. For changes in lag or partition counts
+If buffer duration regularly exceeds `linger` and connections are free,
+consider raising `maxInFlightRequests` for sends to different topics.
+For changes in lag or partition counts
 [check the group](troubleshooting.md#my-consumer-is-behind).
 
 ### Operations
@@ -85,8 +88,8 @@ Read `error.type` on failure. Success omits it.
 
 ### Cleanup operations
 
-Sum across processes. Only one process reports at a time. Its overdue
-gauge expires after five minutes.
+Sum cleanup metrics across processes. Only one process reports overdue
+topics at a time. Its gauge expires after five minutes.
 
 | `jpgmq.cleanup.operation` | Action |
 |---|---|
@@ -94,13 +97,14 @@ gauge expires after five minutes.
 | `attempt` | Call failed before identifying work |
 | `report` | Check overdue topics |
 | `check` | Update schedule only |
-| `turn`, `move` | Open segment or move partitions |
+| `turn`, `move` | Open a new log table (segment) or redirect writes to it |
 | `fold` | Compact records |
-| `expire_markers`, `expire_age` | Remove delete markers or old values |
-| `empty` | Empty oldest segment after any required folding |
+| `expire_markers`, `expire_age` | Remove null values that mark deletions or expire old values |
+| `empty` | Empty the oldest segment after any required compaction |
 
-From `check` down each names a topic and records a committed pass.
-An `error.type` means the step inside it rolled back.
+Starting with `check`, each row identifies a topic. The worker committed
+the cleanup transaction. If you see `error.type`, it rolled back the
+failed step within that transaction.
 
 ## Traces
 
@@ -121,7 +125,8 @@ belong to the first call. Each retains its span, count and headers.
 Send and commit statements, including effects, also follow their spans.
 Heartbeats and cleanup run outside request context.
 
-Poll starts its span after finding messages, backdated by work time.
+After finding messages, `poll` creates a span that includes the time
+already spent doing the work.
 JDBC reads share the caller’s context. Even idle reads can start independent
 traces. Reduce roots with `OTEL_TRACES_SAMPLER=parentbased_traceidratio`
 and `OTEL_TRACES_SAMPLER_ARG=0.01`. Child spans follow parents.
@@ -139,8 +144,8 @@ val span = tracer.spanBuilder("process ${record.topic.config.name}")
 ```
 
 Run the handler in `span.makeCurrent().use { … }` and end the span in
-`finally`. Java uses `HeaderGetter.INSTANCE`. Parenting joins the publisher’s
-trace. For replays or large batches use `addLink(Span.fromContext(origin).spanContext)`
+`finally`. Java uses `HeaderGetter.INSTANCE`. Using the extracted parent joins
+the publisher’s trace. For replays or large batches use `addLink(Span.fromContext(origin).spanContext)`
 to limit trace growth.
 
 ### What a trace header costs
@@ -156,14 +161,15 @@ omitted at message, call or buffer limits. `traceHeaders = false`
 disables injection while preserving metrics, spans and links.
 
 `record.headers` decodes once per record with independent arrays.
-Recording polls read headers for links and skip consecutive copies.
+When recording a span, `poll` reads headers for links and skips
+consecutive copies.
 `HeaderGetter.keys` preserves order and duplicates. Last value wins.
 
 ## The whole database
 
 Run these queries centrally with the [read-only role](production.md#a-read-only-role).
-A group without readers emits no lag metric. Cost grows with groups
-and partitions, without reading messages.
+A group without readers emits no lag metric. These queries read no messages.
+Their cost grows with the number of groups and partitions.
 
 ```sql
 -- How far is every group behind, and does anybody read?
@@ -177,12 +183,12 @@ SELECT topic, work, status, extract(epoch FROM now() - overdue_since) AS overdue
        status = 'failing' AS failing
 FROM jpgmq.cleanup;
 
--- What is stored? The rate of head is what was published, whoever did it.
+-- Compare head between samples to count new appends from all publishers.
 SELECT topic, sum(head) AS head, sum(messages) AS messages
 FROM jpgmq.partitions GROUP BY topic;
 ```
 
 Alert when `lost_messages` exceeds zero or `unread` outlasts deployment.
-Both count partitions. Also check forgotten markers during
-[rebuilds](rebuilding.md). Investigate `distance` growing over an hour,
+Both count partitions. During [rebuilds](rebuilding.md#durable-state) also check
+whether delete markers have expired. Investigate `distance` growing over an hour,
 `overdue_seconds` above 300 or `failing`. [Find the cause](troubleshooting.md).

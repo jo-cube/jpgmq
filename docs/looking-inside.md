@@ -4,10 +4,10 @@ Use the [read-only role](production.md#a-read-only-role) on the primary.
 Match topic names exactly. For [alerts](observability.md#the-whole-database)
 query all groups together.
 
-Every message has the columns `partition`, `offset`,
+The message views and lookups return `partition`, `offset`,
 `time`, `key`, `value`, `key_bytes`, `value_bytes` and `headers`. The text
-columns are null if the bytes are not UTF-8 text or contain NUL, so the byte
-columns decide. Headers are a JSON array of name and value pairs in their
+columns are null if the bytes are not UTF-8 text or contain NUL, so check the byte
+columns before treating a null as a deletion. Headers are a JSON array of name and value pairs in their
 order, or null. A header value is a string, or an object such as
 `{"hex":"00ff"}` if it is not text. `offset` is a reserved word, so quote it.
 
@@ -79,22 +79,28 @@ FROM jpgmq.consumer_lag WHERE group_name = 'billing' ORDER BY distance DESC;
 ```
 
 `member_id` is the recorded owner, null if none. `lease_until` in the
-past permits takeover. `next_member_id` identifies a pending handover.
+past lets another reader take ownership. `next_member_id` names the
+reader due to receive this partition in a planned transfer.
 `position` is the saved next offset. `distance` counts offsets to the
-live head, including gaps. [Diagnose lag](troubleshooting.md#my-consumer-is-behind).
+next publication offset (`head`), even where compaction removed messages.
+[Diagnose lag](troubleshooting.md#my-consumer-is-behind).
 
 For [rebuilds](rebuilding.md#what-ready-means), `start_floor` and
 `start_target` record the compaction boundary and head at initial assignment
 or restart. `rebuild_distance` counts offsets to the larger of that target
 and the current compaction boundary. `caught_up` compares saved progress
-with current bounds. SQL cannot see unsaved deliveries or local skips.
+with current bounds. SQL cannot see unsaved deliveries or offsets the
+reader passed locally without seeing a record.
 Ignoring empty batches can leave a ready reader ahead of its saved position.
 
 ## How much is stored?
 
 Compare [cleanup deadlines](troubleshooting.md#disk-use-or-a-table-keeps-growing)
-with table sizes. Rotation alerts start from the first append in the active
-segment. Actual rotation can be earlier after a quiet period.
+with table sizes. The first query shows only overdue work and errors.
+An empty result is normal. Remove the WHERE clause to see all topics.
+Each segment is a table that holds one stretch of the log.
+Rotation alerts count from the first append in the active segment.
+Actual rotation can be earlier after a quiet period.
 `pending` counts active segment offsets for `DELETE` or uncompacted
 offsets otherwise.
 
@@ -118,20 +124,23 @@ FROM jpgmq.compaction ORDER BY pending DESC;
 SELECT * FROM jpgmq.compaction WHERE topic = 'prices';
 ```
 
-`compacted_to` and `forgotten_to` are exclusive boundaries for folding
-and forgotten markers. `first_offset` in `partitions` is the age floor.
-`live_keys` includes markers. Add `pending` for records still in the log.
+Below `compacted_to`, cleanup has combined older values by key.
+Below `forgotten_to` it may already have removed delete markers.
+`first_offset` in `partitions` is the earliest offset age retention
+still allows. `live_keys` includes markers. Add `pending` for records
+still in the log.
 
-Sum log and latest tables, including indexes. Check dead rows and vacuum
-on the latest table. Every replacement updates an indexed offset.
+Match `jpgmq.log_3` or `log_3_0` to the topic with ID 3 in the next
+query. The size includes all segment tables, latest values and indexes.
+Check dead rows and vacuum on the latest table. Every replacement updates an indexed offset.
 
 ```sql
-SELECT t.name, pg_size_pretty(sum(pg_total_relation_size(p.relid))) AS size
+SELECT t.id, t.name, pg_size_pretty(sum(pg_total_relation_size(p.relid))) AS size
 FROM jpgmq.topics t CROSS JOIN LATERAL (
     SELECT relid FROM pg_partition_tree(format('jpgmq.log_%s', t.id)::regclass)
     UNION ALL SELECT to_regclass(format('jpgmq.latest_%s', t.id))
 ) p
-GROUP BY t.name ORDER BY sum(pg_total_relation_size(p.relid)) DESC;
+GROUP BY t.id, t.name ORDER BY sum(pg_total_relation_size(p.relid)) DESC;
 ```
 
 ```sql
@@ -163,13 +172,13 @@ dollar sign and the topic id.
 
 ## What a lookup can miss
 
-Use READ COMMITTED on the primary. Cleanup empties whole tables with TRUNCATE, which PostgreSQL does not hide from
-older snapshots. The functions take that into account. In READ COMMITTED, the
-default, they never report a stored message as absent, also while cleanup moves
-it. For a compacted topic they refuse REPEATABLE READ and SERIALIZABLE.
+Use READ COMMITTED on the primary. Cleanup empties whole tables with TRUNCATE.
+PostgreSQL does not hide that operation from older snapshots. The functions take that into account. In READ COMMITTED, the
+default, they find stored messages even while cleanup moves them.
+For a compacted topic they refuse REPEATABLE READ and SERIALIZABLE.
 
-The view `messages_<topic>` is as reliable if it stands directly in a statement
-in READ COMMITTED. It can silently lack messages of a compacted topic
+A direct query on `messages_<topic>` in READ COMMITTED has the same
+guarantee. It can silently lack messages of a compacted topic
 
 - in a REPEATABLE READ or SERIALIZABLE transaction, and
 - in a function declared STABLE or IMMUTABLE.

@@ -13,7 +13,7 @@ import javax.sql.DataSource
 /** Synchronous schema and topic operations on the calling thread. JDBC errors propagate as [SQLException]. */
 public object Jpgmq {
     /**
-     * Check PostgreSQL 18+ and migrate the jpgmq schema using borrowed connections. Allow Flyway several loans.
+     * Check PostgreSQL 18+ and migrate the jpgmq schema using borrowed connections. Allow Flyway several connections.
      * [requestTimeout] defaults to 30 seconds per timed statement. Bound checkout separately.
      * Throws [SQLException] for connection errors or [IllegalStateException] for unsupported servers and migration failures.
      */

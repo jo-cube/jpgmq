@@ -13,12 +13,13 @@ publishes `shipped` and reads the history in its own audit group.
 The billing group writes the first two states to a table in the transaction
 that acknowledges them. It reads the shipment and exits without saving that
 batch. `resume` must see exactly the shipment. Both processes check the table
-through the application pool after closing all handles.
+through the application pool after closing the publisher and consumers.
 
 Both processes [rebuild prices](../../docs/rebuilding.md) from an empty map
 using the same group. Each assignment rewinds before delivery. `resume`
 checks the original price, publishes a deletion, rebuilds again and checks
-that the key disappeared. It also runs the [quick start](src/main/kotlin/example/Hello.kt).
+that the key disappeared. It also runs the [Kotlin quick start](src/main/kotlin/example/Hello.kt).
+The [Java quick start](src/main/java/example/Hello.java) has its own `main`.
 
 ## Run
 
@@ -41,7 +42,7 @@ See [Kotlin](src/main/kotlin/example/Forward.kt) or
 [Java](src/main/java/example/Forward.java) for a worker that forwards UTF-8
 order IDs to an invoice topic. Supply an unsubscribed consumer, a publisher,
 the two topics and an `AtomicBoolean`. Set the flag and call `reader.wakeup()`
-to stop. Wait for the worker, then close the handles. These functions are
+to stop. Wait for the worker, then close the consumer and publisher. These functions are
 separate from the two finite commands above.
 
 Both files also show [how to set a bad order aside](../../docs/troubleshooting.md#a-message-always-fails).

@@ -6,8 +6,8 @@ OpenTelemetry tracing bridge and the enforced Boot dependency versions.
 
 ## Start the application
 
-Call `Jpgmq.initialize(pool)` as owner. Both versions below initialized a
-fresh database and validated it again, including a schema installed with
+Call `Jpgmq.initialize(pool)` as the [schema owner](production.md#database-rights).
+Both versions below initialized a fresh database and validated it again, including a schema installed with
 jpgmq’s usual Flyway 13.12.1.
 
 | Boot | Flyway core and PostgreSQL module | What happened before `initialize` |
@@ -20,7 +20,8 @@ alone. Both applications started that way. jpgmq still ran its own migrations.
 
 ## Publish in a Spring transaction
 
-Call a Spring bean method marked `@Transactional(rollbackFor = SQLException.class)`.
+Call a Spring bean through its transaction proxy.
+Mark the method `@Transactional(rollbackFor = SQLException.class)`.
 Write the order with `JdbcTemplate`. Get `db` from
 `DataSourceUtils.getConnection(pool)` and call `publisher.publish(db, records)`.
 In `finally` call `DataSourceUtils.releaseConnection(db, pool)`. Let failures
@@ -38,7 +39,8 @@ same message. Close the consumer and publisher before closing the context.
 ## Collect metrics
 
 Give an `SdkMeterProvider` bean a metric reader. On Boot 3 we passed the
-injected `OpenTelemetry` bean to both handles with `o.setOpenTelemetry(api)`.
+injected `OpenTelemetry` bean to the publisher and consumer with
+`o.setOpenTelemetry(api)`.
 On Boot 4 these dependencies provided no such bean. We supplied
 `OpenTelemetrySdk.builder().setMeterProvider(meters).build()` and passed that
 instance. In both cases the SDK reader received [metrics](observability.md).

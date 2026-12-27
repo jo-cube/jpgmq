@@ -4,11 +4,12 @@ Start with [the first message and service loop](../README.md) or run
 the [Kotlin and Java application](../examples/consumer/README.md).
 
 - [When something is wrong](troubleshooting.md) covers lag, failed messages,
-  uncertain commits, disk use, adding instances and upgrades.
+  uncertain commits and disk use.
+- [Add instances](troubleshooting.md#several-instances-of-one-service) · [Upgrade](troubleshooting.md#a-new-version)
 - [Publish with SQL or in batches](publishing.md) · [Consume and replay](consuming.md) · [With Spring](spring.md)
 - [Choose retention and rebuild state](rebuilding.md) · [Schedule cleanup](cleanup.md)
 - [Inspect with SQL](looking-inside.md) · [Metrics and traces](observability.md)
-- [Pools, timeouts, settings and grants](production.md)
+- [Pools, timeouts and settings](production.md) · [Grant rights](production.md#database-rights)
 
 ## Testing an application
 

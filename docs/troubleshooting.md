@@ -2,16 +2,27 @@
 
 ## My consumer is behind
 
-Read [`jpgmq.consumer_lag`](looking-inside.md#who-owns-each-partition)
-twice, a minute apart. Compare `position` and `head` by partition.
-`distance` counts offsets, including gaps. If `position < first_offset`,
+Use the monitoring login. The [application grants](production.md#database-rights)
+alone do not let you read `jpgmq.consumer_lag`. Run the
+[lag query](looking-inside.md#who-owns-each-partition) twice, one minute
+apart. Compare `position` (the next offset saved by the group) with
+`head` (the next offset a writer will use). `distance` counts offsets,
+including holes left by compaction. If `position < first_offset`,
 [handle expiry](consuming.md#handling-failures) first.
 
 | What changed? | What to do |
 |---|---|
-| Position stands still | No owner or expired lease? Check subscriptions, polling, pool waits and heartbeats. `next_member_id` means a handover. If the lease advances, check commits, rollbacks and the record at `position` with `message_at`. |
-| All partitions move but fall behind | Measure handler and commit time. Batch SQL, raise `maxPollRecords` within `maxPollInterval` or add members up to the partition count. On distant links try larger fetches. |
+| Position stands still | Check the owner and its lease below. If the lease advances, check commits, rollbacks and [the message at `position`](looking-inside.md#what-happened-to-this-offset). |
+| All partitions move but fall behind | Measure handler and commit time. Batch SQL work. Raise `maxPollRecords` only if processing still fits in `maxPollInterval`. Add readers up to the partition count. On distant links try increasing `fetchMaxBytes`. |
 | One partition falls behind | Check for one busy key or a slow handler. More readers cannot split that partition. Batch its work or redistribute keys if ordering permits. |
+
+No `member_id` means no owner. Check that the service is running,
+subscribed and polling. `lease_until` is when the reader’s right to keep
+reading expires. If it stops advancing, check for
+heartbeat errors and waits for pool connections. A heartbeat is the
+reader’s periodic request to renew its lease. A `next_member_id` means a
+transfer to that reader is pending. Have the current owner finish,
+commit and poll so the next reader can start.
 
 ## A message always fails
 
@@ -32,13 +43,15 @@ CREATE TABLE rejected_orders (
 );
 ```
 
-1. Supply a new consumer, the orders topic, a stop flag and a handler.
-   Use only `db` for SQL. Report invalid UTF-8 with
+1. Pass an unsubscribed consumer and an `AtomicBoolean` stop flag.
+   Call `processOrders(reader, orders, stopping, ::handle)` in Kotlin
+   or `Forward.processOrders(reader, orders, stopping, Shop::handle)` in
+   Java. Your handler gets `db` and one record. Use only `db` for SQL. Report invalid UTF-8 with
    `decodeToString(throwOnInvalidSequence = true)` in Kotlin or
    `UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))` in Java.
    Throw `InvalidOrder` (`Forward.InvalidOrder` in Java) for a business rule.
 2. The loop tries the batch in one transaction. A handler failure from bad
-   text, a bad number, `InvalidOrder` or SQLSTATE class 22 (data) or 23
+   text, a bad number (`NumberFormatException`), `InvalidOrder` or SQLSTATE class 22 (data) or 23
    (constraint) rolls it back. Let JDBC report the error at the offending
    statement. A constraint deferred until commit cannot identify one order.
 3. The loop polls again. This time it sets a savepoint before each order.
@@ -48,14 +61,16 @@ CREATE TABLE rejected_orders (
 
 Connection failures (08), transaction rollbacks such as serialization
 failures (40), resource shortages (53), cancellations and shutdowns (57)
-can clear without changing the order, so retry the transaction and never
-set the order aside for them. A failed savepoint or insert also aborts
-the batch. Investigate repeated retries. **Watch `rejected_orders`**.
-A bug in the handler can cause a class 23 error on every order.
+can clear without changing the order, so the loop polls again without
+setting the order aside. Failure to restore a savepoint or write `rejected_orders`
+also aborts the batch. Investigate repeated retries. **Watch `rejected_orders`**.
+A bug in the handler can cause a class 23 error on every order. Alert
+when rejections rise.
 
 To try one again, fix the cause, then process the saved bytes and delete
 that row in one transaction. Take the row lock first if several workers
-can retry it. The original may already have expired from `message_at`.
+can retry it. The [original message](looking-inside.md#what-happened-to-this-offset)
+may already have expired.
 
 ## The result is UNKNOWN
 
@@ -64,61 +79,88 @@ The next poll resolves pending writes before delivery. SQL on the
 supplied connection committed if and only if its position did. Never run
 the old block yourself. External actions can repeat.
 
-**After `PublicationException` the message may already be stored.**
-A retry can duplicate it. [Use a stable ID](publishing.md#when-publication-fails)
-or the row written in the same transaction.
+**After `PublicationException` with `UNKNOWN` the message may already be
+stored.** A retry can duplicate it. [Use a stable ID](publishing.md#when-publication-fails)
+so readers can recognize repeats.
+
+**If your own `db.commit()` loses its reply**, JDBC can throw a plain
+`SQLException` with no outcome. On a fresh connection [retry the transaction
+with the same unique order number](publishing.md#if-your-commit-loses-its-reply).
+Publish only if you inserted the order this time.
 
 ## Disk use or a table keeps growing
 
-Check [deadlines and sizes](looking-inside.md#how-much-is-stored).
-If cleanup is current, compare retained history and key count with disk
-use. Look for [old transactions](production.md#long-transactions), delayed
-vacuum, replication slots holding WAL and database clock changes.
-Never truncate a table or change a floor by hand.
+First identify the topic. For `jpgmq.log_3` or its child `log_3_0` run
+`SELECT name FROM jpgmq.topics WHERE id = 3`. Check [sizes and deadlines](looking-inside.md#how-much-is-stored)
+with a monitoring login. An empty list of overdue topics and errors is
+normal. Remove the filter to see scheduled work.
 
-Read `jpgmq.cleanup.status` first. `looked_at` tracks checks anywhere
-in the database, refreshed about once a minute when idle.
-`last_attempt` belongs to this topic.
+The usual explanation on `DELETE` is retention. Cleanup removes a whole
+segment (a log table) only after **seven days by default from its
+closure**. Budget for [the time the segment was open](cleanup.md#retention-and-monitoring)
+too. [Shortening retention](production.md#changing-and-removing)
+can remove unread history. Never truncate a table or edit the first
+retained offset by hand.
+
+If cleanup is current, compare retained history and key count with disk
+use. Check [old transactions](production.md#long-transactions), delayed
+vacuum, replication slots holding WAL and database clock changes.
+
+In `jpgmq.cleanup`, `looked_at` records checks anywhere in this database.
+It refreshes about once a minute when idle. `last_attempt` belongs to this
+topic. Start with `status`.
 
 | `status` | Check and act |
 |---|---|
 | `idle` | No known work due. Check retention and worker availability. |
 | `pending` | Work is due. Watch the next attempts and backlog. |
-| `blocked` | Check `blocked_on` for a publisher holding a partition or a reader holding a table. Finish the transaction. |
-| `no recent worker` | Work due and no database check for five minutes. Start a [worker](cleanup.md) and check grants and connectivity. |
+| `blocked` | Check `blocked_on` for a publisher holding a partition or a reader holding a table. Ask its owner to finish the transaction. |
+| `no recent worker` | Work is due with no database check for five minutes. Start a [worker](cleanup.md) and check grants and connectivity. |
 | `no progress` | Checks continue but work is five minutes overdue without a recent attempt. Check ownership and locks. |
 | `failing` | Read `last_error` and `retry_at`. Fix the reported failure. Check disk space, timeouts and partition errors. |
 
-`work` names the earliest known deadline, even a future one. Null means
-none known. A scan may first need to discover size or key expiry.
+**Cleanup does this work automatically. Usually you need do nothing.**
+`work` names the earliest known deadline, even one in the future. Null
+means none is known yet. A scan may first need to discover the size of
+the log or when a key expires.
 
-| `work` | Next step |
-|---|---|
-| `rotate` | Open another log segment. Check for busy partitions. |
-| `move heads` | Move writers to the new segment. Finish blocking writes. |
-| `compact` | Combine closed records by key. Check `jpgmq.compaction.fold_error`, lag and the per-pass limit `jpgmq.topics.pass_limit`. |
-| `empty segment` | Wait for retention or folding, then free the oldest table. Check locks. |
-| `expire keys` | Remove old markers or values. Check marker and age limits. |
-| `retry lock` | Resolve the blocker in `blocked_on`. |
-| `retry` | Correct the error before the scheduled retry. |
+| `work` | What cleanup does | If progress stops |
+|---|---|---|
+| `rotate` | Opens another segment. | Look for busy partitions. |
+| `move heads` | Directs new writes to the new segment. | Find the transaction holding up the switch. |
+| `compact` | Keeps the latest changes per key from closed segments. | Check lag, `jpgmq.compaction.fold_error` and the per-pass limit `jpgmq.topics.pass_limit`. |
+| `empty segment` | Empties the oldest table for reuse after retention or compaction permits it. | Check expiry dates, compaction and locks held by readers. |
+| `expire keys` | Removes old values or delete markers (null values that tell readers to remove a key). | Check age and marker retention. |
+| `retry lock` | Tries the lock again. | Find the blocker in `blocked_on`. |
+| `retry` | Repeats a failed step. | Fix `last_error` before `retry_at`. |
 
 ## Several instances of one service
 
-Give all instances the same `groupId`. For one topic choose at least as many partitions as
-the maximum workers you want busy. Extra members wait idle. Partition
-count is fixed. All instances with owner rights can run `initialize` and
+For three instances sharing orders use the same `groupId` on all three.
+Count **consumers**, including multiple consumers per instance. With two
+per instance choose at least six partitions to keep all six busy on one
+topic. Extra members wait idle. [Partition count is fixed](production.md#changing-and-removing).
+To give every instance a full copy, give each its own group.
+
+Instances with schema owner rights can all run `initialize` and
 `createTopic` at startup. A different definition fails. With
 [separate roles](production.md#database-rights) run setup once and let
 each instance call `openTopic`.
 
 ## A new version
 
-Check the release’s schema, grants and supported versions first. Test
-on a restored copy. Back up before upgrading. Run the new
-`Jpgmq.initialize` as owner, apply required grants, then roll out readers
-and writers. Mix versions only where compatibility is documented. Wait
-for every client before enabling new topic settings.
+**There is no supported upgrade from this pre-alpha checkout.** Start
+with an empty database. If Flyway reports a history mismatch, stop and
+use the matching build. Never repair or baseline over the mismatch.
 
-This pre-release checkout expects an empty database for a new installation.
-On a history mismatch stop and use the matching build. Never repair or
-baseline over the mismatch. Check [startup permissions and timeouts](production.md#startup).
+For a rolling upgrade between supported releases, migrations must keep
+supported older clients working.
+
+1. Check that the release supports your current version. Review schema
+   changes and grants, test on a restored copy and back up before upgrading.
+2. Run the new `Jpgmq.initialize` as [schema owner](production.md#startup)
+   before starting new readers and writers. A setup job or any new instance
+   with owner rights can do this. Concurrent starts wait their turn.
+   Supported old instances may keep working during migration and rollout.
+3. Apply required grants and roll out the new clients. Enable new topic
+   settings only after **every** reader and writer supports them.

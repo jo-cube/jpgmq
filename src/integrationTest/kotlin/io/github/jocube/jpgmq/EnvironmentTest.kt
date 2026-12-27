@@ -18,7 +18,7 @@ internal class EnvironmentTest : StorageFixture() {
     @Test fun `the documented role can open and use existing and future topics without DDL`() {
         val role = db.name + "_app"
         val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
-        val grants = guide.substringAfter("## Database rights").substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
+        val grants = guide.substringAfter("### Application role").substringAfter("```sql").substringBefore("```").replace("jpgmq_app", role)
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
             val app = object : DataSource by source {
@@ -26,12 +26,14 @@ internal class EnvironmentTest : StorageFixture() {
                     c.createStatement().use { it.execute("SET ROLE $role; SET search_path = pg_temp, public") }
                 }
             }
+            create(TopicConfig("first", 4))
             db.execute(grants)
+            db.execute(guide.substringAfter("### Existing topics").substringAfter("```sql").substringBefore("```")
+                .replace("jpgmq_app", role))
             val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(app) }
             assertTrue("Nothing was changed" in failure.message!! && "owner" in failure.message!!, failure.message)
             assertTrue(failure.cause is org.flywaydb.core.api.FlywayException)
             for (name in listOf("first", "later", "state")) {
-                if (name == "first") create(TopicConfig(name, 4))
                 if (name == "later") create(TopicConfig(name, 1) { segments = 5 })
                 if (name == "state") create(TopicConfig(name, 1) {
                     cleanupPolicy = CleanupPolicy.COMPACT_DELETE
@@ -108,7 +110,8 @@ internal class EnvironmentTest : StorageFixture() {
         db.executeAsAdmin("CREATE ROLE $role; GRANT $role TO ${db.name}")
         try {
             db.execute(grants)
-            db.execute("GRANT SELECT ON jpgmq.log_1, jpgmq.messages_events TO $role")
+            db.execute(guide.substringAfter("### Existing topics").substringAfter("```sql").substringBefore("```")
+                .replace("SELECT, INSERT", "SELECT").replace("jpgmq_app", role))
             val topics = listOf(topic) + listOf(CleanupPolicy.COMPACT, CleanupPolicy.COMPACT_DELETE).map { policy ->
                 create(TopicConfig("a".repeat(50) + policy, 1) { cleanupPolicy = policy })
             }
