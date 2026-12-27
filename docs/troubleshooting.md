@@ -15,28 +15,47 @@ twice, a minute apart. Compare `position` and `head` by partition.
 
 ## A message always fails
 
-Try the whole batch first. For a known bad order throw `InvalidOrder`.
-That rolls back the batch. Poll again. On retry wrap each record in
-a savepoint. In [the complete loop](../examples/consumer/src/main/kotlin/example/Forward.kt)
-`handle` and `putAside` both use the consumer’s connection.
+If later orders must wait for this one, stop and fix it before retention
+removes the backlog. Otherwise use `processOrders` in
+[Kotlin](../examples/consumer/src/main/kotlin/example/Forward.kt) or
+[Java](../examples/consumer/src/main/java/example/Forward.java). Both let
+**later orders for the same key overtake the failed one**.
 
-```kotlin
-val before = db.setSavepoint()
-try {
-    handle(db, record)
-} catch (bad: InvalidOrder) {
-    db.rollback(before)
-    putAside(db, record, bad)
-}
-db.releaseSavepoint(before)
+Create this application table once. Give the worker INSERT and restrict
+who can read it. The example uses one group and needs no headers.
+
+```sql
+CREATE TABLE rejected_orders (
+    topic_id bigint, part integer, source_offset bigint,
+    key_bytes bytea, value_bytes bytea, reason text NOT NULL,
+    PRIMARY KEY (topic_id, part, source_offset)
+);
 ```
 
-Save the topic, partition, offset, data and reason in your own table.
-`message_at` only works while the record remains. Let temporary errors,
-lost connections and failures to put a record aside escape the block.
-The table and position commit together. **Later messages for that key
-can overtake this one.** If order is essential, stop and fix the cause
-before retention removes the backlog.
+1. Supply a new consumer, the orders topic, a stop flag and a handler.
+   Use only `db` for SQL. Report invalid UTF-8 with
+   `decodeToString(throwOnInvalidSequence = true)` in Kotlin or
+   `UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))` in Java.
+   Throw `InvalidOrder` (`Forward.InvalidOrder` in Java) for a business rule.
+2. The loop tries the batch in one transaction. A handler failure from bad
+   text, a bad number, `InvalidOrder` or SQLSTATE class 22 (data) or 23
+   (constraint) rolls it back. Let JDBC report the error at the offending
+   statement. A constraint deferred until commit cannot identify one order.
+3. The loop polls again. This time it sets a savepoint before each order.
+   If a handler reports one of those errors, the loop undoes that order’s
+   SQL and calls `putAside` to store its original bytes, source and reason.
+   Good results, rejected rows and the next position commit together.
+
+Connection failures (08), transaction rollbacks such as serialization
+failures (40), resource shortages (53), cancellations and shutdowns (57)
+can clear without changing the order, so retry the transaction and never
+set the order aside for them. A failed savepoint or insert also aborts
+the batch. Investigate repeated retries. **Watch `rejected_orders`**.
+A bug in the handler can cause a class 23 error on every order.
+
+To try one again, fix the cause, then process the saved bytes and delete
+that row in one transaction. Take the row lock first if several workers
+can retry it. The original may already have expired from `message_at`.
 
 ## The result is UNKNOWN
 

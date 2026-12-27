@@ -1,6 +1,8 @@
 package example;
 
 import io.github.jocube.jpgmq.*;
+import java.nio.charset.CharacterCodingException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Objects;
@@ -26,6 +28,84 @@ public final class Forward {
             } catch (ExpiredMessagesException | DataLossException gap) {
                 throw gap;
             } catch (SQLException error) {
+                System.err.println(error);
+                Thread.sleep(1000);
+            }
+        }
+    }
+
+    public static final class InvalidOrder extends RuntimeException {
+        public InvalidOrder(String reason) { super(reason); }
+        private InvalidOrder(String reason, Exception cause) { super(reason, cause); }
+    }
+
+    @FunctionalInterface
+    public interface Handler {
+        void handle(Connection db, ConsumerRecord record) throws SQLException, CharacterCodingException;
+    }
+
+    public static void putAside(Connection db, ConsumerRecord record, InvalidOrder bad) throws SQLException {
+        try (var insert = db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?)")) {
+            insert.setLong(1, record.getTopic().getId());
+            insert.setInt(2, record.getPartition());
+            insert.setLong(3, record.getOffset());
+            insert.setBytes(4, record.getKey());
+            insert.setBytes(5, record.getValue());
+            insert.setString(6, bad.getMessage());
+            insert.executeUpdate();
+        }
+    }
+
+    private static boolean dataError(SQLException error) {
+        var state = error.getSQLState();
+        return state != null && (state.startsWith("22") || state.startsWith("23"));
+    }
+
+    public static void processOrders(Consumer reader, Topic orders, AtomicBoolean stopping, Handler handler)
+            throws SQLException, InterruptedException {
+        reader.subscribe(orders);
+        boolean retry = false;
+        while (!stopping.get()) {
+            try {
+                var batch = reader.poll(Duration.ofSeconds(1));
+                if (batch.isEmpty()) continue;
+                boolean useSavepoints = retry;
+                reader.commit(batch, db -> {
+                    for (var record : batch) {
+                        var before = useSavepoints ? db.setSavepoint() : null;
+                        try {
+                            handler.handle(db, record);
+                        } catch (InvalidOrder | NumberFormatException | CharacterCodingException | SQLException error) {
+                            var bad = switch (error) {
+                                case InvalidOrder order -> order;
+                                case CharacterCodingException e -> new InvalidOrder("Invalid text", e);
+                                case NumberFormatException e -> new InvalidOrder("Invalid number", e);
+                                case SQLException e when dataError(e) -> new InvalidOrder("SQLSTATE " + e.getSQLState(), e);
+                                case SQLException e -> throw e;
+                                default -> throw new AssertionError(error);
+                            };
+                            if (before == null) throw bad;
+                            try {
+                                db.rollback(before);
+                            } catch (Throwable rollback) {
+                                bad.addSuppressed(rollback);
+                                throw bad;
+                            }
+                            putAside(db, record, bad);
+                        }
+                        if (before != null) db.releaseSavepoint(before);
+                    }
+                });
+                retry = false;
+            } catch (InvalidOrder bad) {
+                if (retry) throw bad;
+                retry = true;
+            } catch (WakeupException wakeup) {
+                continue;
+            } catch (ExpiredMessagesException | DataLossException gap) {
+                throw gap;
+            } catch (SQLException error) {
+                if (dataError(error)) throw error;
                 System.err.println(error);
                 Thread.sleep(1000);
             }

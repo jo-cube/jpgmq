@@ -25,7 +25,7 @@ private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.
     try {
         work(db).also { db.commit() }
     } catch (failure: Throwable) {
-        db.rollback()
+        try { db.rollback() } catch (rollback: Throwable) { failure.addSuppressed(rollback) }
         throw failure
     }
 }
@@ -49,7 +49,7 @@ public static void createOrder(DataSource pool, Publisher publisher, Topic order
             publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
             db.commit();
         } catch (SQLException | RuntimeException | Error failure) {
-            db.rollback();
+            try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }
             throw failure;
         }
     }

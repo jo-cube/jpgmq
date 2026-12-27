@@ -15,7 +15,7 @@ public final class Dispatch {
                 publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
                 db.commit();
             } catch (SQLException | RuntimeException | Error failure) {
-                db.rollback();
+                try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }
                 throw failure;
             }
         }

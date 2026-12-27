@@ -1,6 +1,7 @@
 package example
 
 import io.github.jocube.jpgmq.*
+import java.nio.charset.CharacterCodingException
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
@@ -28,14 +29,28 @@ fun forward(reader: Consumer, publisher: Publisher, orders: Topic, invoices: Top
     }
 }
 
-class InvalidOrder(message: String) : Exception(message)
+class InvalidOrder @JvmOverloads constructor(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+fun putAside(db: Connection, record: ConsumerRecord, bad: InvalidOrder) {
+    db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?)").use { insert ->
+        insert.setLong(1, record.topic.id)
+        insert.setInt(2, record.partition)
+        insert.setLong(3, record.offset)
+        insert.setBytes(4, record.key)
+        insert.setBytes(5, record.value)
+        insert.setString(6, bad.message)
+        insert.executeUpdate()
+    }
+}
+
+private fun SQLException.isDataError() = sqlState?.let { it.startsWith("22") || it.startsWith("23") } == true
 
 fun processOrders(
     reader: Consumer,
     orders: Topic,
     stopping: AtomicBoolean,
     handle: (Connection, ConsumerRecord) -> Unit,
-    putAside: (Connection, ConsumerRecord, InvalidOrder) -> Unit,
+    putAside: (Connection, ConsumerRecord, InvalidOrder) -> Unit = ::putAside,
 ) {
     reader.subscribe(orders)
     var retry = false
@@ -45,27 +60,39 @@ fun processOrders(
             if (batch.isEmpty()) continue
             reader.commit(batch) { db ->
                 for (record in batch) {
-                    if (!retry) {
-                        handle(db, record)
-                        continue
-                    }
-                    val before = db.setSavepoint()
+                    val before = if (retry) db.setSavepoint() else null
                     try {
                         handle(db, record)
-                    } catch (bad: InvalidOrder) {
-                        db.rollback(before)
+                    } catch (error: Exception) {
+                        val bad = when {
+                            error is InvalidOrder -> error
+                            error is CharacterCodingException -> InvalidOrder("Invalid text", error)
+                            error is NumberFormatException -> InvalidOrder("Invalid number", error)
+                            error is SQLException && error.isDataError() ->
+                                InvalidOrder("SQLSTATE ${error.sqlState}", error)
+                            else -> throw error
+                        }
+                        if (before == null) throw bad
+                        try {
+                            db.rollback(before)
+                        } catch (rollback: Throwable) {
+                            bad.addSuppressed(rollback)
+                            throw bad
+                        }
                         putAside(db, record, bad)
                     }
-                    db.releaseSavepoint(before)
+                    if (before != null) db.releaseSavepoint(before)
                 }
             }
             retry = false
-        } catch (_: InvalidOrder) {
+        } catch (bad: InvalidOrder) {
+            if (retry) throw bad
             retry = true
         } catch (_: WakeupException) {
             continue
         } catch (error: SQLException) {
             if (error is ExpiredMessagesException || error is DataLossException) throw error
+            if (error.isDataError()) throw error
             System.err.println(error)
             Thread.sleep(1000)
         }

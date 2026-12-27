@@ -44,4 +44,8 @@ the two topics and an `AtomicBoolean`. Set the flag and call `reader.wakeup()`
 to stop. Wait for the worker, then close the handles. These functions are
 separate from the two finite commands above.
 
-The Kotlin file also shows [how to set a bad order aside](../../docs/troubleshooting.md#a-message-always-fails).
+Both files also show [how to set a bad order aside](../../docs/troubleshooting.md#a-message-always-fails).
+During `resume`, [CheckOrders.kt](src/main/kotlin/example/CheckOrders.kt)
+runs each `processOrders` with three orders. The middle one violates a
+CHECK constraint. The check expects both good orders exactly once, one
+rejected row and a saved position of three.

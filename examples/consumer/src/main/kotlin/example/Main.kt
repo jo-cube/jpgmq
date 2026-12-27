@@ -28,6 +28,7 @@ fun main(args: Array<String>) {
             Publisher(pool).use { it.publish(PublishRecord(prices, "tea".toByteArray(), null)) }
             check(priceTable(pool, prices).isEmpty())
             hello(pool)
+            checkOrders(pool)
         }
         val orders = pool.connection.use { Jpgmq.openTopic(it, "orders") }
         val billing = ConsumerConfig("billing") {
@@ -91,7 +92,7 @@ private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.
     try {
         work(db).also { db.commit() }
     } catch (failure: Throwable) {
-        db.rollback()
+        try { db.rollback() } catch (rollback: Throwable) { failure.addSuppressed(rollback) }
         throw failure
     }
 }
