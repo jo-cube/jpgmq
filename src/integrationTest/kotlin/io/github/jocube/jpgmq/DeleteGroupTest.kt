@@ -67,6 +67,23 @@ internal class DeleteGroupTest : StorageFixture() {
         db.execute(whole)
     }
 
+    @Test fun `deletion holds the group lock before waiting for members`() {
+        Membership(source, ConsumerConfig("workers"), subscription).join()
+        db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
+        Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+            val deletion = source.transaction { owner ->
+                owner.createStatement().use { it.execute("SELECT * FROM jpgmq.members FOR UPDATE") }
+                val waiting = tasks.submit { db.execute(whole) }
+                waitForBlocker(owner)
+                // A join takes this lock first. Letting it in here could deadlock on the member.
+                val blocked = assertThrows(SQLException::class.java) { db.execute("$identity FOR NO KEY UPDATE NOWAIT") }
+                assertEquals("55P03", blocked.sqlState)
+                waiting
+            }
+            deletion.get(5, SECONDS)
+        }
+    }
+
     @Test fun `a join behind the group lock creates a fresh group`() {
         publish()
         consumer().use { it.commit(it.poll(ZERO)) }
