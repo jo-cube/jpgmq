@@ -5,14 +5,13 @@ import java.time.Duration
 
 /**
  * Explicit cleanup settings for the shared worker.
- * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ * See [Configure] for block and validation rules.
  */
 public class MaintenanceConfig private constructor(options: Options) {
     public constructor() : this(Options())
     public constructor(configure: Configure<Options> = Configure {}) :
         this(configure.options(Options()))
 
-    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Idle delay between explicit cleanup checks, positive and at most a day. */
         public var interval: Duration = Duration.ofSeconds(5)

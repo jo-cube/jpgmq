@@ -34,7 +34,7 @@ internal class ConsumerView(private val compacted: Boolean) {
 
     fun assignment(): Set<TopicPartition> = assigned
     fun paused(): Set<TopicPartition> = paused
-    fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned. Poll first." }
+    fun progress(p: TopicPartition): Progress = requireNotNull(progress[p]) { "$p is not assigned to this consumer." }
 
     fun caughtUp(partition: TopicPartition?): Boolean {
         check(compacted) { "isCaughtUp requires a COMPACT or COMPACT_DELETE topic." }

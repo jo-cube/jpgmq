@@ -2,17 +2,23 @@ package io.github.jocube.jpgmq
 
 import java.sql.SQLException
 
-/** Synchronous notifications on the thread calling [Consumer.poll] or [Consumer.close]. Errors propagate. Only assignment can be retried. */
+/** Notifications run on the [Consumer.poll] or [Consumer.close] thread. Errors propagate. Only assignment can retry. */
 public interface ConsumerRebalanceListener {
     /** Initialize local state before delivery. Seeking and pausing are allowed. */
     @Throws(SQLException::class)
     public fun onPartitionsAssigned(partitions: Collection<TopicPartition>): Unit = Unit
 
-    /** Finish work while the assignments can still be committed. */
+    /**
+     * Finish work during handover. Unless you override [onPartitionsLost], this also runs after loss,
+     * including a database restart. See [onPartitionsLost] before using positions or committing here.
+     */
     @Throws(SQLException::class)
     public fun onPartitionsRevoked(partitions: Collection<TopicPartition>): Unit = Unit
 
-    /** Ownership ended without a handover. Override to discard state without committing. */
+    /**
+     * Discard state for partitions already absent from [Consumer.assignment]. [Consumer.position] throws
+     * for them and a commit can fail. The default calls [onPartitionsRevoked].
+     */
     @Throws(SQLException::class)
     public fun onPartitionsLost(partitions: Collection<TopicPartition>): Unit = onPartitionsRevoked(partitions)
 }

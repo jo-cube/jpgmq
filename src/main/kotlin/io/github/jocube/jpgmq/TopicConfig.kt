@@ -20,14 +20,13 @@ public enum class Compression { LZ4, OFF }
 
 /**
  * Topic settings at creation or open. Names use 1–249 ASCII letters, digits, dots, underscores or hyphens except `.` and `..`.
- * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ * See [Configure] for block and validation rules.
  */
 public class TopicConfig @JvmOverloads constructor(
     public val name: String,
     public val partitions: Int,
     configure: Configure<Options> = Configure {},
 ) {
-    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Time to retain history on DELETE and COMPACT_DELETE. Ignored for COMPACT. */
         public var retention: Duration = Duration.ofDays(7)

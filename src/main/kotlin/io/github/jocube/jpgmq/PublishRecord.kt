@@ -4,10 +4,8 @@ package io.github.jocube.jpgmq
  * Input for [Publisher.publish] or [Publisher.send]. Keep the arrays and list stable during the call.
  * A null value deletes a compacted key. Compacted topics require a key and forbid an explicit partition.
  * Validation occurs on publication. A rejected record fails the entire call.
- * @property topic Destination on the same primary.
+ * Use a topic on the same primary.
  * @property key Routing bytes. Null keys share one partition per batch unless explicitly routed.
- * @property value Message body, possibly null.
- * @property headers Ordered metadata. Repeated names are allowed.
  * @property partition Optional zero-based override on DELETE topics.
  */
 public class PublishRecord @JvmOverloads constructor(

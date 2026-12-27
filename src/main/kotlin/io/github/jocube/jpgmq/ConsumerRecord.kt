@@ -11,7 +11,8 @@ public class TopicPartition(public val topic: Topic, public val partition: Int) 
 }
 
 /**
- * One delivery. The database assigns the append [timestamp] and partition-local [offset].
+ * One delivery with a partition-local [offset].
+ * @property timestamp Database append time. For event time use the value or a header.
  * @property topicPartition Source partition. [topic] and [partition] expose its components.
  * @property key Original key bytes, possibly null on DELETE topics.
  * @property value Original bytes. Null on a compacted topic marks a deletion.

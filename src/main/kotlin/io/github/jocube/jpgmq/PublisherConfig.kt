@@ -5,14 +5,13 @@ import java.time.Duration
 
 /**
  * Publisher settings. Buffer limits apply only to send.
- * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ * See [Configure] for block and validation rules.
  */
 public class PublisherConfig private constructor(options: Options) {
     public constructor() : this(Options())
     public constructor(configure: Configure<Options> = Configure {}) :
         this(configure.options(Options()))
 
-    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Instance for this handle. Null selects the global instance at construction. */
         public var openTelemetry: OpenTelemetry? = null

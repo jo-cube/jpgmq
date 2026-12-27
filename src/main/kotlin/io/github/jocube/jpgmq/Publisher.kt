@@ -126,11 +126,11 @@ public class Publisher @JvmOverloads constructor(
         throw failed(error)
     }
 
-    /** Wait for one auto-commit write on a virtual thread. Throws [PublicationException] on rejection or uncertain storage. */
+    /** Wait for one record to commit. */
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(record: PublishRecord): PublishedRecord = publish(listOf(record), single = true).single()
 
-    /** Wait for one atomic, single-topic write on a virtual thread. Returns input order or throws [PublicationException]. */
+    /** Commit one topic atomically and return offsets in input order. */
     @Throws(PublicationException::class, PublishInterruptedException::class)
     public fun publish(records: List<PublishRecord>): List<PublishedRecord> = publish(records, single = false)
 

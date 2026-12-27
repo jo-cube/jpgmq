@@ -1,6 +1,9 @@
 package io.github.jocube.jpgmq
 
-/** Kotlin receiver block or Java setter lambda. The configuration takes an immutable snapshot. */
+/**
+ * Kotlin receiver block or Java setter lambda. The constructor copies the options when the block returns.
+ * Later changes have no effect. Invalid settings throw [IllegalArgumentException].
+ */
 public fun interface Configure<T> {
     /** Runs once on the constructor's thread. Any exception reaches that caller. */
     public fun T.configure()

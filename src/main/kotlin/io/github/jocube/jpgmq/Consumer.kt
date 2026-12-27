@@ -14,13 +14,10 @@ import javax.sql.DataSource
 import kotlin.concurrent.withLock
 
 /**
- * Use a consumer from one thread at a time. Only [wakeup] and [close] may run concurrently; other overlapping calls
- * throw [IllegalStateException]. Inside a rebalance listener callback, the same thread may call inspection methods,
- * offset queries, [pause], [resume], commit, or seek, but not [poll], [subscribe], or [close]. After close, only
- * [wakeup] and repeated [close] are allowed; all other calls throw [IllegalStateException]. Database work runs on one
- * background thread while heartbeats renew the lease separately. Listener and effects callbacks run on the calling
- * thread and propagate any error they throw. Configure finite pool and driver timeouts. Asking for the position or lag
- * of an unassigned partition throws [IllegalArgumentException].
+ * Use one thread at a time and set finite pool and driver timeouts. Only [wakeup] and [close] may overlap
+ * another call or run after close. Other calls in those states throw [IllegalStateException].
+ * A [ConsumerRebalanceListener] may inspect, query offsets, pause, resume, commit or seek on its calling thread.
+ * Position and lag queries for unassigned partitions throw [IllegalArgumentException].
  */
 public class Consumer(
     private val dataSource: DataSource,
@@ -281,19 +278,19 @@ public class Consumer(
     /** Last observed head minus local position for an assigned partition. May include gaps or be negative after a seek. */
     public fun currentLag(partition: TopicPartition): Long = inspect { view.progress(partition).lag }
 
-    /** Query retained starting offsets without joining or moving. Throws [SQLException] on database failure. */
+    /** Query retained starting offsets without joining or moving. */
     @Throws(SQLException::class)
     public fun beginningOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
         offsets(partitions, Boundary.BEGINNING)
 
-    /** Query exclusive heads without joining or moving. Throws [SQLException] on database failure. */
+    /** Query exclusive heads without joining or moving. */
     @Throws(SQLException::class)
     public fun endOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
         offsets(partitions, Boundary.END)
 
     /**
      * The first retained message stored at or after the given time, or null if there is none.
-     * Uses the database clock. Clock rollback can hide earlier matches. Throws [SQLException] on query failure.
+     * Uses the database clock. Clock rollback can hide earlier matches.
      */
     @Throws(SQLException::class)
     public fun offsetsForTimes(timestampsToSearch: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> {
@@ -316,9 +313,9 @@ public class Consumer(
             result
         }
 
-    /** Suspend local delivery without giving up ownership. An unassigned partition throws [IllegalArgumentException]. */
+    /** Suspend delivery without giving up ownership. Both pause and [resume] require assigned partitions. */
     public fun pause(partitions: Collection<TopicPartition>): Unit = changePause(partitions, true)
-    /** Resume local delivery. An unassigned partition throws [IllegalArgumentException]. */
+    /** Undo [pause] for these partitions. */
     public fun resume(partitions: Collection<TopicPartition>): Unit = changePause(partitions, false)
     /** Snapshot of paused partitions. No database access. */
     public fun paused(): Set<TopicPartition> = inspect { view.paused() }
@@ -385,12 +382,10 @@ public class Consumer(
     }
 
     /**
-     * Run [block] on this thread and save progress in the same transaction for the partitions in [batch] (or
-     * partitions that advanced past compacted gaps in an empty batch). Pass each batch with progress in delivery
-     * order. Without records or skips there is no transaction and [block] does not run. Unlike plain [commit], uncommitted
-     * records on other partitions are not saved here, so do not mix this method with plain empty commits. Errors
-     * thrown by [block] roll back and propagate. Database failures throw [SQLException], including [CommitException]
-     * when the write fails or its outcome is unknown.
+     * Pass batches in order. Run [block] on this thread and atomically save progress for partitions delivering
+     * records. An empty batch runs the block only for new compacted skips. Never mix in plain empty commits.
+     * Follow [ConsumerEffects] for connection use. Block errors roll back and propagate.
+     * After a rollback or [CommitException], discard outstanding batches and poll again.
      */
     @Throws(SQLException::class)
     public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
@@ -406,9 +401,8 @@ public class Consumer(
         seekToBeginning(listOf(partition), block)
 
     /**
-     * Clear state on this thread and durably restart assigned partitions in one transaction. Retires outstanding
-     * batches. Block errors roll back and propagate. Throws [SQLException] on failure and [IllegalArgumentException]
-     * for empty or unassigned selections.
+     * Clear state with [ConsumerEffects] and restart at the retention floors in one transaction.
+     * The rules for [seek] apply. Block errors roll back and propagate.
      */
     @Throws(SQLException::class)
     public fun seekToBeginning(partitions: Collection<TopicPartition>, block: ConsumerEffects): Unit =
@@ -440,36 +434,26 @@ public class Consumer(
     }
 
     /**
-     * Save a new next offset immediately and retire all batches. Finish and save any work delivered before a forward
-     * target or gap first, because the seek saves a position behind it. Throws [IllegalArgumentException] for negative
-     * offsets or unassigned partitions and [SQLException] on write failure.
+     * Finish and save earlier deliveries first. Every seek saves immediately, skipping any work before a
+     * forward target. It invalidates all batches. Unsaved records on other partitions replay.
+     * Negative offsets, unassigned partitions and empty selections throw [IllegalArgumentException].
      */
     @Throws(SQLException::class)
     public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(listOf(partition), null, offset) }
 
-    /** Restart one assigned partition at the retention floor. As for [seek], the change is durable. */
+    /** Restart at the retention floor. See [seek]. */
     @Throws(SQLException::class)
     public fun seekToBeginning(partition: TopicPartition): Unit = seekToBeginning(listOf(partition))
 
-    /**
-     * Atomically restart at the retention floors. Retires all batches. Throws [IllegalArgumentException] for empty or
-     * unassigned selections and [SQLException] on failure.
-     */
+    /** Restart atomically at the retention floors. See [seek]. */
     @Throws(SQLException::class)
     public fun seekToBeginning(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.BEGINNING) }
 
-    /**
-     * Skip to the current head of an assigned partition. As for [seek], the change is durable and saves a position
-     * behind earlier deliveries, so save finished work first.
-     */
+    /** Skip to the current head. See [seek]. */
     @Throws(SQLException::class)
     public fun seekToEnd(partition: TopicPartition): Unit = seekToEnd(listOf(partition))
 
-    /**
-     * Atomically skip to the current heads. Retires all batches. Save earlier delivered work first, because the seek
-     * saves a position behind it. Throws [IllegalArgumentException] for empty or unassigned selections and
-     * [SQLException] on failure.
-     */
+    /** Skip atomically to the current heads. See [seek]. */
     @Throws(SQLException::class)
     public fun seekToEnd(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.END) }
 

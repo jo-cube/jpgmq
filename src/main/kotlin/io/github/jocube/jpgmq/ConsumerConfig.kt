@@ -8,14 +8,13 @@ public enum class AutoOffsetReset { LATEST, EARLIEST }
 
 /**
  * Reader settings for one group. Group names follow topic naming rules.
- * The block runs on this thread. Invalid settings throw [IllegalArgumentException].
+ * See [Configure] for block and validation rules.
  */
 public class ConsumerConfig private constructor(internal val groupId: String, options: Options) {
     @JvmOverloads
     public constructor(groupId: String, configure: Configure<Options> = Configure {}) :
         this(groupId, configure.options(Options()))
 
-    /** Mutable defaults for the configuration block. Later changes do not affect the handle. */
     public class Options internal constructor() {
         /** Participate in the automatic cleaner shared by this pool. */
         public var automaticCleanup: Boolean = true
@@ -31,7 +30,7 @@ public class ConsumerConfig private constructor(internal val groupId: String, op
         public var maxPollInterval: Duration = Duration.ofMinutes(5)
         /** Soft byte budget across the subscription. One last row can cross it. */
         public var fetchMaxBytes: Int = MIB
-        /** Maximum backoff between empty reads, also capped at one third of the poll interval. */
+        /** Maximum pause between empty reads, capped at a third of [maxPollInterval]. A message on a quiet topic can wait this long. */
         public var fetchMaxWait: Duration = Duration.ofMillis(500)
         /** Instance for this handle. Null selects the global instance at construction. */
         public var openTelemetry: OpenTelemetry? = null

@@ -551,7 +551,7 @@ internal class Consumption(
         require(selected.isNotEmpty()) { "Seek requires at least one partition." }
         require(offset == null || offset >= 0) { "Negative position." }
         val moves = selected.map { p ->
-            val cursor = requireNotNull(positions[p]) { "$p is not assigned. Poll first." }
+            val cursor = requireNotNull(positions[p]) { "$p is not assigned to this consumer." }
             Move(p, cursor.generation, cursor.saved, offset ?: cursor.saved)
         }
         val clean = positions.values.none { it.lastRecordEnd > it.saved }
