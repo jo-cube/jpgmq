@@ -80,7 +80,7 @@ private fun seed(pool: DataSource) {
     check(priceTable(pool, prices, "initial-prices") == mapOf("tea" to 300))
 }
 
-private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
+internal fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
     db.autoCommit = false
     try {
         work(db).also { db.commit() }

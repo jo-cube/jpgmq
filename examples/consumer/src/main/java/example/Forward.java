@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.sql.DataSource;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class Forward {
@@ -45,7 +46,7 @@ public final class Forward {
     }
 
     public static void putAside(Connection db, ConsumerRecord record, InvalidOrder bad) throws SQLException {
-        try (var insert = db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?)")) {
+        try (var insert = db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
             insert.setLong(1, record.getTopic().getId());
             insert.setInt(2, record.getPartition());
             insert.setLong(3, record.getOffset());
@@ -53,6 +54,33 @@ public final class Forward {
             insert.setBytes(5, record.getValue());
             insert.setString(6, bad.getMessage());
             insert.executeUpdate();
+        }
+    }
+
+    @FunctionalInterface
+    public interface OrderHandler {
+        void handle(Connection db, byte[] key, byte[] value) throws SQLException, CharacterCodingException;
+    }
+
+    public static void retryOrder(DataSource pool, long topicId, int partition, long offset, OrderHandler handler)
+            throws SQLException, CharacterCodingException {
+        try (var db = pool.getConnection()) {
+            db.setAutoCommit(false);
+            try (var delete = db.prepareStatement("""
+                    DELETE FROM rejected_orders WHERE topic_id=? AND part=? AND source_offset=?
+                    RETURNING key_bytes, value_bytes
+                    """)) {
+                delete.setLong(1, topicId);
+                delete.setInt(2, partition);
+                delete.setLong(3, offset);
+                try (var row = delete.executeQuery()) {
+                    if (row.next()) handler.handle(db, row.getBytes(1), row.getBytes(2));
+                }
+                db.commit();
+            } catch (Throwable failure) {
+                try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }
+                throw failure;
+            }
         }
     }
 
@@ -80,6 +108,8 @@ public final class Forward {
                                 case InvalidOrder order -> order;
                                 case CharacterCodingException e -> new InvalidOrder("Invalid text", e);
                                 case NumberFormatException e -> new InvalidOrder("Invalid number", e);
+                                case PublicationException e when e.getCause() instanceof IllegalArgumentException ->
+                                    new InvalidOrder("Invalid publication", e);
                                 case SQLException e when dataError(e) -> new InvalidOrder("SQLSTATE " + e.getSQLState(), e);
                                 case SQLException e -> throw e;
                                 default -> throw new AssertionError(error);
@@ -88,8 +118,8 @@ public final class Forward {
                             try {
                                 db.rollback(before);
                             } catch (Throwable rollback) {
-                                bad.addSuppressed(rollback);
-                                throw bad;
+                                rollback.addSuppressed(bad);
+                                throw rollback;
                             }
                             putAside(db, record, bad);
                         }

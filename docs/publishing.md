@@ -20,11 +20,10 @@ named `orders`. Insert the order and publish last, on the **same
 connection**. Replace 1 with a unique order number.
 
 In Kotlin import `io.github.jocube.jpgmq.*`, `java.sql.Connection` and
-`javax.sql.DataSource`. Copy the [example’s](../examples/consumer/src/main/kotlin/example/Main.kt)
-private helper into the same file as the call.
+`javax.sql.DataSource`. Use this transaction helper.
 
 ```kotlin
-private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
+internal fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
     db.autoCommit = false
     try {
         work(db).also { db.commit() }

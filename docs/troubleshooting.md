@@ -27,7 +27,8 @@ commit and poll so the next reader can start.
 ## A message always fails
 
 If later orders must wait for this one, stop and fix it before retention
-removes the backlog. Otherwise use `processOrders` in
+removes the backlog. The README service loop retries a bad order forever
+if publishing it keeps throwing an SQL exception. To let later orders pass, use `processOrders` in
 [Kotlin](../examples/consumer/src/main/kotlin/example/Forward.kt) or
 [Java](../examples/consumer/src/main/java/example/Forward.java). Both let
 **later orders for the same key overtake the failed one**.
@@ -44,32 +45,44 @@ CREATE TABLE rejected_orders (
 ```
 
 1. Pass an unsubscribed consumer and an `AtomicBoolean` stop flag.
-   Call `processOrders(reader, orders, stopping, ::handle)` in Kotlin
-   or `Forward.processOrders(reader, orders, stopping, Shop::handle)` in
-   Java. Your handler gets `db` and one record. Use only `db` for SQL. Report invalid UTF-8 with
+   Have your handler call `handle(db, record.key, record.value)` as in
+   [CheckOrders.kt](../examples/consumer/src/main/kotlin/example/CheckOrders.kt).
+   In Java use `(db, r) -> handle(db, r.getKey(), r.getValue())`.
+   Use only `db` for SQL. Report invalid UTF-8 with
    `decodeToString(throwOnInvalidSequence = true)` in Kotlin or
    `UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))` in Java.
    Throw `InvalidOrder` (`Forward.InvalidOrder` in Java) for a business rule.
 2. The loop tries the batch in one transaction. A handler failure from bad
    text, a bad number (`NumberFormatException`), `InvalidOrder` or SQLSTATE class 22 (data) or 23
-   (constraint) rolls it back. Let JDBC report the error at the offending
-   statement. A constraint deferred until commit cannot identify one order.
+   (constraint) rolls it back. So does a `PublicationException` caused by
+   `IllegalArgumentException`, such as an oversized message. A constraint
+   checked only at commit ends the worker because it cannot identify the order.
+   Other unexpected handler exceptions also end it. Translate a JSON parser’s
+   malformed-input error to `InvalidOrder` if you want to reject that order.
 3. The loop polls again. This time it sets a savepoint before each order.
    If a handler reports one of those errors, the loop undoes that order’s
    SQL and calls `putAside` to store its original bytes, source and reason.
    Good results, rejected rows and the next position commit together.
+   On replay the primary key keeps an existing rejection unchanged.
 
+`CommitException` and `PublicationException` both extend `SQLException`.
 Connection failures (08), transaction rollbacks such as serialization
 failures (40), resource shortages (53), cancellations and shutdowns (57)
 can clear without changing the order, so the loop polls again without
 setting the order aside. Failure to restore a savepoint or write `rejected_orders`
-also aborts the batch. Investigate repeated retries. **Watch `rejected_orders`**.
+also aborts the batch. If rollback to a savepoint fails, the connection
+error carries the bad order as a suppressed exception. Investigate repeated retries. **Watch `rejected_orders`**.
 A bug in the handler can cause a class 23 error on every order. Alert
 when rejections rise.
 
-To try one again, fix the cause, then process the saved bytes and delete
-that row in one transaction. Take the row lock first if several workers
-can retry it. The [original message](looking-inside.md#what-happened-to-this-offset)
+After fixing the cause, grant the retry worker SELECT and DELETE on
+`rejected_orders` as well as the handler’s usual rights. Call
+`retryOrder(pool, topicId, partition, offset, ::handle)` or
+`Forward.retryOrder(pool, topicId, partition, offset, Shop::handle)`.
+Both examples use `DELETE … RETURNING` to lock the row and pass the saved
+bytes to the same handler in one transaction. Failure rolls back the
+deletion. A second worker finds nothing if the first committed.
+The [original message](looking-inside.md#what-happened-to-this-offset)
 may already have expired.
 
 ## The result is UNKNOWN

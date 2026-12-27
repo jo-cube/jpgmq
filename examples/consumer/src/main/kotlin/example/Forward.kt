@@ -6,6 +6,7 @@ import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.sql.DataSource
 
 fun forward(reader: Consumer, publisher: Publisher, orders: Topic, invoices: Topic, stopping: AtomicBoolean) {
     reader.subscribe(orders)
@@ -32,7 +33,7 @@ fun forward(reader: Consumer, publisher: Publisher, orders: Topic, invoices: Top
 class InvalidOrder @JvmOverloads constructor(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 fun putAside(db: Connection, record: ConsumerRecord, bad: InvalidOrder) {
-    db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?)").use { insert ->
+    db.prepareStatement("INSERT INTO rejected_orders VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING").use { insert ->
         insert.setLong(1, record.topic.id)
         insert.setInt(2, record.partition)
         insert.setLong(3, record.offset)
@@ -68,6 +69,8 @@ fun processOrders(
                             error is InvalidOrder -> error
                             error is CharacterCodingException -> InvalidOrder("Invalid text", error)
                             error is NumberFormatException -> InvalidOrder("Invalid number", error)
+                            error is PublicationException && error.cause is IllegalArgumentException ->
+                                InvalidOrder("Invalid publication", error)
                             error is SQLException && error.isDataError() ->
                                 InvalidOrder("SQLSTATE ${error.sqlState}", error)
                             else -> throw error
@@ -76,8 +79,8 @@ fun processOrders(
                         try {
                             db.rollback(before)
                         } catch (rollback: Throwable) {
-                            bad.addSuppressed(rollback)
-                            throw bad
+                            rollback.addSuppressed(bad)
+                            throw rollback
                         }
                         putAside(db, record, bad)
                     }
@@ -95,6 +98,28 @@ fun processOrders(
             if (error.isDataError()) throw error
             System.err.println(error)
             Thread.sleep(1000)
+        }
+    }
+}
+
+fun retryOrder(
+    pool: DataSource,
+    topicId: Long,
+    partition: Int,
+    offset: Long,
+    handle: (Connection, ByteArray?, ByteArray?) -> Unit,
+) {
+    pool.transaction { db ->
+        db.prepareStatement("""
+            DELETE FROM rejected_orders WHERE topic_id=? AND part=? AND source_offset=?
+            RETURNING key_bytes, value_bytes
+        """).use { delete ->
+            delete.setLong(1, topicId)
+            delete.setInt(2, partition)
+            delete.setLong(3, offset)
+            delete.executeQuery().use { row ->
+                if (row.next()) handle(db, row.getBytes(1), row.getBytes(2))
+            }
         }
     }
 }

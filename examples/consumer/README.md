@@ -48,5 +48,7 @@ separate from the two finite commands above.
 Both files also show [how to set a bad order aside](../../docs/troubleshooting.md#a-message-always-fails).
 During `resume`, [CheckOrders.kt](src/main/kotlin/example/CheckOrders.kt)
 runs each `processOrders` with three orders. The middle one violates a
-CHECK constraint. The check expects both good orders exactly once, one
-rejected row and a saved position of three.
+CHECK constraint. On first delivery and on replay with a fresh group, the check expects both good orders exactly once, one
+rejected row and a saved position of three. A failed retry leaves the row
+in place. After correcting the value the same handler accepts it once,
+even if two retries run in succession.
