@@ -491,6 +491,22 @@ BEGIN
 END $$;
 REVOKE EXECUTE ON FUNCTION jpgmq.delete_topic, jpgmq.delete_group FROM PUBLIC;
 
+CREATE FUNCTION jpgmq.guard_topic() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_OP='DELETE' THEN
+        IF to_regclass(format('jpgmq.log_%s', OLD.id)) IS NULL AND
+           to_regclass(format('jpgmq.latest_%s', OLD.id)) IS NULL THEN RETURN OLD; END IF;
+        RAISE EXCEPTION 'Topic % still has tables. Use jpgmq.delete_topic instead', OLD.name;
+    END IF;
+    IF (OLD.id,OLD.name,OLD.partitions,OLD.partitioner,OLD.slots,OLD.compression,OLD.key_lookup,OLD.cleanup_policy='DELETE') =
+       (NEW.id,NEW.name,NEW.partitions,NEW.partitioner,NEW.slots,NEW.compression,NEW.key_lookup,NEW.cleanup_policy='DELETE')
+    THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'This setting of topic % is fixed at creation', OLD.name;
+END $$;
+CREATE TRIGGER guard_topic BEFORE DELETE OR UPDATE OF id,name,partitions,partitioner,slots,compression,key_lookup,cleanup_policy
+    ON jpgmq.topics FOR EACH ROW EXECUTE FUNCTION jpgmq.guard_topic();
+
 -- first_offset is Kafka's beginning offset. For a time-based topic that is
 -- where the last emptied segment ended.
 CREATE VIEW jpgmq.partitions AS

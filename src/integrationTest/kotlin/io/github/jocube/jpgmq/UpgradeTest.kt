@@ -105,8 +105,10 @@ internal class UpgradeTest : CompactFixture() {
             val name = "future_$column"
             create(TopicConfig(name, 1))
             db.execute("""
+                ALTER TABLE jpgmq.topics DISABLE TRIGGER guard_topic;
                 ALTER TABLE jpgmq.topics DROP CONSTRAINT topics_${column}_check;
-                UPDATE jpgmq.topics SET $column='$value' WHERE name='$name'
+                UPDATE jpgmq.topics SET $column='$value' WHERE name='$name';
+                ALTER TABLE jpgmq.topics ENABLE TRIGGER guard_topic
             """)
             val error = assertThrows(IllegalStateException::class.java) { Jpgmq.openTopic(source, name) }
             assertEquals("Topic $name uses unknown $column '$value'. Upgrade jpgmq.", error.message)

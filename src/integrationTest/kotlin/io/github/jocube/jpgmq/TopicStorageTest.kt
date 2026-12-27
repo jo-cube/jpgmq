@@ -12,6 +12,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
 internal class TopicStorageTest : StorageFixture() {
+    @Test fun `the catalog refuses plain deletion and changes to identity routing and storage`() {
+        val plain = assertThrows(SQLException::class.java) { db.execute("DELETE FROM jpgmq.topics") }
+        assertTrue("jpgmq.delete_topic" in plain.message!!)
+        for (change in listOf(
+            "id=DEFAULT", "name='Events'", "partitions=5", "partitioner='MURMUR3'", "slots=9",
+            "compression='OFF'", "key_lookup=false", "cleanup_policy='COMPACT'", "cleanup_policy='COMPACT_DELETE'",
+        )) {
+            val error = assertThrows(SQLException::class.java, { db.execute("UPDATE jpgmq.topics SET $change") }, change)
+            assertTrue("fixed at creation" in error.message!!, error.message)
+        }
+        val state = create(TopicConfig("state", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+        assertThrows(SQLException::class.java) { db.execute("UPDATE jpgmq.topics SET cleanup_policy='DELETE' WHERE id=${state.id}") }
+        db.execute("UPDATE jpgmq.topics SET name=name, partitions=partitions, cleanup_policy=cleanup_policy")
+        assertEquals(topic.config, Jpgmq.openTopic(source, "events").config)
+    }
+
     @Test fun `changing settings preserves the topic and its assignments`() {
         val before = topic
         consumer().use { reader ->

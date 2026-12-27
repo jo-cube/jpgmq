@@ -302,14 +302,17 @@ internal class SharedCleanupTest : CompactFixture() {
     }
 
     @Test fun `only active folds may shorten the database rest`() {
-        state()
-        db.execute("UPDATE jpgmq.topics SET rest_factor=0.25,last_fold=now()-interval '5 seconds',idle_leaf=NULL WHERE id=${topic.id}")
         fun delay(end: String = "now()") =
             scalar("SELECT jpgmq.rest_delay(($end)-interval '100 milliseconds',$end)").toDouble()
+        val recent = "rest_factor=0.25,last_fold=now()-interval '5 seconds',idle_leaf=NULL"
+        db.execute("UPDATE jpgmq.topics SET $recent WHERE id=${topic.id}")
+        assertEquals(1000.0, delay(), "DELETE")
+        state()
+        db.execute("UPDATE jpgmq.topics SET $recent WHERE id=${topic.id}")
         assertEquals(25.0, delay())
         // No further samples, as with an orphaned grant or a locked topic.
         assertEquals(1000.0, delay("now()+interval '21 seconds'"))
-        for (change in listOf("attempts=1", "last_error='failure'", "idle_leaf='${log}_0'::regclass", "cleanup_policy='DELETE'")) {
+        for (change in listOf("attempts=1", "last_error='failure'", "idle_leaf='${log}_0'::regclass")) {
             db.execute("UPDATE jpgmq.topics SET $change WHERE id=${topic.id}")
             assertEquals(1000.0, delay(), change)
             db.execute("UPDATE jpgmq.topics SET attempts=0,last_error=NULL,idle_leaf=NULL WHERE id=${topic.id}")
