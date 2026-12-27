@@ -33,7 +33,7 @@ internal class TopicStorageTest : StorageFixture() {
         consumer().use { reader ->
             reader.poll(Duration.ZERO)
             val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))
-            db.execute(guide.substringAfter("### Changing topic settings").substringAfter("```sql").substringBefore("```"))
+            db.execute(guide.substringAfter("### Changing and removing").substringAfter("```sql").substringBefore("```"))
             val after = Jpgmq.openTopic(source, before.config.name)
             assertEquals(Duration.ofDays(2), after.config.retention)
             assertEquals(before, after)

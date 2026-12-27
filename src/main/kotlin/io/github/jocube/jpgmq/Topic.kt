@@ -1,6 +1,9 @@
 package io.github.jocube.jpgmq
 
-/** A database-local topic identified by id and name. Settings reflect when it was opened. Use [Jpgmq.createTopic] or [Jpgmq.openTopic] on the same primary as your handles. */
+/**
+ * A database-local topic with the settings seen at creation or open. Recreating the name gives it a new id.
+ * Use [Jpgmq.createTopic] or [Jpgmq.openTopic] on the same primary as your handles.
+ */
 public class Topic internal constructor(
     public val id: Long,
     public val config: TopicConfig,
