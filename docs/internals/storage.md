@@ -315,3 +315,10 @@ rolls back, including any new positions. Otherwise deleting the heads
 waits for the join. Check leases again in a fresh snapshot, locking members
 in rebalance order to include any concurrent renewal. Remove expired
 incarnations, preserving positions on every other topic.
+
+Group deletion takes the same group lock as joining and rebalancing,
+then checks each locked member even for a single-topic reset. A join
+that loses the group between insertion and locking must retry. Deleting
+the whole group retires its id. A fresh consumer uses its configured start
+for missing positions. A returning incarnation still takes the conservative
+replay path used after failover.

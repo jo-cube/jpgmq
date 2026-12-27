@@ -27,7 +27,8 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
             it.setString(1, config.groupId)
             it.executeUpdate()
         }
-        val member = Member(checkNotNull(lockGroup(c)), topics.associateBy { it.id }, UUID.randomUUID())
+        val group = lockGroup(c) ?: throw SQLException("Group ${config.groupId} was deleted during join. Retry poll.", "42704")
+        val member = Member(group, topics.associateBy { it.id }, UUID.randomUUID())
         // A standby can lose the join itself. Never sample LATEST twice
         // on a live handle, even when there are no surviving positions.
         val earliest = previous != null || config.autoOffsetReset == AutoOffsetReset.EARLIEST

@@ -466,9 +466,30 @@ BEGIN
     DELETE FROM jpgmq.segments WHERE topic_id=t.id;
     DELETE FROM jpgmq.floors WHERE topic_id=t.id;
     DELETE FROM jpgmq.topics WHERE id=t.id;
-END
-$$;
-REVOKE EXECUTE ON FUNCTION jpgmq.delete_topic FROM PUBLIC;
+END $$;
+
+CREATE FUNCTION jpgmq.delete_group(group_name text, topic_name text DEFAULT NULL) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE g bigint; t bigint; m jpgmq.members;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'Deleting a group requires READ COMMITTED';
+    END IF;
+    SELECT id INTO g FROM jpgmq.groups WHERE name=group_name FOR UPDATE;
+    IF NOT FOUND THEN RAISE undefined_object USING MESSAGE=format('Group %L not found', group_name); END IF;
+    IF topic_name IS NOT NULL THEN t := (jpgmq.find_topic(topic_name, NULL)).id; END IF;
+    FOR m IN SELECT * FROM jpgmq.members WHERE group_id=g ORDER BY member_id FOR UPDATE LOOP
+        IF m.server_started=pg_postmaster_start_time() AND m.lease_until>clock_timestamp() THEN
+            RAISE object_in_use USING MESSAGE=format('Close members of group %L first', group_name);
+        END IF;
+    END LOOP;
+    DELETE FROM jpgmq.assignments WHERE group_id=g AND (t IS NULL OR topic_id=t);
+    IF t IS NULL THEN
+        DELETE FROM jpgmq.members WHERE group_id=g;
+        DELETE FROM jpgmq.groups WHERE id=g;
+    END IF;
+END $$;
+REVOKE EXECUTE ON FUNCTION jpgmq.delete_topic, jpgmq.delete_group FROM PUBLIC;
 
 -- first_offset is Kafka's beginning offset. For a time-based topic that is
 -- where the last emptied segment ended.
