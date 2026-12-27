@@ -402,7 +402,7 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val beat = CountDownLatch(1)
         val releaseBeat = CountDownLatch(1)
         val switcher = Switch(source)
-        switcher.sticky = object : Intercept(source) {
+        val heartbeat = object : Intercept(source) {
             override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
                 if (statement.toString().contains("UPDATE jpgmq.members")) {
                     beat.countDown()
@@ -419,7 +419,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
             }).use { c ->
                 c.subscribe(t)
                 assertEquals(listOf(0L), c.poll(short).map { it.offset })
-                // Wait for the first heartbeat to set recheck = true, then hold it so no second heartbeat fires.
+                // The initial fetch can clear a recheck requested just after joining.
+                switcher.sticky = heartbeat
                 beat.pass()
                 val peer = Membership(source, config(), listOf(t))
                 db.execute("UPDATE jpgmq.members SET lease_until='-infinity'")
@@ -757,7 +758,7 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         val beat = CountDownLatch(1)
         val releaseBeat = CountDownLatch(1)
         val switcher = Switch(source)
-        switcher.sticky = object : Intercept(source) {
+        val heartbeat = object : Intercept(source) {
             override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
                 if (statement.toString().contains("UPDATE jpgmq.members")) {
                     beat.countDown()
@@ -790,6 +791,8 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
                 val p0 = b0.single().topicPartition
                 val p1 = b1.single().topicPartition
                 staleBatch = b1
+                // Neither setup poll should consume the recheck for the loss below.
+                switcher.sticky = heartbeat
                 db.execute("UPDATE jpgmq.members SET lease_until=now() + interval '1 minute'")
                 beat.pass()
                 db.execute("UPDATE jpgmq.assignments SET member_id=NULL, generation=generation+1 WHERE topic_id=${t.id} AND partition_id=${p0.partition}")
@@ -1426,7 +1429,7 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
 
     private class Switch(private val source: DataSource) : DataSource by source {
         var next: DataSource? = null
-        var sticky: DataSource? = null
+        @Volatile var sticky: DataSource? = null
         override fun getConnection(): Connection = (next ?: sticky ?: source).also { next = null }.connection
     }
 }
