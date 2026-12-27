@@ -84,6 +84,12 @@ A call may include a wait for a partition, several loans, recovery,
 callbacks or an earlier queued read. Bound each pool checkout, socket and
 application callback separately.
 
+For heartbeats the cancellation limit is the shorter of `requestTimeout`
+and half a heartbeat interval (7.5 s by default, rounded down to whole
+milliseconds with a 1 ms minimum). Keep the pool checkout timeout well
+below the heartbeat interval. A stuck checkout delays even the retry,
+and a long checkout or silent connection can still cost the lease.
+
 An immediate batch can wait up to one `requestTimeout` for a place on
 its partition. An expired wait fails as `NOT_COMMITTED` before checkout.
 A late joiner inherits the remaining wait and can fail in less than a

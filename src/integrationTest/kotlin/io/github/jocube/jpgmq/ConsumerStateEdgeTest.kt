@@ -876,6 +876,49 @@ internal class ConsumerStateEdgeTest : StorageFixture() {
         }
     }
 
+    @Test fun `one blocked renewal keeps the same owner and uncommitted work`() {
+        publish(topic, 1)
+        val attempts = AtomicInteger()
+        val cancelled = CountDownLatch(1)
+        val retried = CountDownLatch(1)
+        val pool = object : Intercept(source) {
+            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                if ("SET lease_until" !in statement.toString()) return statement.executeQuery()
+                return when (attempts.incrementAndGet()) {
+                    // Start from a full lease after the first successful heartbeat.
+                    2 -> source.connection.use { gate ->
+                        gate.autoCommit = false
+                        gate.createStatement().use { it.execute("SELECT FROM jpgmq.members FOR UPDATE") }
+                        try {
+                            statement.executeQuery()
+                        } catch (error: SQLException) {
+                            if (error.sqlState == "57014") cancelled.countDown()
+                            throw error
+                        } finally { gate.rollback() }
+                    }
+                    3 -> statement.executeQuery().also { retried.countDown() }
+                    else -> statement.executeQuery()
+                }
+            }
+        }
+        Consumer(pool, config {
+            sessionTimeout = Duration.ofMillis(1500)
+            requestTimeout = Duration.ofSeconds(1)
+        }).use { c ->
+            c.subscribe(topic)
+            val batch = c.poll(ZERO)
+            assertEquals(4, batch.size)
+            val owner = scalar("SELECT member_id FROM jpgmq.members")
+            cancelled.pass()
+            retried.pass()
+            assertEquals("t", scalar("SELECT lease_until > clock_timestamp() FROM jpgmq.members"))
+            assertTrue(c.poll(ZERO).isEmpty())
+            assertEquals(owner, scalar("SELECT member_id FROM jpgmq.members"))
+            assertEquals(4, c.assignment().size)
+            c.commit(batch)
+        }
+    }
+
     @Test fun `local drain stops after one heartbeat interval when heartbeats hang`() {
         val t = create(TopicConfig("drain-hb", 1))
         publish(t, 5)

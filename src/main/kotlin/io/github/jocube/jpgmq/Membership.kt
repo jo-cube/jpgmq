@@ -3,6 +3,7 @@ package io.github.jocube.jpgmq
 import java.sql.Connection
 import java.sql.SQLException
 import java.sql.Types
+import java.time.Duration
 import java.util.UUID
 import javax.sql.DataSource
 
@@ -16,8 +17,10 @@ internal const val currentMember = """
 """
 
 internal class Membership(source: DataSource, private val config: ConsumerConfig, private val topics: List<Topic>) {
-    private val source = TimedSource(source, config.requestTimeout)
     private val lease = minOf(config.sessionTimeout, config.maxPollInterval).toMillis()
+    // Half the heartbeat interval leaves room for cancellation and one immediate retry.
+    private val renewal = TimedSource(source, minOf(config.requestTimeout, Duration.ofMillis(maxOf(1, lease / 6))))
+    private val source = TimedSource(source, config.requestTimeout)
 
     fun join(previous: Member? = null): Member = source.transaction { c ->
         c.prepareStatement("INSERT INTO jpgmq.groups(name) VALUES (?) ON CONFLICT DO NOTHING").use {
@@ -219,7 +222,7 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
         }
     }
 
-    fun heartbeat(member: Member, deadline: Long, stopping: () -> Boolean = { false }): Boolean = source.borrow { c ->
+    fun heartbeat(member: Member, deadline: Long, stopping: () -> Boolean = { false }): Boolean = renewal.borrow { c ->
         c.prepareStatement("""
             WITH held AS MATERIALIZED (
                 SELECT group_id,member_id,lease_until FROM jpgmq.members

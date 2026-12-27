@@ -14,8 +14,11 @@ and can leave an unrenewed lease. It cannot reinitialize existing starts.
 A leave removes its incarnation and recomputes the distribution. Every
 rebalance also retires expired members and members of a previous server.
 Heartbeat locks just the member and checks expiry **after** waiting.
-The client deducts checkout time from the remaining poll interval before
-binding the renewal. Network delays can still postpone the start of the
+Each scheduled renewal can try twice in sequence. An exception on the
+first loan triggers one immediate retry. The usual delay after the pair
+bounds the rate even when checkout fails immediately. An empty UPDATE
+does not trigger a retry. The client deducts checkout time from the
+remaining poll interval before binding the renewal. Network delays can still postpone the start of the
 server statement. It cannot insert a missing member or shorten a newer renewal.
 
 One member row stores the subscribed topic IDs. In increasing topic ID

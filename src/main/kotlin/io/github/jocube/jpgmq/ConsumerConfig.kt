@@ -19,7 +19,7 @@ public class ConsumerConfig private constructor(internal val groupId: String, op
     public class Options internal constructor() {
         /** Participate in the automatic cleaner shared by this pool. */
         public var automaticCleanup: Boolean = true
-        /** Request cancellation per library statement after this many whole milliseconds. Excludes pool checkout. */
+        /** Request cancellation per library statement after this many whole milliseconds. Heartbeats can cancel earlier. Excludes pool checkout. */
         public var requestTimeout: Duration = DEFAULT_REQUEST_TIMEOUT
         /** Where to start a partition without a saved position. */
         public var autoOffsetReset: AutoOffsetReset = AutoOffsetReset.LATEST

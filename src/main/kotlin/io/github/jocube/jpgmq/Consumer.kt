@@ -138,8 +138,14 @@ public class Consumer(
                 timer.scheduleWithFixedDelay({
                     val live = owner.get()
                     if (live == null) timer.shutdown()
-                    else try { live.heartbeat() } catch (error: Exception) {
-                        warning(Consumer::class.java, "Heartbeat failed. Poll will check membership.", error)
+                    else for (attempt in 1..2) {
+                        if (live.stopping) break
+                        try {
+                            live.heartbeat()
+                            break
+                        } catch (error: Exception) {
+                            if (attempt == 2) warning(Consumer::class.java, "Heartbeat failed twice. Poll will check membership.", error)
+                        }
                     }
                 }, interval, interval, NANOSECONDS)
             }
