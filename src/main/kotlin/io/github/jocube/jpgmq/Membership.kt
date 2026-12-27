@@ -73,15 +73,22 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
                 """)
             }
         }
+        // Pin one head per topic until commit, after any log scans. A concurrent deletion
+        // must see this lease or leave us short of heads and roll back the whole join.
         c.prepareStatement("""
             INSERT INTO jpgmq.members(group_id,member_id,topics,lease_until)
-            VALUES (?, ?, ?, pg_catalog.clock_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond'))
+            SELECT ?, ?, ?, pg_catalog.clock_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond')
+            FROM (SELECT FROM jpgmq.heads WHERE topic_id=ANY(?::bigint[]) AND partition_id=0 FOR KEY SHARE) pinned
+            HAVING pg_catalog.count(*)=?::bigint
         """).use {
             it.setLong(1, member.group)
             it.setObject(2, member.id)
-            it.setObject(3, member.topics.keys.toLongArray(), Types.ARRAY)
+            val ids = member.topics.keys.toLongArray()
+            it.setObject(3, ids, Types.ARRAY)
             it.setLong(4, lease)
-            it.executeUpdate()
+            it.setObject(5, ids, Types.ARRAY)
+            it.setLong(6, ids.size.toLong())
+            if (it.executeUpdate() != 1) throw SQLException("A subscribed topic is gone. Check the subscription.", "42704")
         }
         balance(c, member.group, previous, missingStarts = previous != null && inserted > 0)
         member

@@ -247,7 +247,13 @@ public class Consumer(
         }
         reading = null
         subscribed().applyPauses()
-        try { read.result() } catch (error: Throwable) { subscribed().snapshot(); throw error }
+        try { read.result() } catch (error: Throwable) {
+            subscribed().snapshot()
+            if (error is SQLException && error.sqlState == "42P01") {
+                throw SQLException("${error.diagnostic()} A subscribed topic may have been deleted. Check the subscription.", error.sqlState, error)
+            }
+            throw error
+        }
         return true
     }
 

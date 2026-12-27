@@ -298,3 +298,20 @@ the identity only then. A new registration before removal keeps the same
 thread. Otherwise the closer joins it. Registrations are weak, and the
 thread inherits no application thread locals. Collection is a fallback
 for abandoned handles. Explicit close is the deterministic shutdown boundary.
+
+## Topic deletion
+
+At READ COMMITTED, lock the topic first so maintenance finishes or skips
+it. Check for live readers before queuing DDL. Drop the view before the
+log, as a view reader opens them. Publishers waiting for a head already
+hold the log, so drain it before touching heads. A compacted poll can
+open latest first. If latest is busy after the log lock, fail immediately
+with 55P03 and roll back so that reader can proceed.
+
+A join can choose LATEST without opening the log. After any log scans its
+member insert takes KEY SHARE on head zero of every topic. This permits
+ordinary head updates. If deletion wins, a head is missing and the join
+rolls back, including any new positions. Otherwise deleting the heads
+waits for the join. Check leases again in a fresh snapshot, locking members
+in rebalance order to include any concurrent renewal. Remove expired
+incarnations, preserving positions on every other topic.

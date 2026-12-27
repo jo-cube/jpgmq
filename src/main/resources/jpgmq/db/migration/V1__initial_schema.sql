@@ -432,6 +432,44 @@ CREATE TABLE jpgmq.segments (
     PRIMARY KEY (topic_id, number)
 );
 
+CREATE FUNCTION jpgmq.delete_topic(topic_name text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE t jpgmq.topics; m jpgmq.members;
+BEGIN
+    IF current_user <> (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='jpgmq') THEN
+        RAISE insufficient_privilege USING MESSAGE='Run delete_topic as the owner of schema jpgmq';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'Deleting a topic requires READ COMMITTED';
+    END IF;
+    SELECT * INTO t FROM jpgmq.topics WHERE name=topic_name FOR UPDATE;
+    IF NOT FOUND THEN RAISE undefined_object USING MESSAGE=format('Topic %L not found', topic_name); END IF;
+    IF EXISTS (SELECT FROM jpgmq.members WHERE t.id=ANY(topics) AND server_started=pg_postmaster_start_time()
+               AND lease_until>clock_timestamp()) THEN
+        RAISE object_in_use USING MESSAGE=format('Close consumers of topic %L first', topic_name);
+    END IF;
+    EXECUTE format('DROP VIEW jpgmq.%I', CASE WHEN length(t.name)<=54 THEN 'messages_'||t.name
+        ELSE 'messages_'||left(t.name,53-length(t.id::text))||'$'||t.id::text END);
+    EXECUTE format('DROP TABLE jpgmq.log_%s', t.id);
+    IF t.cleanup_policy<>'DELETE' THEN
+        EXECUTE format('LOCK TABLE jpgmq.latest_%s IN ACCESS EXCLUSIVE MODE NOWAIT', t.id);
+        EXECUTE format('DROP TABLE jpgmq.latest_%s', t.id);
+    END IF;
+    DELETE FROM jpgmq.heads WHERE topic_id=t.id;
+    FOR m IN SELECT * FROM jpgmq.members WHERE t.id=ANY(topics) ORDER BY group_id,member_id FOR UPDATE LOOP
+        IF m.server_started=pg_postmaster_start_time() AND m.lease_until>clock_timestamp() THEN
+            RAISE object_in_use USING MESSAGE=format('Close consumers of topic %L first', topic_name);
+        END IF;
+    END LOOP;
+    DELETE FROM jpgmq.members WHERE t.id=ANY(topics);
+    DELETE FROM jpgmq.assignments WHERE topic_id=t.id;
+    DELETE FROM jpgmq.segments WHERE topic_id=t.id;
+    DELETE FROM jpgmq.floors WHERE topic_id=t.id;
+    DELETE FROM jpgmq.topics WHERE id=t.id;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION jpgmq.delete_topic FROM PUBLIC;
+
 -- first_offset is Kafka's beginning offset. For a time-based topic that is
 -- where the last emptied segment ended.
 CREATE VIEW jpgmq.partitions AS

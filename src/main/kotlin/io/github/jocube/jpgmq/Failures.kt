@@ -18,6 +18,7 @@ public class PublicationException internal constructor(
     cause: Throwable,
 ) : SQLException("${cause.diagnostic()} [$outcome]" + when {
     outcome == WriteOutcome.UNKNOWN -> " Check durable state before retrying. A retry may duplicate messages."
+    cause is SQLException && cause.sqlState == "42P01" -> " The topic may have been deleted. Reopen it before publishing."
     cause is OutOfMemoryError -> " Publication ran out of memory before commit. Check heap and outstanding calls."
     else -> ""
 }, (cause as? SQLException)?.sqlState, cause)

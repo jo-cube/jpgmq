@@ -84,6 +84,7 @@ internal class OperatorTest : StorageFixture() {
         for (t in topics + topic) for (call in lookups) db.query("SELECT * FROM jpgmq.${call.format(t.config.name)}")
         for (view in db.query("SELECT quote_ident(viewname) FROM pg_views WHERE schemaname='jpgmq'")) db.query("SELECT * FROM jpgmq.$view")
         assertEquals("0", scalar("SELECT count(*) FROM jpgmq.topics WHERE last_error IS NOT NULL"))
+        for (t in topics + topic) db.execute("SELECT jpgmq.delete_topic('${t.config.name}')")
     }
 }
 
