@@ -355,6 +355,33 @@ internal open class TimeBasedGapTest : StorageFixture() {
         }
     }
 
+    @Test fun `the guide skips only an approved expired range on a DELETE topic`() {
+        fun pollOrders(reader: Consumer, approve: (ExpiredMessagesException) -> Boolean): ConsumerBatch {
+            while (true) {
+                try {
+                    return reader.poll(Duration.ofSeconds(1))
+                } catch (error: ExpiredMessagesException) {
+                    if (!approve(error)) throw error
+                    reader.seek(error.topicPartition, error.until)
+                }
+            }
+        }
+
+        consumer().use { reader ->
+            assertTrue(reader.poll(ZERO).isEmpty())
+            publish(2)
+            db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
+            publish()
+            assertThrows(ExpiredMessagesException::class.java) { pollOrders(reader) { false } }
+            assertEquals(0L, saved())
+            val batch = pollOrders(reader) { it.from == 0L && it.until == 2L }
+            assertEquals(2L, saved())
+            assertEquals(2L, batch.single().offset)
+            reader.commit(batch)
+            assertEquals(3L, saved())
+        }
+    }
+
     @Test fun `an abandoned gap cannot override a subsequent seek`() {
         publish()
         consumer().use { it.poll(ZERO) }

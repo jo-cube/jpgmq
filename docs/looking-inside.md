@@ -85,11 +85,12 @@ reader due to receive this partition in a planned transfer.
 next publication offset (`head`), even where compaction removed messages.
 [Diagnose lag](troubleshooting.md#my-consumer-is-behind).
 
-For [rebuilds](rebuilding.md#what-ready-means), `start_floor` and
-`start_target` record the compaction boundary and head at initial assignment
-or restart. `rebuild_distance` counts offsets to the larger of that target
-and the current compaction boundary. `caught_up` compares saved progress
-with current bounds. SQL cannot see unsaved deliveries or offsets the
+At the start of a [rebuild](rebuilding.md#what-ready-means), `start_floor`
+records how far cleanup has compacted and `start_target` records the head.
+If the target was 80 but cleanup has now reached 90, a saved position of
+75 leaves `rebuild_distance` at 15. At position 90, `caught_up` becomes
+true if cleanup has stayed there. A later append can still leave ordinary lag.
+SQL cannot see unsaved deliveries or offsets the
 reader passed locally without seeing a record.
 Ignoring empty batches can leave a ready reader ahead of its saved position.
 

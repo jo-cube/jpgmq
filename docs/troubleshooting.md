@@ -16,6 +16,10 @@ including holes left by compaction. If `position < first_offset`,
 | All partitions move but fall behind | Measure handler and commit time. Batch SQL work. Raise `maxPollRecords` only if processing still fits in `maxPollInterval`. Add readers up to the partition count. On distant links try increasing `fetchMaxBytes`. |
 | One partition falls behind | Check for one busy key or a slow handler. More readers cannot split that partition. Batch its work or redistribute keys if ordering permits. |
 
+No rows means there is no saved assignment matching your filter.
+Check the database and names, whether the first poll joined the group
+and whether someone deleted it. A caught-up group still has rows.
+
 No `member_id` means no owner. Check that the service is running,
 subscribed and polling. `lease_until` is when the reader’s right to keep
 reading expires. If it stops advancing, check for
@@ -147,6 +151,11 @@ the log or when a key expires.
 | `retry lock` | Tries the lock again. | Find the blocker in `blocked_on`. |
 | `retry` | Repeats a failed step. | Fix `last_error` before `retry_at`. |
 
+In [cleanup metrics](observability.md), `rotate` becomes `turn`, `move heads`
+becomes `move`, `compact` becomes `fold` and `empty segment` becomes `empty`.
+For `expire keys` look for `expire_markers` or `expire_age`. A retry reports
+the operation it attempted.
+
 ## Several instances of one service
 
 For three instances sharing orders use the same `groupId` on all three.
@@ -169,11 +178,15 @@ use the matching build. Never repair or baseline over the mismatch.
 For a rolling upgrade between supported releases, migrations must keep
 supported older clients working.
 
-1. Check that the release supports your current version. Review schema
-   changes and grants, test on a restored copy and back up before upgrading.
+1. Check the release notes for the oldest version that may run alongside
+   the new one. Review schema changes and grants, test on a restored copy
+   and back up before upgrading.
 2. Run the new `Jpgmq.initialize` as [schema owner](production.md#startup)
    before starting new readers and writers. A setup job or any new instance
    with owner rights can do this. Concurrent starts wait their turn.
    Supported old instances may keep working during migration and rollout.
+   If one restarts and calls its older `initialize`, Flyway can warn that
+   the schema is newer than its migrations. This warning alone allows
+   startup. A failed validation still requires investigation.
 3. Apply required grants and roll out the new clients. Enable new topic
    settings only after **every** reader and writer supports them.

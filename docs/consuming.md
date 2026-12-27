@@ -47,10 +47,10 @@ close and reopen from saved positions. Close never commits automatically.
 - Plain `commit()` saves all outstanding deliveries. Plain `commit(batch)`
   saves through that poll across the subscription. Repeating a plain
   commit or saving an older batch in the same delivery sequence does nothing.
-- Suppose you process batch A and the next poll B is empty. Committing B
-  can save A if the read completed. If the wait timed out during a read
-  or the consumer postponed a callback, committing B does nothing.
-  **Commit A itself.** You cannot tell which happened from B’s size.
+- **Commit the batch you processed.** If the next poll is empty,
+  `commit(emptyBatch)` can still save the previous batch. It does so
+  after a completed read. If the read is still running or a callback
+  was postponed, it saves nothing. Both empty results look the same.
 - Rejection, rollback, loss of ownership or a seek invalidates outstanding
   batches. After the consumer discards unsaved records, `commit()` can
   fail until you poll again. Never use it to test ownership. With nothing
@@ -86,11 +86,12 @@ floor, zero without age expiry. When compaction removes an older value,
 the reader can pass its offset without delivering a record. This is a
 **skip**. An entire poll can contain only skips.
 
-Skips need no acknowledgement. If you restart from an older saved
-position, however, the reader can report expiry even where you saw no
-values. To save skips while using commit blocks, pass the empty batch
-**with a block**. The consumer runs it only for new skips. Otherwise
-it leaves earlier batches valid and does nothing.
+You can keep polling without saving skips. Suppose cleanup removed offsets
+4 and 5 and the reader passed both without delivering a value. If you
+restart at the saved position 4 after a delete marker expired, you may
+get an expiry error. To save the new position 6, pass that empty batch
+**with a block**. The consumer runs the block only for new skips.
+Otherwise it leaves earlier batches valid and does nothing.
 
 Avoid plain `commit(emptyBatch)` in a loop that saves SQL results.
 It could acknowledge earlier records without saving their results.
@@ -100,7 +101,7 @@ rebuilds from scratch on restart.
 
 ## Handling failures
 
-- After `CommitException`, including confirmed cancellation
+- After `CommitException` (a subclass of `SQLException`), including confirmed cancellation
   (`NOT_COMMITTED`) or [`UNKNOWN`](troubleshooting.md#the-result-is-unknown),
   discard outstanding batches and poll again.
 - On `DataLossException`, stop. The position is beyond the head (the
@@ -110,6 +111,8 @@ rebuilds from scratch on restart.
   range (gap) starts at `from` and ends just before `until`. The error
   repeats until resolved. On compacted topics even a gap with no visible
   values can hide a forgotten delete. [Clear and restart](rebuilding.md#durable-state).
+- A statement inside your block can throw a plain `SQLException`.
+  The consumer rolls back the block. Discard the batch and poll again.
 - On other SQL errors while reading, keep outstanding deliveries. Check
   SQLSTATE, primary, isolation, pool, grants and repeated membership
   changes. Back off and limit retries. Fix invalid arguments or concurrent use.
@@ -120,6 +123,25 @@ dropped those batches, reopen and inspect the gap again. After rollback
 or a change of owner, poll for the current gap. It can now include those
 earlier records. Stop, replay retained history or deliberately skip the
 missing range with `seek(error.topicPartition, error.until)`.
+
+For a `DELETE` subscription with no outstanding work, let `approve` check
+the partition and exact range against an operator’s decision. Use
+`java.time.Duration` and the jpgmq imports from the quick start.
+
+```kotlin
+fun pollOrders(reader: Consumer, approve: (ExpiredMessagesException) -> Boolean): ConsumerBatch {
+    while (true) {
+        try {
+            return reader.poll(Duration.ofSeconds(1))
+        } catch (error: ExpiredMessagesException) {
+            if (!approve(error)) throw error
+            reader.seek(error.topicPartition, error.until)
+        }
+    }
+}
+```
+
+This saves the skip immediately. For a price map, [rebuild instead](rebuilding.md#state-in-memory).
 
 ## Changing members
 
@@ -158,9 +180,10 @@ poll callbacks, but your work counts towards the poll deadline.
 
 If a callback throws, the caller gets the error. Successful writes stand.
 A later poll can repeat `onPartitionsAssigned` for partitions still held.
-The consumer never repeats a failed loss or revocation callback. You can
-get either notice only after `onPartitionsAssigned` has started for that
-partition, even if it threw. A change
+Once `onPartitionsAssigned` starts, even if it throws, the consumer can
+report that partition lost or revoked. It sends neither notice before
+assignment starts. If the loss or revocation handler fails, it gets no retry.
+A change
 during a callback can yield an empty poll and another notice next time.
 
 `close` stops a waiting poll and waits for active code. It checks

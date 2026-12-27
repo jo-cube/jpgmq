@@ -174,7 +174,7 @@ Their cost grows with the number of groups and partitions.
 ```sql
 -- How far is every group behind, and does anybody read?
 SELECT group_name, topic, sum(distance) AS distance,
-       count(*) FILTER (WHERE position < first_offset) AS lost_messages,
+       count(*) FILTER (WHERE position < first_offset) AS expired_partitions,
        count(*) FILTER (WHERE member_id IS NULL OR lease_until < now()) AS unread
 FROM jpgmq.consumer_lag GROUP BY group_name, topic;
 
@@ -188,7 +188,7 @@ SELECT topic, sum(head) AS head, sum(messages) AS messages
 FROM jpgmq.partitions GROUP BY topic;
 ```
 
-Alert when `lost_messages` exceeds zero or `unread` outlasts deployment.
+Alert when `expired_partitions` exceeds zero or `unread` outlasts deployment.
 Both count partitions. During [rebuilds](rebuilding.md#durable-state) also check
 whether delete markers have expired. Investigate `distance` growing over an hour,
 `overdue_seconds` above 300 or `failing`. [Find the cause](troubleshooting.md).

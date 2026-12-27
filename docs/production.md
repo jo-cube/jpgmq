@@ -31,9 +31,12 @@ pool auto-commit default works.
 | Publisher | One per running `publish` statement including interrupted waits, plus up to `maxInFlightRequests` sends. Caller transactions supply their own. |
 | [Cleanup](cleanup.md) | One shared per DataSource object, returned between steps. |
 
-Set `maxInFlightPerPartition` below pool size for long lock waits.
-For a two-connection pool use 1 so the other connection can make
-progress. Count the lock holder, other publishers and sends separately.
+If one transaction locks a partition, other writes to that partition
+can occupy every connection waiting for it. With two pool connections,
+set `maxInFlightPerPartition` to 1 to leave one for another partition.
+Count the transaction holding the lock, other publishers and sends
+separately. The quick start uses the default of 5 with a pool of 5
+because it runs only one publish at a time.
 Multi-partition lists and calls over 4,096 records or 8 MiB each use
 their own connection. A call queued for a partition needs none.
 Raising the limit overlaps more round trips.
@@ -72,7 +75,12 @@ and on SQL in commit blocks.
 |---|---|
 | Shared publish | Allow up to one request timeout in the partition queue, then checkout and another request timeout. Later calls joining the batch get only the remaining wait. Expiry before checkout gives `NOT_COMMITTED`. Lists that run alone skip the queue. |
 | Heartbeat | jpgmq takes the shorter of `requestTimeout` and half the [heartbeat interval](consuming.md#changing-members), rounded down to whole milliseconds with a 1 ms minimum (default 7.5 s). Keep checkout well below the interval or even a retry may arrive too late. |
-| Socket read including commit and rollback | Allow `requestTimeout` plus 3 s, capped by any shorter pool limit. For cancellation, subtract 25% from the socket limit, up to 3 s. Cancellation starts by the earlier of that point and `requestTimeout`. Driver query limits still apply. |
+| Socket read including commit and rollback | With a 30 s request, jpgmq sets a 33 s socket limit and asks to cancel the statement at 30 s. With an 8 s pool limit it keeps 8 s and asks at 6 s. Driver query limits still apply. |
+
+The socket limit is the shorter of the pool limit and `requestTimeout`
+plus 3 s. Reserve a quarter of that limit (at most 3 s) for cancellation.
+Request cancellation when the remaining budget runs out or at
+`requestTimeout`, whichever comes first.
 
 Allow extra connections for simultaneous cancellations. Check that your
 proxy forwards them. Once a cancellation starts, jpgmq waits for it.
@@ -204,7 +212,7 @@ Times use `java.time.Duration`.
 | maxInFlightRequests / maxInFlightPerPartition | 2 / 5 | Limit simultaneous send topics / shared immediate writes, positive |
 | traceHeaders | true | Disable [injection](observability.md#what-a-trace-header-costs) |
 | automaticCleanup | true | Move publisher and consumer cleanup elsewhere |
-| Maintenance passTarget | requestTimeout / 4 | Round down to ≥1 ms. Set 1 ms through requestTimeout |
+| Maintenance passTarget | requestTimeout / 4 | Use whole milliseconds from 1 ms through `requestTimeout`. A 30 s timeout gives a 7,500 ms target by default, a quarter rounded down with a 1 ms minimum |
 | interval | 5 s | Change idle checks, positive through one day |
 | openTelemetry | global | Supply an [instance](observability.md) |
 | requestTimeout | 30 s | Allow 1–2,147,483,647 ms |
