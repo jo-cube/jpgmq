@@ -1,186 +1,119 @@
 # Running in production
 
-Use JDK 25 and one durable PostgreSQL 18+ primary at READ COMMITTED.
-Keep synchronous commits enabled. Size the pool for **concurrent** users,
-including unrelated application work. Set finite checkout, connect and
-server statement timeouts. Choose a pool that interrupts checkout promptly.
-The last close interrupts a waiting cleaner and waits for its thread to exit.
-An active pass can finish. If the driver ignores interruption, checkout
-can still take its configured timeout. Keep the pool open after any close
-timeout. jpgmq closes its loans. You close the pool.
+## Startup
 
-| Handle | Simultaneous connections |
+Use JDK 25 and a durable PostgreSQL 18+ primary at READ COMMITTED.
+Run `Jpgmq.initialize` through a direct owner pool with session affinity.
+Allow Flyway several connections. Concurrent starts wait in turn without
+a retry limit, roughly one per second. Two Flyway starts at the same
+moment in one JVM share the lock retry setting. Run application migrations
+separately. See [Spring Boot](spring.md).
+
+Check the schema owner for `42501` and blocking locks before increasing
+`requestTimeout`. PostgreSQL’s `statement_timeout` applies separately.
+`createTopic` requires a matching definition on repeat.
+
+## Size the pool
+
+Allow for concurrent work including other applications. Return clean
+writable connections. Either pool auto-commit default works. Never wait
+for another loan while holding the last one.
+
+| User | Simultaneous connections |
 |---|---|
-| Consumer | One for foreground work and one for heartbeat. A single slot works if transactions finish promptly. |
-| Publisher | One per running `publish` statement, including interrupted waits, plus up to `maxInFlightRequests` for sends. Calls queued behind a partition use none. Caller transactions use their own connection. |
-| Automatic cleanup or Maintenance | One shared loan per DataSource object, returned between steps. |
-| Initialization | Run separately with an owner data source. Allow Flyway multiple connections and session affinity. |
+| Consumer | One foreground and one heartbeat. One slot works for short transactions. Allow three with concurrent cleanup. |
+| Publisher | One per running `publish` statement including interrupted waits, plus up to `maxInFlightRequests` sends. Caller transactions supply their own. |
+| [Cleanup](cleanup.md) | One shared per DataSource object, returned between steps. |
 
-In Spring Boot 3 applications without their own Flyway migrations, set
-`spring.flyway.enabled=false` and call `Jpgmq.initialize` yourself.
-If the application also runs migrations, use the same Flyway version for
-both. When instances call `initialize` together, they wait for the lock
-without a retry limit and proceed in turn, about one instance per second.
-For a permission error (`42501`), check that the pool uses the schema
-owner. If jpgmq cancels a slow migration statement, check for blocking
-locks before increasing `requestTimeout`. PostgreSQL's own
-`statement_timeout` is separate.
-
-A held partition can occupy up to `maxInFlightPerPartition` connections
-per publisher for shared `publish` statements (default 5). If transactions
-can hold partitions for a long time, set this below the pool size. Use
-1 for a pool of two. Allow separately for the holder itself, other
+Set `maxInFlightPerPartition` below pool size for long lock waits.
+Use 1 for two slots. Allow separately for the lock holder, other
 publishers and sends. Multi-partition lists and calls over 4,096 records
-or 8 MiB can each take another connection, even on that partition.
-More places help overlap round trips to a distant database. Fewer let
-more calls gather into each shared statement.
+or 8 MiB bypass sharing and can each take another loan. Queued calls awaiting a
+partition use none. Higher limits overlap round trips. Lower limits gather larger batches.
 
-Reserve a second slot for overlapping cleanup or renewal, and a third for
-simultaneous foreground, heartbeat and cleanup requests. Schedule enough
-headroom for the longest transaction and pool queue. For tighter isolation
-disable automaticCleanup on all publishers and consumers and use a separate
-Maintenance pool. See [cleanup scheduling](cleanup.md).
-
-Both pool auto-commit defaults work. Return clean, writable connections.
-Use a separate publisher per database and role. Shared workers do not
-inherit the caller's thread locals. For request-specific database state,
-use `publish(connection, records)`.
-Never wait for a second loan while holding the last one. Publish inside
-effects with the supplied connection. Keep blocks short enough for the
-lease even if checkout delays renewal. A stalled transaction can stop
-other work on a small pool.
-
-Slow statement logging can include keys, values and headers from a publish.
+Separate publishers by database and role. Workers do not inherit thread
+locals. For request-specific state supply your own connection.
+Keep transactions shorter than the lease even with delayed renewal.
+Slow SQL logs and errors can expose keys, values and headers.
 Set PostgreSQL [`log_parameter_max_length`](https://www.postgresql.org/docs/18/runtime-config-logging.html#GUC-LOG-PARAMETER-MAX-LENGTH)
-to zero to omit bind parameters from those logs, and set pgJDBC
-[`logServerErrorDetail=false`](https://jdbc.postgresql.org/documentation/use/)
-to keep rejected rows out of exceptions logged by the application.
+to zero to omit bind parameters and pgJDBC [`logServerErrorDetail=false`](https://jdbc.postgresql.org/documentation/use/)
+to suppress rejected row details.
 
 ## Long transactions
 
-An open transaction or old snapshot can keep PostgreSQL from removing old
-row versions. Tables and indexes grow and each update to a busy partition,
-group or compacted `latest_<id>` table can take longer. Once the
-transaction ends and vacuum runs, lookups and folds return to normal cost
-and PostgreSQL reuses the freed space for later updates without growing
-further, but it does not return the file space to the operating system by
-itself, and a taller bloated offset index on `latest_<id>` can add pages
-to rebuilds. Without stopping the application, `REINDEX TABLE CONCURRENTLY
-jpgmq.latest_<id>` shrinks bloated indexes online and restores rebuild
-page counts. Returning heap space to the operating system can require a
-table rewrite. Even an online rewrite with `pg_repack` takes an
-`ACCESS EXCLUSIVE` lock briefly at the start and end. We have not tested
-`pg_repack` with jpgmq. In `pg_stat_activity`,
-sort by `xact_start` with the oldest first. Look for an old `backend_xmin`
-and sessions `idle in transaction`. Check with the owner before
-interrupting a backup, report or application transaction. Commit or roll
-back promptly when the work is finished.
+Sort `pg_stat_activity` by oldest `xact_start`. Check `backend_xmin`
+and `idle in transaction`. Consult owners before interrupting work.
+Finish transactions promptly. Old snapshots prevent vacuum from removing
+old versions. Tables and indexes grow, slowing updates and rebuilds.
+
+Vacuum allows reuse but may leave files large. `REINDEX TABLE CONCURRENTLY
+jpgmq.latest_<id>` shrinks bloated indexes online. Returning heap space
+can require a table rewrite. Even `pg_repack` takes brief ACCESS EXCLUSIVE
+locks at both ends. It is untested here.
 
 ## Timeouts and shutdown
 
-`requestTimeout` (30 s by default) requests cancellation per library
-statement on a borrowed connection. It does not bound a complete call.
-A call may include a wait for a partition, several loans, recovery,
-callbacks or an earlier queued read. Bound each pool checkout, socket and
-application callback separately.
+Set finite checkout, connection, socket, callback and server statement
+limits. `requestTimeout` requests cancellation per borrowed statement.
+It cannot bound a call with multiple statements, loans, recovery or queued
+reads. Caller connections and effects retain their own limits.
 
-For heartbeats the cancellation limit is the shorter of `requestTimeout`
-and half a heartbeat interval (7.5 s by default, rounded down to whole
-milliseconds with a 1 ms minimum). Keep the pool checkout timeout well
-below the heartbeat interval. A stuck checkout delays even the retry,
-and a long checkout or silent connection can still cost the lease.
+| Allow for | Budget |
+|---|---|
+| Shared publish | Up to one request timeout before checkout, then checkout and another request timeout. Late joiners inherit remaining wait. Expiry before checkout gives `NOT_COMMITTED`. Independent lists skip this wait. |
+| Heartbeat | Shorter of request timeout and half the heartbeat interval, rounded down to at least 1 ms (default 7.5 s). Keep checkout well below the interval or even retry can miss renewal. |
+| Socket read including commit and rollback | Request timeout plus 3 s, capped by any shorter pool limit. Cancellation starts by the earlier of request timeout and socket limit less 25% (at most 3 s earlier). Driver query limits still apply. |
 
-An immediate batch can wait up to one `requestTimeout` for a place on
-its partition. An expired wait fails as `NOT_COMMITTED` before checkout.
-A late joiner inherits the remaining wait and can fail in less than a
-full `requestTimeout`. Then allow one pool checkout and one statement
-with its own timeout. The budget through a cancellation request is
-`2 × requestTimeout + checkout timeout`. With 30 s requests
-and 5 s checkout, allow 65 s plus scheduling, driver work and the
-cancellation and socket waits below.
-Independent lists skip the partition wait.
+Allow simultaneous cancel connections and check proxy forwarding.
+jpgmq waits for started cancels. pgJDBC’s default `cancelSignalTimeout`
+allows 10 s each to connect and read, overlapping socket waits.
+With 30 s requests allow about 40–50 s on a silent link (11–21 s
+with 1 s requests), excluding checkout, scheduling, DNS, blocked writes
+and repeated reads. Configure TCP keepalives. PostgreSQL
+[disconnect checks](https://www.postgresql.org/docs/18/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL)
+require a kernel-visible disconnect. Silence or a proxy can hide it.
+Confirmed cancellation (`57014`) rejects a statement. A write can finish
+first. No timeout undoes a commit.
 
-A virtual thread calls JDBC `Statement.cancel()` through the pool wrapper.
-Simultaneous timeouts can open simultaneous cancel connections. Allow for
-that burst and check that your proxy forwards cancels. Before returning a
-statement, jpgmq disarms its timer or waits for its cancel to finish.
-A confirmed rejection (`57014`) means the statement failed. A write that
-finished first can succeed. A lost response can leave the outcome unknown.
-Follow the [publisher](publishing.md) and [consumer](consuming.md) recovery rules.
+Close handles before the pool. `close()` and publisher `flush()` default
+to 30 s. Use nonnegative timeouts. Callbacks cannot be preempted.
+The last close interrupts cleaner checkout and waits for exit.
+An active pass can finish. Choose an interruptible pool or allow
+the checkout timeout.
 
-The socket read timeout adds three seconds for a possible one-second TCP
-retransmission, the cancel exchange and the server reply. It also covers
-JDBC commit and rollback. A shorter pool socket limit wins. To leave room,
-jpgmq cancels at the earlier of the requested time and the socket limit
-minus one quarter (up to three seconds earlier). Very short limits leave
-little or no margin. Existing driver query timeouts still apply. Caller
-connections and effects code retain their own timeouts.
-
-With pgJDBC's default `cancelSignalTimeout` of 10 s, a silent link can
-take about 40 s at the default request timeout (11 s at a 1 s timeout).
-The socket and cancel waits overlap. The driver allows 10 s each to
-connect and to read the cancel response, so a slow connection followed
-by silence can take up to about 50 s in total (21 s at 1 s). Keep both
-timeouts finite and configure TCP keepalives. These estimates exclude
-scheduling, name resolution, blocked writes, repeated successful reads,
-pool checkout and other statements in the same operation.
-
-Set a server-side `statement_timeout` as a backstop if a cancel cannot reach
-the server. On supported systems consider
-[client_connection_check_interval](https://www.postgresql.org/docs/18/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL)
-so PostgreSQL can notice a closed socket during a query, including a lock
-wait. Detection requires the kernel to see the disconnect. A silent link
-or a live proxy can hide it. No timeout can undo an already committed write.
-Bound retries and reconcile uncertain results.
-
-All handles support `close()` and `close(timeout)`. The default wait is
-30 seconds, also for publisher `flush`. Neither can preempt application
-callbacks on the caller’s thread. An interrupted `close()` restores the thread’s
-interrupt flag and throws `TimeoutException`. Clear the interrupt before
-calling close again. The timed overload propagates
-`InterruptedException`. On timeout or interruption, retry close
-before shutting down the pool. A consumer can also report a failed leave.
-See [consumer shutdown](consuming.md#assignment-callbacks) and
-[publisher shutdown](publishing.md#gathering-messages).
+Retry close after timeout or interruption, keeping the pool open.
+Interrupted `close()` restores the interrupt flag and throws `TimeoutException`.
+Clear the flag before retrying. `close(timeout)` propagates `InterruptedException`.
+Check [departure failures](consuming.md#assignment-callbacks).
 
 ## Crash and failover
 
-Route every application loan to the writable primary. For example, use
-`jdbc:postgresql://db1,db2/orders?targetServerType=primary` with pgJDBC.
-Fence the old primary before promoting a standby. A driver can select a
-primary when connecting. It cannot prevent two servers accepting writes.
+Fence the old primary before promotion. Route every loan to the writable
+primary, for example `jdbc:postgresql://db1,db2/orders?targetServerType=primary`.
+The driver cannot prevent two primaries. Standby polls fail and lookups
+can be stale. Allow for promotion, retries and pool reconnection.
+`hostRecheckSeconds` affects selection without guaranteeing recovery time.
 
-Retry failed polls. After a restart or promotion, consumers detect the
-changed PostgreSQL start time, drop the old membership and rejoin without
-waiting for a lease. An already fetched page can still reach the application,
-but the new primary refuses its acknowledgement. In `onPartitionsLost`,
-discard in-memory state and start rebuilding it from the surviving history
-when `onPartitionsAssigned` runs. Delivery resumes from the
-new primary’s saved position. If the join itself vanished, a surviving
-consumer replays the retained history for partitions without a position.
+Retry failed polls. A changed server start time forces rejoin without
+waiting for lease expiry. Buffered records may arrive but their acknowledgements
+fail. Discard state on loss. Rebuild on assignment from surviving positions.
+If the join vanished, a surviving reader replays retained history for missing positions.
 
 **Asynchronous promotion can lose confirmed messages, positions and effects.**
-Offsets can be reused. Never treat an offset saved outside the database as
-proof after failover. Reconcile uncertain results by stable event ID.
-Keep `synchronous_commit=on`. With it off, a backend crash can lose confirmed
-work while the postmaster keeps running, so its start time cannot reveal the loss.
+Offsets may be reused. Identify external work by stable event ID.
+Keep `synchronous_commit=on`. Otherwise a backend crash can lose confirmed
+work without changing server start time.
 
-Promote a synchronous standby that durably received the confirmed work.
-Preserve JDBC statement warnings. Cancelling a replication wait can leave
-a message only on the old primary. `publish` and `send` report `UNKNOWN` for
-that warning or an opaque `01000` warning. Positions can succeed locally
-and replay after promotion. Check caller-owned commits for warnings too.
-
-Polls on a standby fail and SQL lookups there can return stale data.
-Use the primary for current data. Recovery time includes promotion, pool
-reconnection and retries. pgJDBC’s `hostRecheckSeconds` affects host selection
-without setting a recovery deadline.
+Promote a synchronous standby that durably received confirmed work.
+Preserve JDBC warnings, including on your own commits. A cancelled replication
+wait can leave data only on the old primary. `publish` and `send` report
+`UNKNOWN` for that warning or an opaque `01000`. Positions can succeed
+locally and replay after promotion.
 
 ## PgBouncer transaction pooling
 
-Keep each transaction on one backend on the writable primary. We tested
-PgBouncer 1.26.2 and pgJDBC 42.7.14 with 15 clients sharing three server
-connections. Apply these settings to your existing pool.
+Keep transactions on one primary backend. With PgBouncer 1.26.2 and
+pgJDBC 42.7.14 these settings supported 15 clients on three connections.
 
 ```ini
 [pgbouncer]
@@ -189,96 +122,76 @@ max_prepared_statements = 100
 ignore_startup_parameters = extra_float_digits
 ```
 
-With tracking enabled, keep the driver's default preparation threshold.
-With `max_prepared_statements = 0`, add `prepareThreshold=0` to the JDBC
-URL. When the statement exposes pgJDBC's `PGStatement` and the threshold
-is positive, jpgmq prepares the read on first use for binary arrays.
-Other wrappers keep their configured threshold.
+Keep the default driver threshold with tracking. Exposed `PGStatement`
+reads prepare on first use for binary arrays with a positive threshold.
+Other wrappers keep their threshold. With `max_prepared_statements = 0`
+set `prepareThreshold=0`. Test cancellation through your proxy.
 
-Keep settings local to each application transaction. JDBC
-`Connection.setTransactionIsolation` and `Connection.setReadOnly` can change
-backend session settings, including through pool defaults or Spring’s
-`@Transactional(isolation = …)`. The setting can reach another client and
-a reset can land on a different backend. Every jpgmq poll that finds the
-wrong isolation level refuses it and names the level. For application work
-that needs different settings, make
-`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY` the first
-statement after `BEGIN` in your own transaction. Keep jpgmq
-on writable READ COMMITTED connections.
-
-Check cancellation through your deployment. In both modes a request
-timeout cancelled the blocked write while neighbouring queries finished.
-Run `Jpgmq.initialize` through a direct owner pool for Flyway's session
-state. Fresh migration and validation passed through both configurations
-in isolation, which does not guarantee session affinity under load.
+Keep settings transaction-local. JDBC `setTransactionIsolation` and
+`setReadOnly`, even through pool defaults or Spring, can leak to another
+client. Poll rejects wrong isolation. For other work issue
+`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`
+immediately after `BEGIN` in your own transaction.
 
 ## Distance and memory
 
-A backlog poll drains memory until another read or ownership check is due.
-At 10 ms per trip, 500 records and one commit per poll, even free local
-processing cannot exceed 50,000 records/s. Increase the poll size or
-commit several batches together if replaying more after failure is acceptable.
-For many independent send topics, increase concurrency only with spare
-connections. Only an idle publisher dispatches early at the byte target.
-Longer linger lets spare workers gather more of a burst before writing.
+Budget one fetch per reader plus a crossing row (up to 4 MiB).
+A record counts at least 64 bytes. Paused partitions can buffer another
+`fetchMaxBytes` in total. Larger suffixes may be fetched again.
+Allow for driver buffers, decoded data, batches and partition maps.
+Bound immediate callers including interrupted waits, retained receipts
+and observer stages. Each immediate call can copy a full
+[publication](publishing.md#records-and-routing) before admission.
 
-Budget one fetch per consumer plus one crossing row (at most 4 MiB).
-When using pause, allow another fetchMaxBytes across paused partitions.
-The 1 MiB default can cover several polls of small messages and matches
-the normal maximum row size. Try a larger budget on distant links with
-large records. Each record counts for at least 64 bytes.
-Allow extra space for pgJDBC, decoded arrays and headers, outstanding
-batches and partition maps. Each publisher charges its send buffer for
-payload, encoded headers and 64 bytes per message, including work in flight.
-Immediate calls can each snapshot another 16 MiB before admission.
-Bound concurrent callers (including pending results after interruption),
-retained receipts and observer stages separately.
+A 10 ms round trip per commit alone limits 500-record polls to
+50,000 records/s. Combine plain acknowledgements only if more replay
+is acceptable. Increase send concurrency only with spare connections.
 
 ## Settings
 
-Use `TopicConfig(name, partitions)` at creation, `ConsumerConfig(groupId)`
-for each reader and optional `PublisherConfig` or `MaintenanceConfig` for
-the other handles. All four copy their settings when the block returns. Use `ConsumerConfig("orders") { maxPollRecords = 1000 }` in Kotlin
-or `new ConsumerConfig("orders", o -> o.setMaxPollRecords(1000))` in Java.
-Durations use `java.time.Duration`. Kafka names indicate the closest match.
-`sessionTimeout`, `maxPollInterval` and `fetchMaxWait` take positive whole milliseconds up to
-one day. `linger` and `maxBlock` can be zero. [Compaction](compaction.md)
-explains topic duration constraints. The publisher settings below govern
-`send` except for telemetry, cleanup, `maxInFlightPerPartition` and `requestTimeout`.
+Use `TopicConfig(name, partitions)` and `ConsumerConfig(groupId)`.
+`PublisherConfig` and `MaintenanceConfig` are optional.
+Names take 1–249 ASCII letters, digits, dots, underscores or hyphens
+except `.` and `..`. The four config classes copy options on return.
+Use `ConsumerConfig("orders") { maxPollRecords = 1000 }` or
+`new ConsumerConfig("orders", o -> o.setMaxPollRecords(1000))`.
+Times use `java.time.Duration`.
 
-| Setting | Kafka | Default | Change when |
-|---|---|---|---|
-| Topic name, partitions | topic, partitions | required | Choose identity and parallelism at creation. |
-| retention | retention.ms | 7 days | History must last longer or use less space. |
-| cleanupPolicy | cleanup.policy | DELETE | Use COMPACT or COMPACT_DELETE for [keyed state](compaction.md). |
-| minCompactionLag | min.compaction.lag.ms | 0 | Preserve recent log rows longer. |
-| maxCompactionLag | max.compaction.lag.ms | 7 days | Turn quieter topics sooner. |
-| minCleanableDirtyRatio | min.cleanable.dirty.ratio | 0.5 | Balance outstanding work against repeated writes. |
-| deleteRetention | delete.retention.ms | 1 day | Allow longer to observe delete markers. |
-| segments | — | 8 | Trade extra retention of 1 / (segments − 2) for more tables. |
-| maxMessageBytes | max.message.bytes | 1 MiB | Enforce smaller records or permit up to 4 MiB including keys and encoded headers. |
-| partitioner | partitioner.class | MURMUR2 | Use MURMUR3 for an existing key mapping. |
-| compression | compression.type | LZ4 | Choose OFF if LZ4 is unavailable or data is incompressible. |
-| keyLookup | — | true | Save index space if key searches are rare. |
-| Consumer groupId | group.id | required | Independent readers use different groups. Members of one group share partitions. |
-| autoOffsetReset | auto.offset.reset | LATEST | Choose EARLIEST for first join from retained history. Expiry always requires a decision. |
-| maxPollRecords | max.poll.records | 500 | Trade commit frequency against processing time, up to 8,192. |
-| fetchMaxBytes | fetch.max.bytes | 1 MiB | Increase on distant links or reduce for many readers. |
-| fetchMaxWait | fetch.max.wait.ms | 500 ms | Shorten idle polling pauses for quieter topics. |
-| sessionTimeout | session.timeout.ms | 45 s | Allow for network and pool delays or accelerate takeover. |
-| maxPollInterval | max.poll.interval.ms | 5 min | Match the slowest processing between polls. |
-| Publisher linger | linger.ms | 5 ms | Wait longer to gather sparse sends. |
-| batchSize | batch.size | 16 KiB | Raise the ready threshold for bursts. |
-| bufferMemory | buffer.memory | 32 MiB | Allow more queued sends or constrain memory. |
-| maxBlock | max.block.ms | 1 min | Limit time waiting for send buffer space. |
-| maxInFlightRequests | max.in.flight.requests.per.connection | 2 | Limit parallel send topics. |
-| maxInFlightPerPartition | — | 5 | Limit shared `publish` statements on each partition. Use a positive integer. |
-| automaticCleanup | — | true | Both PublisherConfig and ConsumerConfig participate by default. |
-| Maintenance passTarget | — | requestTimeout / 4 | Round down to at least 1 ms. Choose positive whole milliseconds up to requestTimeout. |
-| Maintenance interval | — | 5 s | Look for due topics more often for short retention. |
-| openTelemetry | — | global instance | Each handle can have its own. See [observability](observability.md). |
-| Publisher traceHeaders | — | true | Disable to save the bytes of [trace headers](observability.md#what-a-trace-header-costs). |
-| requestTimeout | request.timeout.ms | 30 s | Request cancellation per statement in positive whole milliseconds. |
+| Topic option | Default | Choose at creation |
+|---|---|---|
+| partitions | required | Positive, fixes parallelism |
+| cleanupPolicy | DELETE | [History or state](rebuilding.md) |
+| retention | 7 days | Age window |
+| minCompactionLag / maxCompactionLag | 0 / 7 days | Protect recent changes / turn quiet segments |
+| minCleanableDirtyRatio | 0.5 | [Early rotation](rebuilding.md#when-does-compaction-run) |
+| deleteRetention | 1 day | Time to recover markers |
+| segments | 8 | 3–32,767 subject to server resources |
+| maxMessageBytes | 1 MiB | 1 byte–4 MiB including key and encoded headers |
+| partitioner | MURMUR2 | MURMUR3 for existing mappings |
+| compression | LZ4 | OFF if unavailable or ineffective |
+| keyLookup | true | Disable to save index space |
+
+| Handle option | Default | Change when |
+|---|---|---|
+| Consumer autoOffsetReset | LATEST | Include earlier records with EARLIEST |
+| maxPollRecords | 500 | Balance commits and processing, 1–8,192 |
+| fetchMaxBytes | 1 MiB | Increase for distant reads, positive |
+| fetchMaxWait | 500 ms | Reduce idle delay |
+| sessionTimeout / maxPollInterval | 45 s / 5 min | Allow for delays / processing |
+| Publisher linger / maxBlock | 5 ms / 1 min | Adjust send batching / admission wait, zero allowed |
+| batchSize | 16 KiB | Wake idle sender, 1 byte–16 MiB |
+| bufferMemory | 32 MiB | Limit send bytes, positive |
+| maxInFlightRequests / maxInFlightPerPartition | 2 / 5 | Limit simultaneous send topics / shared immediate writes, positive |
+| traceHeaders | true | Disable [injection](observability.md#what-a-trace-header-costs) |
+| automaticCleanup | true | Move publisher and consumer cleanup elsewhere |
+| Maintenance passTarget | requestTimeout / 4 | Round down to ≥1 ms. Set 1 ms through requestTimeout |
+| interval | 5 s | Change idle checks, positive through one day |
+| openTelemetry | global | Supply an [instance](observability.md) |
+| requestTimeout | 30 s | Allow 1–2,147,483,647 ms |
+
+Use whole milliseconds for request timeouts and maintenance pass targets.
+Consumer `fetchMaxWait`, `sessionTimeout` and `maxPollInterval` take
+whole milliseconds from 1 ms through one day.
 
 ### Changing and removing
 
@@ -305,51 +218,42 @@ Old publishers using the original handle fail, and a stale subscription
 can stop polling across topics. Services that call `createTopic` on every
 start must match changed settings or startup fails.
 
-## Several services in one database
-
-Give each trusted service a runtime role. These roles can read every topic,
-insert rows and change shared heads and group positions. Use separate
-databases for services that need isolation.
-
-All services share one automatic pass and its rest. If that cannot keep
-up, open Maintenance on a dedicated pool for the topics that need it.
-It can clean during the automatic rest or work on another topic at the
-same time. More workers cannot split one topic. On a saturated server
-they may make foreground delays worse. To move all cleanup off application
-pools, disable automaticCleanup on every publisher and consumer.
-
 ## Database rights
 
-Use one non-superuser owner for `Jpgmq.initialize` and `createTopic`.
-Keep CREATE on the jpgmq schema for this owner alone. Keep pg_catalog
-first (the default) and untrusted writers out of every schema on these
-roles' search paths.
+Have an administrator run `CREATE ROLE jpgmq_app;` and grant that role
+to the service login. Allow CONNECT. Use one non-superuser owner for
+initialization and topic creation. Reserve schema CREATE for this owner.
+Keep pg_catalog first and untrusted writers out of search paths.
+These grants assume default EXECUTE for lookup functions.
 
-As owner, run this once after initialization and before the first topic.
-The application needs CONNECT and uses `Jpgmq.openTopic`. The last line
-covers future topics, including INSERT on their latest tables. The
-examples assume PostgreSQL's default EXECUTE on functions. Grant access
-for application effects separately. The assignment UPDATE grant covers
-generation changes during handover, seeks and write recovery.
+Use `openTopic` at runtime. Grant application effects separately.
+Both cleanup procedures run with owner rights across all topics.
+For a dedicated cleaner grant only USAGE and procedure EXECUTE.
+For roles without procedure access disable [automatic cleanup](cleanup.md#give-cleanup-its-own-pool).
+Runtime roles can read all topics and change shared heads and positions.
+Separate databases isolate untrusted services.
+
+As owner run after initialization, before creating topics.
 
 ```sql
+-- Open existing topics
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_app;
 GRANT SELECT ON jpgmq.topics, jpgmq.heads, jpgmq.floors TO jpgmq_app;
+-- Publish
 GRANT UPDATE(next_offset, first_append) ON jpgmq.heads TO jpgmq_app;
+-- Consume and acknowledge
 GRANT SELECT, INSERT, UPDATE ON jpgmq.groups, jpgmq.assignments TO jpgmq_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON jpgmq.members TO jpgmq_app;
+-- Run cleanup as owner
 GRANT EXECUTE ON PROCEDURE jpgmq.maintain, jpgmq.cleanup_report TO jpgmq_app;
+-- Future topic tables, including latest
 ALTER DEFAULT PRIVILEGES IN SCHEMA jpgmq GRANT SELECT, INSERT ON TABLES TO jpgmq_app;
 ```
 
-The two procedures run as owner across all topics. A dedicated cleanup
-role needs only schema USAGE and the procedure grant. Omit that grant
-from application roles with `automaticCleanup=false`.
-
 ### A read-only role
 
-For every [lookup and view](looking-inside.md), run these grants as
-owner at the same point. The role can read every message.
+Create `jpgmq_reader` the same way. As owner grant [lookups and views](looking-inside.md)
+at the same point. This exposes every message.
 
 ```sql
 GRANT USAGE ON SCHEMA jpgmq TO jpgmq_reader;
@@ -361,5 +265,4 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA jpgmq GRANT SELECT ON TABLES TO jpgmq_reader;
 
 Default privileges affect only new tables and views. For existing topics,
 grant the same access on their log, partitions, message view and, where
-present, latest table. A [monitor](observability.md#the-whole-database)
-needs only schema USAGE and SELECT on `jpgmq.cleanup`.
+present, latest table. For cleanup alone grant only schema USAGE and SELECT on `jpgmq.cleanup`.

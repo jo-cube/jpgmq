@@ -71,7 +71,7 @@ internal class OverviewTest : StorageFixture() {
         val prices = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
         val blocks = java.nio.file.Files.readString(java.nio.file.Path.of("docs/looking-inside.md"))
             .split("```sql").drop(1).map { it.substringBefore("```").replace("log_3 ", "log_${prices.id} ") }
-        assertEquals(8, blocks.size)
+        assertEquals(10, blocks.size)
         source.connection.use { c -> for (block in blocks) c.createStatement().use { it.execute(block) } }
     }
 

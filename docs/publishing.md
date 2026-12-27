@@ -17,7 +17,7 @@ topic. Roll back on failure.
 Insert the order and publish last, on the **same connection**. Here
 `orders` is the topic and the table has an integer primary key.
 Include the [example’s](../examples/consumer/src/main/kotlin/example/Main.kt)
-helper when copying the Kotlin call.
+helper and imports (`java.sql.Connection` and `javax.sql.DataSource`) when copying the Kotlin call.
 
 ```kotlin
 private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
@@ -67,7 +67,7 @@ only call `publish(db, records)`. The consumer handles commit and rollback.
 
 Keep each call and shared statement to one topic, at most 8,192 records
 and 16 MiB of keys, values and encoded headers. Each record must fit
-`maxMessageBytes`. The publisher copies inputs. Repeated headers keep
+`maxMessageBytes`. Keep inputs stable during the call. The publisher copies them. Repeated headers keep
 their order. [Trace headers](observability.md#what-a-trace-header-costs)
 can be omitted to fit.
 
@@ -79,8 +79,8 @@ require a key and forbid overrides. A null value deletes. Empty bytes are a valu
 
 ## Gathering messages
 
-Use `send` across keys. Submit records before waiting. Wait for the receipt
-before a later `publish` can overtake it. Immediate calls to the same
+Use `send` across keys. Submit records before waiting. To preserve order,
+wait for the receipt before a later `publish`. Immediate calls to the same
 publisher and partition may share a statement until checkout, without
 linger. Failures give each caller a separate exception with the same cause.
 See [pool limits and exceptions](production.md).

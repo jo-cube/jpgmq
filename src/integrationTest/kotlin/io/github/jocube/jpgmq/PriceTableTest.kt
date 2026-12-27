@@ -33,9 +33,9 @@ internal class PriceTableTest : CompactFixture() {
 
     @Test fun `the guide keeps the table and position together across restarts and deletes`() {
         topic = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
-        fun queries(guide: String) = File("docs/$guide.md").readText()
+        val sql = File("docs/rebuilding.md").readText()
             .split("```sql").drop(1).map { it.substringBefore("```") }
-        val sql = queries("rebuilding")
+        assertEquals(2, sql.size)
         db.execute(sql.first())
         fun rebuild(expected: List<String>) {
             var active = true
@@ -52,8 +52,6 @@ internal class PriceTableTest : CompactFixture() {
         rebuild(listOf("3", "2"))
         put(item("a", null))
         rebuild(listOf("2"))
-        queries("cleanup").forEach(db::execute)
-        queries("compaction").forEach(db::execute)
     }
 }
 

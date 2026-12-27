@@ -1,9 +1,8 @@
 # Looking inside
 
-Everything here is plain SQL for psql or any other client. Use the
-[read-only role](production.md#a-read-only-role). Topic names are ordinary
-strings, matched exactly. For numbers over time and alerts see
-[observability](observability.md).
+Use the [read-only role](production.md#a-read-only-role) on the primary.
+Match topic names exactly. For [alerts](observability.md#the-whole-database)
+query all groups together.
 
 Every message has the columns `partition`, `offset`,
 `time`, `key`, `value`, `key_bytes`, `value_bytes` and `headers`. The text
@@ -13,7 +12,7 @@ order, or null. A header value is a string, or an object such as
 `{"hex":"00ff"}` if it is not text. `offset` is a reserved word, so quote it.
 
 An unknown topic, a partition that does not exist and a negative number are
-errors. An empty answer means that no such message is stored.
+errors. An empty answer describes the current snapshot. A pending publish can still commit.
 
 ## Where is the message for this key?
 
@@ -28,12 +27,10 @@ partitions or from the one you name. `latest_value` returns the newest one per
 partition. On a compacted topic that can be a delete marker, whose
 `value_bytes` is null.
 
-Both compare the full key. With `keyLookup` on, the default, they read the
-index of the whole partition, so their cost grows with the stored messages.
-`latest_value` starts at the end and stops at the first hit, so it is quick for
-a key that was written recently. In a partition without the key it reads the
-whole index. With `keyLookup` off both read the messages themselves.
-Name the partition if you know it.
+Name the partition if known. Both compare full keys. With `keyLookup`
+on they may scan the whole partition index. `latest_value` scans backwards
+to the first match. With `keyLookup` off they must read payloads.
+Single writes create more index entries than batches.
 
 ## What happened to this offset?
 
@@ -42,8 +39,8 @@ SELECT * FROM jpgmq.message_at('events', 2, 4711);
 SELECT * FROM jpgmq.partitions WHERE topic = 'events' AND partition = 2;
 ```
 
-If the message is no longer stored there is no row. The partition explains
-why. An offset at or above `head` is outside the current history. Below `first_offset`
+`message_at` probes one partition index. For a missing row, compare offsets.
+An offset at or above `head` is outside the current history. Below `first_offset`
 it has expired. In between, only on a compacted topic, a newer message with
 the same key replaced it, or it was a delete marker that has been removed.
 
@@ -64,19 +61,16 @@ For a whole topic both order by time, then by partition and offset.
 nothing is that recent. A consumer has the same search as
 [`offsetsForTimes`](consuming.md#starting-at-a-time).
 
-A message gets its time from the database clock when it is appended, slightly
-before its transaction commits. All messages in the same physical row share it.
+Limit by count and partition. Time searches halve the offset range at each step.
+The database timestamps messages at append, before commit. All messages in the same physical row share it.
 A batch can span rows and partitions.
 
-If that clock was set back, times do not rise with the offsets any more. Each
-search then still finds a message at or after the time whose predecessor is
-older, but there can be several such places, and an earlier one may be missed.
-For complete coverage, start earlier by a bound on total backward clock
-movement across the search window.
-`messages_since` returns everything from the place it found, so a few of its
-messages can be older than the time you gave.
+If the clock went back, a search can miss an earlier message at or
+after the requested time. `messages_since` may also include older messages
+after the first match. For full coverage start earlier by the maximum total
+backward movement during the window.
 
-## Why does this group stand still?
+## Who owns each partition?
 
 ```sql
 SELECT topic, partition, member_id, next_member_id, position, first_offset, head,
@@ -84,29 +78,33 @@ SELECT topic, partition, member_id, next_member_id, position, first_offset, head
 FROM jpgmq.consumer_lag WHERE group_name = 'billing' ORDER BY distance DESC;
 ```
 
-- On a compacted topic, `start_floor` records the compaction offset at assignment creation or the last seek to the beginning.
-- A missing `member_id` means this partition has no recorded owner.
-- A past `lease_until` permits takeover. Check polling, pool delays and heartbeats.
-- `next_member_id` identifies a pending handover.
-- A `position` below `first_offset` needs an [expiry decision](consuming.md#handling-failures).
-- If the lease advances but the position stalls, check acknowledgements and
-  rolled-back work. Use `message_at` to inspect the saved next offset.
+`member_id` is the recorded owner, null if none. `lease_until` in the
+past permits takeover. `next_member_id` identifies a pending handover.
+`position` is the saved next offset. `distance` counts offsets to the
+live head, including gaps. [Diagnose lag](troubleshooting.md#my-consumer-is-behind).
 
-`distance` counts offsets. On a compacted topic fewer messages may be left.
-See [rebuilding](rebuilding.md) for the other columns.
+For [rebuilds](rebuilding.md#what-ready-means), `start_floor` and
+`start_target` record the compaction boundary and head at initial assignment
+or restart. `rebuild_distance` counts offsets to the larger of that target
+and the current compaction boundary. `caught_up` compares saved progress
+with current bounds. SQL cannot see unsaved deliveries or local skips.
+Ignoring empty batches can leave a ready reader ahead of its saved position.
 
-## Why does the disk fill?
+## How much is stored?
 
-First check recorded cleanup deadlines and failures. Size-triggered work
-can take a scan to become visible.
+Compare [cleanup deadlines](troubleshooting.md#disk-use-or-a-table-keeps-growing)
+with table sizes. Rotation alerts start from the first append in the active
+segment. Actual rotation can be earlier after a quiet period.
+`pending` counts active segment offsets for `DELETE` or uncompacted
+offsets otherwise.
 
 ```sql
-SELECT topic, work, overdue_since, status, blocked_on, last_error
-FROM jpgmq.cleanup WHERE overdue_since IS NOT NULL OR last_error IS NOT NULL;
+SELECT topic, work, pending, overdue_since, status, looked_at, last_attempt,
+       blocked_on, last_error, retry_at
+FROM jpgmq.cleanup
+WHERE overdue_since IS NOT NULL OR last_error IS NOT NULL
+ORDER BY overdue_since;
 ```
-
-[Cleanup](cleanup.md#retention-and-monitoring) explains each status. If nothing
-is overdue, compare what the topics keep with their settings.
 
 ```sql
 SELECT topic, messages, cleanup_policy, retention, segments
@@ -116,13 +114,16 @@ SELECT topic, partition, live_keys, pending, fold_error
 FROM jpgmq.compaction ORDER BY pending DESC;
 ```
 
-`messages` is exact. A time-based topic frees whole tables, so it keeps
-messages somewhat [longer than its retention](cleanup.md#retention-and-monitoring).
-A compacted topic keeps one message per key, `live_keys`, plus the `pending`
-ones that are not compacted yet.
+```sql
+SELECT * FROM jpgmq.compaction WHERE topic = 'prices';
+```
 
-The size on disk is not in a view because PostgreSQL has to ask the file system
-about every table. Sum the log leaves and latest table for each topic.
+`compacted_to` and `forgotten_to` are exclusive boundaries for folding
+and forgotten markers. `first_offset` in `partitions` is the age floor.
+`live_keys` includes markers. Add `pending` for records still in the log.
+
+Sum log and latest tables, including indexes. Check dead rows and vacuum
+on the latest table. Every replacement updates an indexed offset.
 
 ```sql
 SELECT t.name, pg_size_pretty(sum(pg_total_relation_size(p.relid))) AS size
@@ -133,8 +134,13 @@ FROM jpgmq.topics t CROSS JOIN LATERAL (
 GROUP BY t.name ORDER BY sum(pg_total_relation_size(p.relid)) DESC;
 ```
 
-If the topics are small, look for a replication slot or a long transaction
-that holds back the write-ahead log or vacuum.
+```sql
+SELECT t.name, s.relname, s.n_live_tup, s.n_dead_tup, s.last_autovacuum,
+       pg_size_pretty(pg_total_relation_size(s.relid)) AS total_size
+FROM jpgmq.topics t
+JOIN pg_stat_user_tables s ON s.schemaname = 'jpgmq' AND s.relname = 'latest_' || t.id
+WHERE t.name = 'prices';
+```
 
 ## The views
 
@@ -155,17 +161,9 @@ reads the whole topic unless you restrict `partition`. Quote its name if it
 has capitals or punctuation. Names over 63 bytes are shortened and end with a
 dollar sign and the topic id.
 
-## What a lookup costs
-
-`message_at` probes a single partition index. Limit recent reads by count
-and partition. A time search halves the remaining offset range in each
-partition. A key search may scan an entire partition index. Single-message
-writes create more index entries than large batches for the same number
-of records. Without key fingerprints the search must read the payloads.
-
 ## What a lookup can miss
 
-Cleanup empties whole tables with TRUNCATE, which PostgreSQL does not hide from
+Use READ COMMITTED on the primary. Cleanup empties whole tables with TRUNCATE, which PostgreSQL does not hide from
 older snapshots. The functions take that into account. In READ COMMITTED, the
 default, they never report a stored message as absent, also while cleanup moves
 it. For a compacted topic they refuse REPEATABLE READ and SERIALIZABLE.
@@ -188,5 +186,4 @@ COMMIT;
 
 A lookup holds the same lock for a moment. It waits while a table is being
 emptied, and an open transaction that has used a lookup keeps the oldest table
-from being emptied. Two lookups in a row can see different states. Look on the
-primary.
+from being emptied. Two lookups in a row can see different states.

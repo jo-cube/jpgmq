@@ -44,4 +44,4 @@ the two topics and an `AtomicBoolean`. Set the flag and call `reader.wakeup()`
 to stop. Wait for the worker, then close the handles. These functions are
 separate from the two finite commands above.
 
-The Kotlin file also shows how to set a bad order aside.
+The Kotlin file also shows [how to set a bad order aside](../../docs/troubleshooting.md#a-message-always-fails).

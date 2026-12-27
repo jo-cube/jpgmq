@@ -1,16 +1,23 @@
 # Guides
 
-Start with [the first message and Kafka comparison](../README.md) or run
+Start with [the first message and service loop](../README.md) or run
 the [Kotlin and Java application](../examples/consumer/README.md).
 
-1. [Publish immediately, in a transaction or in batches](publishing.md)
-2. [Consume, acknowledge and replay](consuming.md)
-3. [Find messages and diagnose lag with SQL](looking-inside.md)
-4. [Choose a retention policy](compaction.md) and [rebuild a map or table](rebuilding.md)
-5. [Set pool limits, tune settings and grant database rights](production.md)
-6. [Monitor cleanup](cleanup.md) and [collect metrics and traces](observability.md)
+- [When something is wrong](troubleshooting.md) covers lag, failed messages,
+  uncertain commits, disk use, adding instances and upgrades.
+- [Publish with SQL or in batches](publishing.md) · [Consume and replay](consuming.md) · [With Spring](spring.md)
+- [Choose retention and rebuild state](rebuilding.md) · [Schedule cleanup](cleanup.md)
+- [Inspect with SQL](looking-inside.md) · [Metrics and traces](observability.md)
+- [Pools, timeouts, settings and grants](production.md)
 
-For Spring JDBC and Boot see [With Spring](spring.md).
+## Testing an application
 
-For contributors, see [development and release](development.md), the
-[consumer protocol](internals/consuming.md) and [storage](internals/storage.md).
+Run real PostgreSQL 18+ in a disposable database. Give each test fresh
+topic and group names. Set `autoOffsetReset` to `EARLIEST` to include
+records published before the first poll. `poll(Duration.ZERO)` waits
+for one attempt, so you can check a committed message without sleeping.
+Close the consumer to release the group. For unit tests, pass key and
+value bytes to your handler.
+
+For contributors see [development](development.md), [consumer protocol](internals/consuming.md)
+and [storage](internals/storage.md).
