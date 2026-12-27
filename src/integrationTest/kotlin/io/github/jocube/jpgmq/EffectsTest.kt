@@ -199,6 +199,49 @@ internal open class EffectsTest : StorageFixture() {
         }
     }
 
+    private fun checkDeletion(deletion: String) {
+        val remaining = if (deletion == "delete_group('workers')") emptyList() else subscription - topic
+        assertEquals(remaining.flatMap { t -> List(t.config.partitions) { t.id.toString() } },
+            db.query("SELECT topic_id FROM jpgmq.assignments ORDER BY topic_id"))
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["delete_group('workers')", "delete_group('workers','events')", "delete_topic('events')"])
+    fun `deletion during seek after lease expiry rolls back the effect`(deletion: String) {
+        consumer().use { c ->
+            c.commit(c.poll(ZERO))
+            val error = assertThrows(SQLException::class.java) {
+                c.seekToBeginning(TopicPartition(topic, 0)) { connection ->
+                    connection.insert()
+                    assertEquals("55006", assertThrows(SQLException::class.java) { db.execute("SELECT jpgmq.$deletion") }.sqlState)
+                    db.execute("UPDATE jpgmq.members SET lease_until='-infinity'; SELECT jpgmq.$deletion")
+                }
+            }
+            if (deletion.startsWith("delete_topic") && !topic.compacted) assertEquals("42P01", error.sqlState)
+            else assertEquals(WriteOutcome.NOT_COMMITTED, assertInstanceOf(CommitException::class.java, error).outcome)
+            assertEquals(0, count())
+            checkDeletion(deletion)
+            if (deletion.startsWith("delete_group")) assertEquals(0L, c.poll(ZERO).first().offset)
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["delete_group('workers')", "delete_group('workers','events')"])
+    fun `a lost commit reply leaves the outcome unknown if deletion erased the position`(deletion: String) {
+        val fault = CommitFault(source) {
+            assertEquals(1, count())
+            assertEquals(2L, position())
+            db.execute("UPDATE jpgmq.members SET lease_until='-infinity'; SELECT jpgmq.$deletion")
+        }
+        consumer(fault).use { c ->
+            val batch = c.poll(ZERO)
+            fault.commit = true
+            val error = assertThrows(CommitException::class.java) { c.commit(batch) { it.insert() } }
+            assertEquals(WriteOutcome.UNKNOWN, error.outcome)
+            assertEquals(1, count())
+            checkDeletion(deletion)
+            assertEquals(0L, c.poll(ZERO).first().offset)
+        }
+    }
+
     @Test fun `a lost COMMIT reply never repeats the block for either real outcome`() {
         for (store in listOf(false, true)) {
             val fault = CommitFault(source)
@@ -223,7 +266,7 @@ internal open class EffectsTest : StorageFixture() {
     }
 }
 
-internal class CommitFault(private val source: DataSource) : DataSource by source {
+internal class CommitFault(private val source: DataSource, private val afterCommit: () -> Unit = {}) : DataSource by source {
     var commit: Boolean? = null
     override fun getConnection(): Connection {
         val c = source.connection
@@ -231,7 +274,10 @@ internal class CommitFault(private val source: DataSource) : DataSource by sourc
             override fun commit() {
                 val store = this@CommitFault.commit ?: return c.commit()
                 this@CommitFault.commit = null
-                if (store) c.commit() else c.rollback()
+                if (store) {
+                    c.commit()
+                    afterCommit()
+                } else c.rollback()
                 c.close()
                 throw SQLException("Connection lost during commit", "08006")
             }
