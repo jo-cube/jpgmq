@@ -2,7 +2,10 @@ package io.github.jocube.jpgmq
 
 import java.sql.SQLException
 
-/** Notifications run on the [Consumer.poll] or [Consumer.close] thread. Errors propagate. Only assignment can retry. */
+/**
+ * Notifications run on the [Consumer.poll] or [Consumer.close] thread. Errors propagate to that caller.
+ * After a callback throws, only [onPartitionsAssigned] can repeat for the same assignment.
+ */
 public interface ConsumerRebalanceListener {
     /** Initialize local state before delivery. Seeking and pausing are allowed. */
     @Throws(SQLException::class)

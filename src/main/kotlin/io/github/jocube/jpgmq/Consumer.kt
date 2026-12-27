@@ -383,7 +383,8 @@ public class Consumer(
 
     /**
      * Pass batches in order. Run [block] on this thread and atomically save progress for partitions delivering
-     * records. An empty batch runs the block only for new compacted skips. Never mix in plain empty commits.
+     * records. An empty batch runs the block only if the reader advanced over offsets removed by compaction.
+     * A plain commit of an empty batch could save earlier deliveries without their SQL results.
      * Follow [ConsumerEffects] for connection use. Block errors roll back and propagate.
      * After a rollback or [CommitException], discard outstanding batches and poll again.
      */
