@@ -14,21 +14,25 @@ private fun Instant.micros(): Long = coerceIn(searchable).let { it.epochSecond *
 
 internal fun searchTimes(c: Connection, wanted: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> =
     c.prepareStatement("""
-        SELECT w.name,o.partition,o."offset",o."time" FROM (
-            SELECT name,pg_catalog.array_agg(p) AS parts,pg_catalog.array_agg(timestamp with time zone 'epoch' + (t OPERATOR(pg_catalog.*) interval '1 microsecond')) AS times
-            FROM ROWS FROM (pg_catalog.unnest(?::pg_catalog.text[]), pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::bigint[])) u(name,p,t) GROUP BY name
-        ) w CROSS JOIN LATERAL jpgmq.offsets_for_times(w.name,w.parts,w.times) o
+        SELECT t.id,o.partition,o."offset",o."time" FROM (
+            SELECT name,id,pg_catalog.array_agg(p) AS parts,pg_catalog.array_agg(timestamp with time zone 'epoch' + (t OPERATOR(pg_catalog.*) interval '1 microsecond')) AS times
+            FROM ROWS FROM (pg_catalog.unnest(?::pg_catalog.text[]), pg_catalog.unnest(?::bigint[]),
+                            pg_catalog.unnest(?::int[]), pg_catalog.unnest(?::bigint[])) u(name,id,p,t)
+            GROUP BY name,id
+        ) w CROSS JOIN LATERAL jpgmq.find_topic(w.name,w.parts,w.id) t
+            CROSS JOIN LATERAL jpgmq.search_times(t,w.parts,w.times) o
         WHERE NOT pg_catalog.pg_is_in_recovery()
     """).use { s ->
         val partitions = wanted.keys.toList()
         s.setObject(1, partitions.map { it.topic.config.name }.toTypedArray(), Types.ARRAY)
-        s.setObject(2, partitions.map { it.partition }.toIntArray(), Types.ARRAY)
-        s.setObject(3, partitions.map { wanted.getValue(it).micros() }.toLongArray(), Types.ARRAY)
-        val topics = partitions.associate { it.topic.config.name to it.topic }
+        s.setObject(2, partitions.map { it.topic.id }.toLongArray(), Types.ARRAY)
+        s.setObject(3, partitions.map { it.partition }.toIntArray(), Types.ARRAY)
+        s.setObject(4, partitions.map { wanted.getValue(it).micros() }.toLongArray(), Types.ARRAY)
+        val topics = partitions.associate { it.topic.id to it.topic }
         s.executeQuery().use { rows ->
             buildMap {
                 while (rows.next()) {
-                    val p = TopicPartition(topics.getValue(rows.getString(1)), rows.getInt(2))
+                    val p = TopicPartition(topics.getValue(rows.getLong(1)), rows.getInt(2))
                     put(p, rows.getTimestamp(4)?.let { OffsetAndTimestamp(rows.getLong(3), it.toInstant()) })
                 }
                 if (size != partitions.size) throw SQLException("Missing head or standby server.")

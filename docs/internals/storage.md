@@ -216,7 +216,12 @@ gaps from F on and a row holds at most 500 messages, so a range of offsets
 bounds the rows. It cuts the range on the narrow columns and unpacks only the
 rows it returns.
 
-offsets_for_times halves the offsets of all partitions in one recursive
+For each topic, offsetsForTimes passes the expected id to find_topic. It
+checks the id on the same row that search_times uses to choose the tables.
+A separate check could race with deletion and recreation under the same
+name. The SQL offsets_for_times takes a name alone and uses the same search.
+
+search_times halves the offsets of all partitions in one recursive
 statement. A row takes its time while its transaction holds the head, so times
 rise with the offsets as long as the clock does. The search keeps two facts.
 The message before low is older than the wanted time, or low is the first

@@ -128,7 +128,7 @@ internal class EnvironmentTest : StorageFixture() {
             val internal = setOf("expand_messages", "read_messages", "find_key")
             val calls = listOf("message_at('%s',%p,%n)", "latest_messages('%s',9)", "latest_messages('%s',9,%p)",
                 "messages_since('%s','-infinity',9)", "messages_since('%s','-infinity',9,%p)",
-                "offsets_for_times('%s','-infinity')", "offsets_for_times('%s','{0}'::int[],'{-infinity}'::timestamptz[])",
+                "offsets_for_times('%s','-infinity')", "search_times(jpgmq.find_topic('%s','{0}'),'{0}','{-infinity}')",
                 "messages_for_key('%s','a')", "messages_for_key('%s','a'::bytea,%p)", "latest_value('%s','a')", "latest_value('%s','a'::bytea)")
             assertEquals(db.query("SELECT DISTINCT proname FROM pg_proc WHERE proretset AND pronamespace='jpgmq'::regnamespace").toSet(),
                 calls.map { it.substringBefore('(') }.toSet() + internal)

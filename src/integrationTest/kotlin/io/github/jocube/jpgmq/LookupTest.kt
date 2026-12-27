@@ -184,7 +184,7 @@ internal class LookupBatchTest : LookupCases(500) {
                 "message_at('state',0,NULL)", "message_at('state',0,-1)", "latest_messages('state',-1)", "latest_messages('state',NULL)",
                 "latest_messages('state',1,1)", "messages_since('state',$now,-1)", "messages_since('state',$now,1,1)",
                 "messages_since('state',NULL,1)", "offsets_for_times('state',$now,1)", "offsets_for_times('state',NULL::timestamptz)",
-                "offsets_for_times('state','{0,0}'::int[],ARRAY[$now])", "messages_for_key('state','a',1)", "messages_for_key('state','a',-1)"),
+                "search_times(jpgmq.find_topic('state',NULL),'{0,0}',ARRAY[$now])", "messages_for_key('state','a',1)", "messages_for_key('state','a',-1)"),
             "22004" to listOf("messages_for_key('state',NULL::text)", "latest_value('state',NULL::bytea)"),
         )
         for ((code, calls) in errors) for (call in calls) {

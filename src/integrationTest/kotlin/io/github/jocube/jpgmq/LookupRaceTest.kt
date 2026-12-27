@@ -73,14 +73,35 @@ internal class LookupRaceTest : CompactFixture() {
         }
     }
 
+    // Replace the body in place. BEGIN ATOMIC callers already refer to this function by OID.
+    private fun gateFindTopic(at: String) {
+        val definition = scalar("SELECT pg_get_functiondef('jpgmq.find_topic'::regproc)")
+        db.execute(definition.replace(at, "PERFORM pg_advisory_xact_lock(23); $at"))
+    }
+
+    @Test fun `a replacement during time lookup cannot answer for the old partition`() {
+        state()
+        val old = TopicPartition(topic, 0)
+        gateFindTopic("SELECT * INTO topic")
+        Consumer(source, ConsumerConfig("time") { automaticCleanup = false }).use { c ->
+            gated("SELECT pg_advisory_xact_lock(23)") { gate ->
+                val error = during(gate, {
+                    assertThrows(SQLException::class.java) { c.offsetsForTimes(mapOf(old to Instant.EPOCH)) }
+                }) {
+                    db.execute("SELECT jpgmq.delete_topic('state')")
+                    state()
+                    put(item("new"))
+                }
+                assertTrue("state" in error.message!!, error.message)
+            }
+            val fresh = TopicPartition(topic, 0)
+            assertEquals(0L, c.offsetsForTimes(mapOf(fresh to Instant.EPOCH))[fresh]?.offset)
+        }
+    }
+
     @Test fun `a fold and an emptied table after a lookup began do not hide its messages`() {
         state()
-        db.execute("""
-            ALTER FUNCTION jpgmq.find_topic(text,integer[]) RENAME TO real_find_topic;
-            CREATE FUNCTION jpgmq.find_topic(name text, parts integer[]) RETURNS jpgmq.topics LANGUAGE plpgsql AS $$
-            DECLARE t jpgmq.topics := jpgmq.real_find_topic(name,parts);
-            BEGIN PERFORM pg_advisory_xact_lock(23); RETURN t; END $$
-        """)
+        gateFindTopic("RETURN topic;")
         for (index in functions("state", 0).indices) {
             val last = closed()
             val before = emptied()

@@ -123,7 +123,7 @@ END;
 -- latest values and the log in one statement. PostgreSQL then takes a new
 -- snapshot after it has locked all of them. The stricter isolation levels
 -- keep their old snapshot.
-CREATE FUNCTION jpgmq.find_topic(topic_name text, parts integer[]) RETURNS jpgmq.topics
+CREATE FUNCTION jpgmq.find_topic(topic_name text, parts integer[], expected_id bigint DEFAULT NULL) RETURNS jpgmq.topics
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     topic jpgmq.topics;
@@ -132,6 +132,10 @@ BEGIN
     SELECT * INTO topic FROM jpgmq.topics WHERE name = topic_name;
     IF NOT FOUND THEN
         RAISE undefined_object USING MESSAGE = format('Topic %L not found', topic_name);
+    END IF;
+    IF topic.id <> expected_id THEN
+        RAISE undefined_object USING MESSAGE =
+            format('Topic %L was deleted and created again. Open it again.', topic_name);
     END IF;
     SELECT p INTO unknown FROM unnest(parts) p WHERE p NOT BETWEEN 0 AND topic.partitions - 1 LIMIT 1;
     IF FOUND THEN
@@ -315,10 +319,9 @@ $$;
 -- the offsets because a row takes its time while holding its head. If the
 -- clock was set back there can be several such places. Each round at least
 -- halves what is left, whatever it finds, so the search always ends.
-CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, parts integer[], times timestamptz[])
+CREATE FUNCTION jpgmq.search_times(topic jpgmq.topics, parts integer[], times timestamptz[])
 RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
-    topic jpgmq.topics := jpgmq.find_topic(topic_name, parts);
     beginning text := 'f.expired_to';
     retained text := '';
 BEGIN
@@ -365,11 +368,10 @@ $$;
 CREATE FUNCTION jpgmq.offsets_for_times(topic_name text, wanted timestamptz, in_partition integer DEFAULT NULL)
 RETURNS TABLE (partition integer, "offset" bigint, "time" timestamptz) LANGUAGE sql
 BEGIN ATOMIC
-    SELECT o.* FROM (
-        SELECT CASE WHEN in_partition IS NULL
-            THEN ARRAY(SELECT generate_series(0, (jpgmq.find_topic(topic_name, NULL)).partitions - 1))
+    SELECT o.* FROM jpgmq.find_topic(topic_name, ARRAY[in_partition]) t CROSS JOIN LATERAL (
+        SELECT CASE WHEN in_partition IS NULL THEN ARRAY(SELECT generate_series(0, t.partitions - 1))
             ELSE ARRAY[in_partition] END AS parts
-    ) p CROSS JOIN LATERAL jpgmq.offsets_for_times(topic_name, parts, array_fill(wanted, ARRAY[cardinality(parts)])) o;
+    ) p CROSS JOIN LATERAL jpgmq.search_times(t, parts, array_fill(wanted, ARRAY[cardinality(parts)])) o;
 END;
 
 -- The locks of the first statement last until the end of the transaction,
@@ -1327,5 +1329,4 @@ COMMENT ON FUNCTION jpgmq.latest_value(text, bytea) IS 'Newest retained record p
 COMMENT ON FUNCTION jpgmq.latest_value(text, text) IS 'Newest retained record per partition for a text key. Can be a delete marker.';
 COMMENT ON FUNCTION jpgmq.latest_messages(text, integer, integer) IS 'Newest retained messages up to the requested count.';
 COMMENT ON FUNCTION jpgmq.offsets_for_times(text, timestamptz, integer) IS 'Search by database append time. Null offset if there is no match.';
-COMMENT ON FUNCTION jpgmq.offsets_for_times(text, integer[], timestamptz[]) IS 'Search by append time with one timestamp per supplied partition.';
 COMMENT ON FUNCTION jpgmq.messages_since(text, timestamptz, integer, integer) IS 'Read from the matching append time up to the requested count.';

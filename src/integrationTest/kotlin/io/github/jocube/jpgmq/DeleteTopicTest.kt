@@ -4,8 +4,10 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
 import java.time.Duration.ZERO
+import java.time.Instant
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
@@ -66,6 +68,33 @@ internal class DeleteTopicTest : StorageFixture() {
             assertTrue("deleted" in old.message!!)
             assertEquals(0L, p.publish(PublishRecord(fresh, byteArrayOf(), null)).offset)
             assertEquals(0L, p.publish(PublishRecord(other, null)).offset)
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = ["beginning", "end", "time"])
+    fun `an old partition cannot get offsets from a replacement`(lookup: String) {
+        val old = TopicPartition(topic, 0)
+        db.execute(remove)
+        topic = create(topic.config)
+        publish()
+        val fresh = TopicPartition(topic, 0)
+        Consumer(source, ConsumerConfig("offsets") { automaticCleanup = false }).use { c ->
+            val error = assertThrows(SQLException::class.java) {
+                when (lookup) {
+                    "beginning" -> c.beginningOffsets(listOf(old))
+                    "end" -> c.endOffsets(listOf(old))
+                    else -> c.offsetsForTimes(mapOf(old to Instant.EPOCH))
+                }
+            }
+            if (lookup == "time") {
+                assertTrue("Topic 'events' was deleted and created again. Open it again." in error.message!!, error.message)
+                assertThrows(SQLException::class.java) {
+                    c.offsetsForTimes(mapOf(old to Instant.EPOCH, fresh to Instant.MAX))
+                }
+            }
+            assertEquals(0L, c.beginningOffsets(listOf(fresh))[fresh])
+            assertEquals(1L, c.endOffsets(listOf(fresh))[fresh])
+            assertEquals(0L, c.offsetsForTimes(mapOf(fresh to Instant.EPOCH))[fresh]?.offset)
         }
     }
 
