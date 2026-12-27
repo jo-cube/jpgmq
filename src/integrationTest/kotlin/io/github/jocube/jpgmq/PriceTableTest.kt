@@ -1,6 +1,7 @@
 package io.github.jocube.jpgmq
 
 import example.priceTable
+import example.watchPrices
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -16,7 +17,7 @@ internal class PriceTableTest : CompactFixture() {
         put(item(keys[0], "10"), item(keys[1], "20"))
         val group = Membership(source, ConsumerConfig("initial-prices"), listOf(topic))
         val old = group.join()
-        val snapshot = FutureTask { priceTable(source, topic) }
+        val snapshot = FutureTask { priceTable(source, topic, "initial-prices") }
         val worker = Thread.startVirtualThread(snapshot)
         try {
             eventually { scalar("SELECT count(next_member_id) FROM jpgmq.assignments") == "1" }
@@ -29,6 +30,25 @@ internal class PriceTableTest : CompactFixture() {
             worker.interrupt()
             worker.join(5000)
         }
+    }
+
+    @Test fun `a live copy follows a deletion after its first snapshot and withdraws on close`() {
+        topic = create(TopicConfig("prices", 1) { cleanupPolicy = CleanupPolicy.COMPACT })
+        put(item("tea", "3"))
+        var current: Map<String, Int>? = null
+        var published = false
+        var deleted = false
+        val deadline = System.nanoTime() + SECONDS.toNanos(6)
+        watchPrices(source, topic, "shop-1", { !deleted && System.nanoTime() < deadline }) { snapshot ->
+            current = snapshot
+            if (!published && snapshot != null) {
+                assertEquals(mapOf("tea" to 3), snapshot)
+                put(item("tea", null))
+                published = true
+            } else if (snapshot != null && snapshot.isEmpty()) deleted = true
+        }
+        assertTrue(deleted)
+        assertNull(current)
     }
 
     @Test fun `the guide keeps the table and position together across restarts and deletes`() {

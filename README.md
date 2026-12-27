@@ -14,25 +14,64 @@ empty database. [Check compatibility before upgrading](docs/troubleshooting.md#a
 
 ## First message
 
-Use JDK 25, a writable PostgreSQL 18+ primary at READ COMMITTED and a JDBC
-`DataSource` with finite connection and checkout timeouts. See the
-[HikariCP setup](examples/consumer/src/main/kotlin/example/Main.kt).
-Use an owner here. [Separate roles](docs/production.md#database-rights)
+Use JDK 25, Gradle 9.7.1 and an empty database on a writable PostgreSQL
+18+ primary at READ COMMITTED. For this example log in as the ordinary
+user who owns that database. `initialize` creates the `jpgmq` schema.
+[Separate setup and application roles](docs/production.md#database-rights)
 in production.
 
-Run `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"`.
-In Gradle add `maven { url = uri("/absolute/path/to/jpgmq/build/local-maven") }`
-and `mavenCentral()` to `repositories`, then
-`implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")` to `dependencies`.
-Once `0.1.0-alpha.1` ships, use that version from Maven Central.
+1. From the jpgmq checkout run `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"`.
+2. In an empty project create `settings.gradle.kts` with `rootProject.name = "hello"`.
+   Put the following in `build.gradle.kts`. Replace the path with your
+   checkout’s absolute path. Once `0.1.0-alpha.1` ships, use that version
+   from Maven Central and remove the local repository.
 
-Call `hello(pool)`. Expect `Received greeting at offset 0`, then offset 1
-on the next run.
+```kts
+plugins {
+    kotlin("jvm") version "2.4.21"
+    application
+}
+repositories {
+    maven { url = uri("/absolute/path/to/jpgmq/build/local-maven") }
+    mavenCentral()
+}
+dependencies {
+    implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")
+    implementation("com.zaxxer:HikariCP:7.1.0")
+    implementation("org.slf4j:slf4j-api:2.0.20")
+    runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
+}
+application { mainClass = "example.HelloKt" }
+```
+
+3. Save this as `src/main/kotlin/example/Hello.kt`. For Java copy
+   [Hello.java](examples/consumer/src/main/java/example/Hello.java) to
+   `src/main/java/example/Hello.java`, remove the `kotlin("jvm")` line
+   and set `mainClass` to `"example.Hello"`.
 
 ```kotlin
+package example
+
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
 import io.github.jocube.jpgmq.*
 import java.time.Duration
 import javax.sql.DataSource
+
+fun poolConfig() = HikariConfig().apply {
+    jdbcUrl = System.getenv("JPGMQ_JDBC_URL")
+    username = System.getenv("JPGMQ_DB_USER")
+    password = System.getenv("JPGMQ_DB_PASSWORD")
+    maximumPoolSize = 5
+    connectionTimeout = 5000 // milliseconds to borrow
+    addDataSourceProperty("connectTimeout", "5") // seconds to connect
+    addDataSourceProperty("socketTimeout", "35") // seconds per read
+    addDataSourceProperty("options", "-c statement_timeout=30000")
+}
+
+fun main() {
+    HikariDataSource(poolConfig()).use { hello(it) }
+}
 
 fun hello(pool: DataSource) {
     Jpgmq.initialize(pool)
@@ -48,12 +87,18 @@ fun hello(pool: DataSource) {
 }
 ```
 
+4. Set `JPGMQ_JDBC_URL` (for example `jdbc:postgresql://localhost:5432/shop`),
+   `JPGMQ_DB_USER` and `JPGMQ_DB_PASSWORD` in the environment.
+   Run `gradle run` in the project. Expect `Received greeting at offset 0`,
+   then offset 1 on the next run. A new group defaults to `LATEST` and
+   misses earlier messages. `EARLIEST` includes the greeting we just wrote.
+
 ## A service loop
 
-Use a fresh reader, a shared publisher and two opened `DELETE` topics.
-Import `java.sql.SQLException` for the retry loop.
-Here orders contain short UTF-8 IDs. Set `stopping` (an `AtomicBoolean`)
-and call `reader.wakeup()` to stop.
+Open `orders` and `invoices` as `DELETE` topics (they keep history by age).
+Give each worker a fresh `Consumer` and share a `Publisher`. Each order
+contains a short UTF-8 ID. To stop, set the `AtomicBoolean` flag `stopping`
+and call `reader.wakeup()`. Import `java.sql.SQLException` for retries.
 See the full [Kotlin](examples/consumer/src/main/kotlin/example/Forward.kt)
 and [Java](examples/consumer/src/main/java/example/Forward.java) functions.
 
@@ -79,18 +124,40 @@ while (!stopping.get()) {
 }
 ```
 
+## What you can rely on
+
+- **Order within a partition.** Equal non-null key bytes go to the same
+  partition unless you override routing. Readers see its append order.
+  There is no order across partitions.
+- **At least once.** A group saves the next offset in each partition.
+  A crash before acknowledgement can repeat a delivery. After another
+  member takes ownership (a takeover), the previous owner cannot advance
+  that position.
+- **One transaction.** SQL through `db` and the position commit together.
+  Even if the answer is lost, that SQL counts once as the group advances.
+  Deliberate replay can run it again. Calls to other systems can repeat.
+- **Limited history.** Age retention defaults to seven days, even for
+  slow readers. If unread history expires, `ExpiredMessagesException`
+  reports the partition and missing range until you decide how to resume.
+  [Compaction](docs/rebuilding.md) deliberately replaces older values per key.
+- **Durability follows PostgreSQL.** Use durable storage and synchronous
+  commits. [Failover to an asynchronous replica](docs/production.md#crash-and-failover)
+  can lose confirmed messages, positions and SQL results and reuse offsets.
+
 ## Rules the compiler does not check
 
-- Create topics as owner. Use `openTopic` in services. Keep handles open
-  and close them before the pool.
-- Delivery is **at least once** in partition order. Never skip a batch and
-  commit a later one. Keep polling after empty results.
-- Use only `db` inside the block. On an uncertain commit **poll again**.
-  Outside effects can repeat. Make them safe to repeat.
-- Investigate repeated SQL failures. Stop for expiry or data loss.
-  Age retention defaults to seven days. Slow readers cannot prevent expiry.
+- Create topics as schema owner. Services call `openTopic`. Keep the
+  publisher and consumer objects (handles) open between calls. Close
+  them before the pool. Bound connection and checkout waits.
+- Keep polling after empty results. Never drop a batch and commit a later
+  one. Use only `db` in the block and make outside actions safe to repeat.
+- After an [uncertain consumer commit](docs/troubleshooting.md#the-result-is-unknown),
+  discard the batch and poll again. Investigate repeated SQL errors.
+  For a [bad order](docs/troubleshooting.md#a-message-always-fails) use
+  `processOrders`. Stop on expiry or `DataLossException` (the saved or
+  requested position is beyond the end of the log).
 - Check every `SendFuture`, even after `flush`. A lost publish reply can
-  mean a duplicate on retry. Use durable storage and synchronous commits.
+  mean a duplicate on retry.
 
 ## Coming from Kafka
 
@@ -98,13 +165,14 @@ while (!stopping.get()) {
 |---|---|
 | ProducerRecord, send | `PublishRecord(topic, key, value)` takes bytes. `send` batches. `publish` waits or joins your transaction. No producer deduplication or cross-system atomicity. |
 | Subscribe, assign | Subscribe once to opened topics. No manual `assign`. One owner per partition per group. Give each process its own group to read everything. |
-| Rebalance | Listeners run on poll or close. Commit even if you store offsets yourself. A handover can wait `maxPollInterval` for outstanding work. |
+| Rebalance | Listeners run on poll or close. Commit even if you store offsets yourself. A planned transfer (handover) can wait `maxPollInterval` for outstanding work. |
 | ConsumerRecord | `timestamp` is database append time. Put event time in a header or value. |
 | commitSync, seek | No automatic commit or `commitAsync`. Plain `commit(batch)` covers earlier polls. A seek saves immediately and invalidates all batches. |
-| auto.offset.reset | New positions default to `LATEST`. Use `EARLIEST` in tests. Expiry requires a decision. |
+| auto.offset.reset | Applies only where no position exists. Use `EARLIEST` in tests. |
 | delete, compact, compact with delete | `DELETE`, `COMPACT`, `COMPACT_DELETE`. Null values delete only on compacted topics. |
 | Brokers | PostgreSQL provides replication. No Kafka wire protocol. |
 
 [Publish with SQL](docs/publishing.md) · [Consume](docs/consuming.md) ·
 [Rebuild](docs/rebuilding.md) · [Inspect](docs/looking-inside.md) ·
+[Production and grants](docs/production.md#database-rights) ·
 [When something is wrong](docs/troubleshooting.md) · [All guides](docs/README.md)

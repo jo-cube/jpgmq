@@ -1,6 +1,5 @@
 package example
 
-import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.github.jocube.jpgmq.*
 import io.opentelemetry.api.GlobalOpenTelemetry
@@ -12,21 +11,15 @@ import javax.sql.DataSource
 fun main(args: Array<String>) {
     val mode = args.single()
     require(mode == "seed" || mode == "resume")
-    val config = HikariConfig().apply {
-        jdbcUrl = System.getenv("JPGMQ_JDBC_URL")
-        username = System.getenv("JPGMQ_DB_USER")
-        password = System.getenv("JPGMQ_DB_PASSWORD")
-        maximumPoolSize = 5
-    }
-    HikariDataSource(config).use { pool ->
+    HikariDataSource(poolConfig()).use { pool ->
         Jpgmq.initialize(pool)
         val isSeed = mode == "seed"
         if (isSeed) seed(pool) else {
             val prices = pool.connection.use { Jpgmq.openTopic(it, "prices") }
             // Reuse the saved group with no local state in this JVM.
-            check(priceTable(pool, prices) == mapOf("tea" to 300))
+            check(priceTable(pool, prices, "initial-prices") == mapOf("tea" to 300))
             Publisher(pool).use { it.publish(PublishRecord(prices, "tea".toByteArray(), null)) }
-            check(priceTable(pool, prices).isEmpty())
+            check(priceTable(pool, prices, "initial-prices").isEmpty())
             hello(pool)
             checkOrders(pool)
         }
@@ -84,7 +77,7 @@ private fun seed(pool: DataSource) {
         traced("dispatch") { Dispatch.ship(pool, orders) }
         publisher.publish(listOf(250, 300).map { PublishRecord(prices, "tea".toByteArray(), it.toString().toByteArray()) })
     }
-    check(priceTable(pool, prices) == mapOf("tea" to 300))
+    check(priceTable(pool, prices, "initial-prices") == mapOf("tea" to 300))
 }
 
 private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->

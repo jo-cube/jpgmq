@@ -1,76 +1,127 @@
 # Choose retention and rebuild state
 
-Choose `cleanupPolicy` when [creating the topic](production.md#settings).
+For a price list, choose `COMPACT` when [creating the topic](production.md#settings).
+Publish the product ID as the key. Apply changes in partition order.
+A null value is a **delete marker**. Remove that key from your map.
+Cleanup eventually forgets the marker itself.
 
-| Policy | What readers can recover |
+| `cleanupPolicy` | What readers can recover |
 |---|---|
-| `DELETE` | All records until their [segment expires](cleanup.md#retention-and-monitoring). |
-| `COMPACT` | Latest value per key, recent changes and temporary delete markers. Use this to rebuild a map. |
-| `COMPACT_DELETE` | Compacted values also expire by age **without a delete event**. Your copy can keep stale keys. |
+| `DELETE` | Every change until cleanup removes a whole [segment](cleanup.md#retention-and-monitoring), a table of consecutive writes. |
+| `COMPACT` | The latest value per key, recent changes and temporary delete markers. |
+| `COMPACT_DELETE` | Compacted values also expire by age **without a delete event**. A running copy can keep stale keys. |
 
-For either compacted policy [publish with a key](publishing.md#records-and-routing).
-Apply changes in partition order. Remove the key for a null value.
+Both compacted policies [require a key](publishing.md#records-and-routing).
 
 ## State in memory
 
-Rebuild from an empty map. A saved position cannot restore lost state.
-This [snapshot](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
-uses a dedicated group, UTF-8 keys and decimal prices. Each assignment
-clears and rewinds all owned partitions.
+Start empty and read from the beginning. A saved offset cannot restore a
+lost map. **Give each complete copy its own stable group name**, for
+example `prices-1`, `prices-2` and `prices-3`. Readers in one group divide
+the partitions and could wait forever for a complete copy. After a crash
+a replacement can wait until the previous reader’s lease expires. Set an
+overall deadline for startup.
+
+Use [PriceTable.kt](../examples/consumer/src/main/kotlin/example/PriceTable.kt)
+for a small map of UTF-8 keys and decimal integers. Call
+`priceTable(pool, prices, "prices-1")` for one snapshot. To follow
+changes, run `watchPrices` on a worker thread. Pass a `running` function
+that returns false to stop, and a `show` function that replaces the
+snapshot atomically, for example with `AtomicReference.set`. Null means
+stop serving. An empty map means there are no prices.
 
 ```kotlin
-fun priceTable(pool: DataSource, prices: Topic): Map<String, Int> =
-    Consumer(pool, ConsumerConfig("initial-prices")).use { reader ->
-        require(prices.config.cleanupPolicy == CleanupPolicy.COMPACT)
-        val table = mutableMapOf<String, Int>()
-        reader.subscribe(prices, object : ConsumerRebalanceListener {
-            override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
-                table.clear()
-                reader.seekToBeginning(reader.assignment())
-            }
-        })
-        do {
-            val batch = reader.poll(Duration.ofSeconds(1))
-            for (row in batch) {
-                val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
-                val value = row.value
-                if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
-            }
-            reader.commit(batch)
-        } while (reader.assignment().size < prices.config.partitions || !reader.isCaughtUp())
-        table
+import io.github.jocube.jpgmq.*
+import java.time.Duration
+import javax.sql.DataSource
+
+fun priceTable(pool: DataSource, prices: Topic, groupId: String): Map<String, Int> {
+    var snapshot: Map<String, Int>? = null
+    watchPrices(pool, prices, groupId, { snapshot == null }) { if (it != null) snapshot = it }
+    return checkNotNull(snapshot)
+}
+
+fun watchPrices(
+    pool: DataSource,
+    prices: Topic,
+    groupId: String,
+    running: () -> Boolean,
+    show: (Map<String, Int>?) -> Unit,
+) {
+    require(prices.config.cleanupPolicy == CleanupPolicy.COMPACT)
+    val table = mutableMapOf<String, Int>()
+    var visible = false
+    fun withdraw() {
+        visible = false
+        show(null)
     }
+    withdraw()
+    try {
+        Consumer(pool, ConsumerConfig(groupId)).use { reader ->
+            reader.subscribe(prices, object : ConsumerRebalanceListener {
+                override fun onPartitionsRevoked(partitions: Collection<TopicPartition>) {
+                    withdraw()
+                }
+
+                override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+                    withdraw()
+                    table.clear()
+                    reader.seekToBeginning(reader.assignment())
+                }
+            })
+            while (running()) {
+                val batch = reader.poll(Duration.ofSeconds(1))
+                for (row in batch) {
+                    val key = requireNotNull(row.key).decodeToString(throwOnInvalidSequence = true)
+                    val value = row.value
+                    if (value == null) table.remove(key) else table[key] = value.decodeToString().toInt()
+                }
+                reader.commit(batch)
+                val ready = reader.assignment().size == prices.config.partitions && reader.isCaughtUp()
+                if (!ready && visible) withdraw()
+                if (ready && (!visible || batch.isNotEmpty())) {
+                    show(table.toMap())
+                    visible = true
+                }
+            }
+        }
+    } finally {
+        show(null)
+    }
+}
 ```
 
-Use one live reader. After a crash it may wait for the old lease.
-A second reader sharing partitions can make it wait forever. Set an
-overall deadline. On failure discard the map and start again.
-
-For continuous service keep a synchronized map and readiness flag per
-partition. In [callbacks](consuming.md#assignment-callbacks) initialize and
-rewind new partitions. Withdraw maps on revocation, loss and shutdown.
-On expiry withdraw, clear and restart the affected map. Recheck
-`isCaughtUp(p)` after each commit. A flag alone cannot protect concurrent
-updates. For binary keys compare contents, for example as hex strings.
+The default loss callback calls `onPartitionsRevoked`, so either event
+withdraws the map. On expiry or any failure, discard the map and restart
+after fixing the cause. Each assignment rebuilds every owned partition.
+For large maps avoid copying all keys on each change. Synchronize updates
+and readiness per partition, initialize and rewind new partitions and
+withdraw each copy on revocation, loss, expiry or shutdown. Compare binary
+keys by content, for example as hex strings.
 
 ## What ready means
 
-Check `isCaughtUp(p)` after applying **every** delivery and acknowledging
-it. The local position must reach both the head seen at the start and
-the last observed compaction boundary. That boundary can advance. This
-gives a snapshot per partition. New writes may be ahead. Committing a
-later batch over missed work can falsely signal readiness.
+Apply every delivery, commit it and then check `isCaughtUp(p)`. For
+that partition the reader must have reached both the end seen at startup
+and the latest boundary it has seen between compacted and recent messages.
+Cleanup can move that boundary forward. You get a snapshot per partition.
+New writes may already be ahead. Committing past a missed record can
+make an incomplete map look ready.
 
-`isCaughtUp()` requires at least one assigned compacted partition and
-tests all assigned compacted partitions. The single-partition check returns
-false for unassigned and `DELETE` partitions. Both reject subscriptions
-without compacted topics. A pending recovery or gap can suppress readiness
-even elsewhere. Poll after reset to refresh bounds. An isolated reader can
-miss a takeover. Use ownership-checked commit blocks for authoritative writes.
+`isCaughtUp()` checks all assigned compacted partitions and needs at
+least one. Check the assignment size separately if you need the whole
+topic. `isCaughtUp(p)` returns false for unassigned and `DELETE`
+partitions. Both calls require a subscription with a compacted topic.
 
-After `LATEST`, `seek` to an offset or `seekToEnd`, clear state and use
-`seekToBeginning` to qualify again. Allow enough `deleteRetention` for
-recovery or a slow reader may repeatedly miss markers.
+A pending read error or unresolved commit on **one** partition makes
+both checks return false across the consumer. Handle the error and poll
+again to refresh the bounds after a reset. A disconnected consumer can
+miss a change of owner. Use a [commit block](consuming.md#saving-results-with-the-acknowledgement)
+for database writes that must check ownership.
+
+After `LATEST`, `seek` to an offset or `seekToEnd`, clear the map and
+call `seekToBeginning` to qualify again. Allow enough `deleteRetention`
+for recovery or a slow reader may repeatedly miss delete markers.
 
 ## Durable state
 
@@ -87,8 +138,11 @@ CREATE TABLE prices_by_key (
 );
 ```
 
-Apply nonempty batches in order in a [commit block](consuming.md#saving-results-with-the-acknowledgement).
-Upsert by `(part, k)` or delete for null. On expiry stop serving.
+The example runs one reader for the whole table. Apply nonempty batches
+in order in a [commit block](consuming.md#saving-results-with-the-acknowledgement).
+Upsert by `(part, k)` or delete for null. If `poll` throws
+`ExpiredMessagesException`, stop serving. The missing range (gap)
+could contain a deletion.
 Clear that partition and rewind **in one transaction**. Seeking past the
 gap can skip earlier work and leave stale keys. Clearing separately can
 leave an empty table behind an advanced position after a crash.
@@ -102,9 +156,9 @@ reader.seekToBeginning(gap.topicPartition) { db ->
 }
 ```
 
-On further failure keep serving disabled. Reopen with the same table
+On further failure keep the table offline. Reopen with the same table
 and group. For several topics include topic ID in the key, updates
-and restart delete. Compare [saved progress](looking-inside.md#who-owns-each-partition)
+and the DELETE that runs on restart. Compare [saved progress](looking-inside.md#who-owns-each-partition)
 with the current boundaries.
 
 ```sql
@@ -116,22 +170,27 @@ WHERE group_name='price-table' AND topic='prices';
 
 ## When does compaction run?
 
-Set whole milliseconds. Retention and maximum lag must be positive.
+Set these durations in whole milliseconds. Retention and maximum lag must be positive.
 Minimum lag and marker retention can be zero. Minimum lag cannot exceed
 maximum lag or, for `COMPACT_DELETE`, retention.
 
-Cleanup folds closed log rows into a latest-value table. `minCompactionLag`
-protects recent appends. `maxCompactionLag` prompts rotation even on quiet
+For each partition cleanup reads closed segments and keeps the newest
+value or marker for each key in a separate table. We call this a fold.
+`minCompactionLag` protects recent appends. `maxCompactionLag` prompts rotation even on quiet
 topics. For `COMPACT_DELETE` the earlier of that and retention / (segments − 2)
-applies. Early rotation needs 10,000 messages or 64 MiB pending and
-`minCleanableDirtyRatio` (0–1). Divide pending messages by pending messages
-plus retained keys. Lower ratios can rewrite keys more often.
+applies. To close a segment early, cleanup needs at least 10,000 pending
+messages or 64 MiB of pending data. It also needs a ratio at or above
+`minCleanableDirtyRatio` (0–1). The ratio is the number of pending
+messages divided by that number plus the count of retained keys.
+Lower ratios can rewrite keys more often.
 
 Busy writers, full segments and check intervals can delay cleanup.
 A fold targets at most 100,000 messages and 64 MiB in one partition,
-but always takes a whole first row. Expiry covers up to 10,000 rows. Only the oldest fully folded segment can be emptied.
-If different keys collide in storage, folding stops for that partition
-and the log can fill all segments.
+but always takes a whole first row.
+Each expiry step removes up to 10,000 rows. Cleanup can empty only the
+oldest segment, and only after it has folded all its rows.
+If two different keys in that partition have the same `key_hash` in the
+latest-value table, folding stops there and the log can fill all segments.
 Preserve the log and investigate before moving data.
 
 Deleting even an unseen key leaves a marker. `deleteRetention` starts when cleanup
