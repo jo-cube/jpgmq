@@ -839,8 +839,7 @@ BEGIN
                 action := 'move';
             ELSIF action IS NULL AND t.write_segment-t.first_segment < t.slots-1 AND
                     extract(epoch FROM clock_timestamp()-t.opened_at)*1000*(t.slots-2) >= t.retention_millis AND
-                    EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) AND
-                    NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+                    EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND next_offset>segment_start) THEN
                 action := 'open';
             END IF;
         ELSE
@@ -865,8 +864,7 @@ BEGIN
                 IF phase=0 THEN
                     IF draining THEN
                         action := 'move';
-                    ELSIF t.write_segment-t.first_segment < t.slots-1 AND jpgmq.should_turn(t)
-                        AND NOT EXISTS (SELECT FROM jpgmq.heads WHERE topic_id=t.id AND segment<t.write_segment) THEN
+                    ELSIF t.write_segment-t.first_segment < t.slots-1 AND jpgmq.should_turn(t) THEN
                         action := 'open';
                     END IF;
                 ELSIF phase=1 AND oldest IS NOT NULL THEN
