@@ -186,7 +186,6 @@ public final class io/github/jocube/jpgmq/Maintenance : java/lang/AutoCloseable 
 public final class io/github/jocube/jpgmq/MaintenanceConfig {
 	public fun <init> ()V
 	public fun <init> (Lio/github/jocube/jpgmq/Configure;)V
-	public synthetic fun <init> (Lio/github/jocube/jpgmq/Configure;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
 
 public final class io/github/jocube/jpgmq/MaintenanceConfig$Options {
@@ -265,7 +264,6 @@ public final class io/github/jocube/jpgmq/Publisher : java/lang/AutoCloseable {
 public final class io/github/jocube/jpgmq/PublisherConfig {
 	public fun <init> ()V
 	public fun <init> (Lio/github/jocube/jpgmq/Configure;)V
-	public synthetic fun <init> (Lio/github/jocube/jpgmq/Configure;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
 
 public final class io/github/jocube/jpgmq/PublisherConfig$Options {

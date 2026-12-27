@@ -51,7 +51,6 @@ fun processOrders(
     orders: Topic,
     stopping: AtomicBoolean,
     handle: (Connection, ConsumerRecord) -> Unit,
-    putAside: (Connection, ConsumerRecord, InvalidOrder) -> Unit = ::putAside,
 ) {
     reader.subscribe(orders)
     var retry = false

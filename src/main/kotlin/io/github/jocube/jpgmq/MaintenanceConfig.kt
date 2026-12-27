@@ -9,8 +9,7 @@ import java.time.Duration
  */
 public class MaintenanceConfig private constructor(options: Options) {
     public constructor() : this(Options())
-    public constructor(configure: Configure<Options> = Configure {}) :
-        this(configure.options(Options()))
+    public constructor(configure: Configure<Options>) : this(configure.options(Options()))
 
     public class Options internal constructor() {
         /** Idle delay between explicit cleanup checks, positive and at most a day. */

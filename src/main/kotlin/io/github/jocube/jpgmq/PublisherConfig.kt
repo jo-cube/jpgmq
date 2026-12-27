@@ -9,8 +9,7 @@ import java.time.Duration
  */
 public class PublisherConfig private constructor(options: Options) {
     public constructor() : this(Options())
-    public constructor(configure: Configure<Options> = Configure {}) :
-        this(configure.options(Options()))
+    public constructor(configure: Configure<Options>) : this(configure.options(Options()))
 
     public class Options internal constructor() {
         /** Instance for this handle. Null selects the global instance at construction. */

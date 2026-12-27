@@ -332,9 +332,10 @@ public class Consumer(
 
     /**
      * True when [partition] is an assigned compacted partition whose state has been read from the beginning through
-     * the latest observed head and compaction point, with every delivered record acknowledged. Returns false after an
-     * arbitrary seek until [seekToBeginning] restarts the partition, or while a read error or unresolved commit is
-     * pending. Requires a subscription with at least one compacted topic.
+     * the head at the start of that partition and the latest observed compaction point, with every delivered record
+     * acknowledged. New messages may already be waiting. Returns false after an arbitrary seek until [seekToBeginning]
+     * restarts the partition, or while a read error or unresolved commit is pending. Requires a subscription with at
+     * least one compacted topic.
      */
     public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { view.caughtUp(partition) }
 

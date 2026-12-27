@@ -243,9 +243,13 @@ WHERE name = 'events';
 | `SELECT jpgmq.delete_topic('events')` | Refuses live subscriptions until consumers close or leases expire. Removes all messages and positions here. Cleanup skips the locked topic and stops tracking it. |
 
 Stop publishers before deleting a topic, since even a successful write
-can disappear with it. Reopen a recreated topic and replace old consumers.
-Publishing through the old `Topic` fails, and a stale subscription
-can stop polling across topics. Services that call `createTopic` on every
+can disappear with it. On a compacted topic, `delete_topic` can fail
+immediately with SQLSTATE `55P03` while a lookup or cleanup holds the
+latest values table. Stop the readers, let cleanup finish and retry.
+
+Reopen a recreated topic and replace old consumers. Publishing and offset
+lookups through the old `Topic` fail, and a stale subscription can stop
+polling across topics. Services that call `createTopic` on every
 start must match changed settings or startup fails.
 
 ## Database rights
