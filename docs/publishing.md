@@ -1,42 +1,35 @@
 # Publishing
 
-[Create the topic](../README.md#first-message) at READ COMMITTED. The pool
-overload commits before returning. Reopen with the same definition or
-`Jpgmq.openTopic(pool, "orders")`. Both accept the same `requestTimeout` as
-`initialize`. If you supply a connection with auto-commit off, commit before
-sharing the topic and roll back on failure.
-Share a `Publisher` across threads.
+Share a `Publisher` across threads. Use `Jpgmq.openTopic(pool, "orders")`
+for an existing topic. The pool forms of `openTopic` and `createTopic`
+commit before returning and accept the same `requestTimeout` as `initialize`.
+With your own connection and auto-commit off, commit before sharing the
+topic. Roll back on failure.
 
-| Choose | When | Result |
-|---|---|---|
-| `publish(record)` or `publish(records)` | Wait for storage. | Committed partitions and offsets in input order. |
-| `publish(connection, records)` | Save events with your SQL. | Provisional offsets until you commit. |
-| `send(record)` | Keep producing while writes run. | A `SendFuture`. Check every receipt, even after flush. |
-
-Until checkout, `publish` calls on the same publisher and partition can
-share one atomic statement. Up to `maxInFlightPerPartition` statements
-can run at once on that partition. There is no linger. Batches
-[waiting for a place](production.md#timeouts-and-shutdown) use no connection.
-Failures give each caller a separate exception with the same cause.
-
-Multi-partition lists and calls exceeding 4,096 records or 8 MiB go
-straight to checkout. Expect no speedup across different keys. For
-independent commits, send every record before waiting. Locally, 32 callers
-with ten keyed records each across 64 partitions stored 44,610 messages/s
-with zero-linger `send` versus 5,413 with `publish`. When hundreds of
-callers wait on one multi-partition topic, `send(record).get()` with
-`linger` set to zero can also outperform `publish` because it gathers all
-partitions into one statement: on PostgreSQL 18.7 with a real disk
-(`fsync` and `synchronous_commit` on, 200-byte keyless records across
-eight partitions, ten-connection pool), it stored 1.4 to 1.8 times as
-many messages per second at 32 to 2,000 callers. `publish` remains the
-simpler choice otherwise. Wait for the send receipt to prevent a later
-`publish` overtaking it.
+| Call | Result |
+|---|---|
+| `publish(record)` or `publish(records)` | Wait for one atomic write. Get partitions and offsets in input order. |
+| `publish(connection, records)` | Work in your transaction. Offsets remain provisional until commit. |
+| `send(record)` | Queue for batching. Keep the `SendFuture`. |
 
 ## Publish with application data
 
-Follow the [order example](../examples/consumer/src/main/kotlin/example/Main.kt).
-In [effects](consuming.md#saving-results-with-the-acknowledgement), use the supplied connection.
+Insert the order and publish last, on the **same connection**. Here
+`orders` is the topic and the table has an integer primary key.
+Include the [example’s](../examples/consumer/src/main/kotlin/example/Main.kt)
+helper when copying the Kotlin call.
+
+```kotlin
+private fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
+    db.autoCommit = false
+    try {
+        work(db).also { db.commit() }
+    } catch (failure: Throwable) {
+        db.rollback()
+        throw failure
+    }
+}
+```
 
 ```kotlin
 pool.transaction { db ->
@@ -45,67 +38,82 @@ pool.transaction { db ->
 }
 ```
 
-Use READ COMMITTED and exclusive access. You own cancellation, timeouts and
-recovery. An interrupted socket read can close the connection. Publish last.
-Each partition stays locked until commit or rollback. Discard offsets rolled
-back to a savepoint. For several topics, lock in topic ID then partition
-order to avoid deadlocks. Two-phase commit is unsupported.
+In [Java](../examples/consumer/src/main/java/example/Dispatch.java) use plain JDBC.
 
-[Long transactions](production.md#long-transactions) can retain old row versions.
-Tables grow. With 60,000 old versions, median single writes slowed from
-364 to 947 µs. Batching creates fewer versions. Another test sustained
-20,000 messages/s with `send` for 40 seconds, median 1.97 to 2.08 ms.
+```java
+public static void createOrder(DataSource pool, Publisher publisher, Topic orders) throws SQLException {
+    try (var db = pool.getConnection()) {
+        db.setAutoCommit(false);
+        try (var statement = db.createStatement()) {
+            statement.executeUpdate("INSERT INTO orders VALUES (1)");
+            publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+            db.commit();
+        } catch (SQLException | RuntimeException | Error failure) {
+            db.rollback();
+            throw failure;
+        }
+    }
+}
+```
+
+Use READ COMMITTED and exclusive access. You own cancellation, timeouts and
+recovery. An interrupted socket read can close the connection. Discard offsets
+rolled back to a savepoint. Locks last until commit or rollback. Across calls
+lock in topic ID then partition order to avoid deadlocks. Two-phase commit
+is unsupported. In a [consumer block](consuming.md#saving-results-with-the-acknowledgement)
+only call `publish(db, records)`. The consumer handles commit and rollback.
 
 ## Records and routing
 
-Each call and shared statement allows one topic, 8,192 records and
-16 MiB of keys, values and encoded headers. Each record must fit
-`maxMessageBytes`. The publisher copies inputs.
-Duplicate header names retain order. Generated
-[trace headers](observability.md#what-a-trace-header-costs) may be omitted to fit.
+Keep each call and shared statement to one topic, at most 8,192 records
+and 16 MiB of keys, values and encoded headers. Each record must fit
+`maxMessageBytes`. The publisher copies inputs. Repeated headers keep
+their order. [Trace headers](observability.md#what-a-trace-header-costs)
+can be omitted to fit.
 
-Keys use Kafka's positive Murmur2 hash modulo the partition count, or unsigned
-Murmur3 if configured. Null keys share a partition per batch.
-Keyless singles rotate through partitions and group by destination. On DELETE an explicit zero-based partition overrides routing.
-
-## Compacted topics
-
-[Compaction](compaction.md) requires a non-null key and no partition override.
-Reuse the exact key bytes. A null value deletes the key. An empty array is a value.
+Reuse identical key bytes. Routing uses Kafka’s positive Murmur2 or the
+configured unsigned Murmur3 modulo partition count. On `DELETE` a zero-based
+partition overrides routing. Null keys share a partition per batch.
+Keyless singles rotate and group by destination. [Compacted topics](rebuilding.md)
+require a key and forbid overrides. A null value deletes. Empty bytes are a value.
 
 ## Gathering messages
 
-`send` charges payload, encoded headers and 64 bytes per record against
-`bufferMemory` through completion. A full buffer readies batches and blocks
-at most `maxBlock`. Never hold the last [pool connection](production.md#settings)
-while waiting.
+Use `send` across keys. Submit records before waiting. Wait for the receipt
+before a later `publish` can overtake it. Immediate calls to the same
+publisher and partition may share a statement until checkout, without
+linger. Failures give each caller a separate exception with the same cause.
+See [pool limits and exceptions](production.md).
 
-The first admission starts `linger`. Reaching `batchSize` can wake an idle
-sender. Extra workers wait for linger, pressure, a hard limit or flush.
-Batches can grow until taken or sealed, up to 8,192 records or 16 MiB of
-charged bytes. Sends execute serially per topic. Topics can finish out of order.
+Budget payload, encoded headers and 64 bytes per send against `bufferMemory`
+through completion. A full buffer readies batches and blocks up to `maxBlock`.
+The first admission starts `linger`. Only an idle sender wakes early at
+`batchSize`. Extra workers wait for linger, pressure, a hard limit or flush.
+Batches grow until taken or sealed, subject to the record and byte limits
+above including the extra charge. Sends run serially per topic. Topics can finish out of order.
 
-`get(timeout, unit)` wraps failures in `ExecutionException`. Timing out or
-cancelling a `toCompletableFuture()` stage leaves the write intact. Bound
-observers yourself. Close never waits for their virtual threads.
-
-`flush` seals and waits for previously admitted sends across topics, possibly
-returning before pool recycling or observer stages finish. It can return normally
-even if sends failed. Call `get()` on every receipt before committing dependent work.
-
-`close` stops admission and drains all work.
-Use nonnegative timeouts. A close timeout fails unsent work as `NOT_COMMITTED`
-and dispatched writes without replies as `UNKNOWN`. Neither timeout cancels
-a commit. [Retry close before releasing the pool](production.md).
+Call `get()` on every receipt before dependent work. `ExecutionException`
+wraps failure. A timed wait or cancelling a `toCompletableFuture()` stage
+leaves the write intact. `flush` seals and waits for prior sends across
+topics, even failed ones. Pool recycling and observer stages can finish later.
+`close` stops admission and drains work without waiting for observers.
+A close timeout fails unsent work as `NOT_COMMITTED` and dispatched writes
+without replies as `UNKNOWN`. [Retry close](production.md#timeouts-and-shutdown).
 
 ## When publication fails
 
-- `PublicationException.outcome == WriteOutcome.NOT_COMMITTED` covers invalid
-  input, checkout failures and server rejections including confirmed
-  cancellation (`57014`). Roll back caller transactions. Correct the cause.
-- `WriteOutcome.UNKNOWN` includes lost replies, server termination, failed
-  offset decoding and cancelled [standby waits](production.md#crash-and-failover).
-  Reconcile before retrying. jpgmq never retries a publication.
+Inspect `PublicationException.outcome`. jpgmq never retries a publication.
+
+- `NOT_COMMITTED` includes invalid input, checkout failure and confirmed
+  server rejection including cancellation (`57014`). Roll back caller
+  transactions and correct the cause.
+- `UNKNOWN` includes lost replies, server termination, decoding failures and
+  cancelled [standby waits](production.md#crash-and-failover). The message
+  may be stored. Retry with the same event ID in the key or a header and
+  let readers ignore repeats. An empty lookup proves nothing while the
+  first write may still finish. In your own transaction, use a unique
+  order ID. The row and message commit together. Publish only when the
+  insert succeeds.
 - `PublishInterruptedException.pending` is null before admission. Otherwise
-  the write continues. Count it against your concurrency limit and wait for
-  that future before relying on order.
+  count the continuing write against your concurrency limit and wait for
+  that future to preserve order.

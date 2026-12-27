@@ -1,11 +1,26 @@
 package example;
 
 import io.github.jocube.jpgmq.*;
+import java.sql.SQLException;
 import java.time.Duration;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import javax.sql.DataSource;
 
 public final class Dispatch {
+    public static void createOrder(DataSource pool, Publisher publisher, Topic orders) throws SQLException {
+        try (var db = pool.getConnection()) {
+            db.setAutoCommit(false);
+            try (var statement = db.createStatement()) {
+                statement.executeUpdate("INSERT INTO orders VALUES (1)");
+                publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+                db.commit();
+            } catch (SQLException | RuntimeException | Error failure) {
+                db.rollback();
+                throw failure;
+            }
+        }
+    }
+
     public static void ship(DataSource pool, Topic orders) throws Exception {
         var config = new ConsumerConfig("audit", o -> o.setAutoOffsetReset(AutoOffsetReset.EARLIEST));
         try (var publisher = new Publisher(pool); var reader = new Consumer(pool, config)) {

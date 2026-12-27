@@ -16,8 +16,8 @@ exists **when it is created**, unless its settings name one.
 - With the OpenTelemetry Java agent there is nothing to do.
 - With the SDK, register it as global before you create the first handle, or
   pass it on.
-- In a framework that builds the instance, such as Spring Boot or Quarkus,
-  inject `OpenTelemetry` and pass it on. It is often not the global one.
+- In [Spring Boot](spring.md#collect-metrics) check the meter provider and reader.
+  Passing the framework’s tracing instance alone may give you no metrics.
 
 Set `openTelemetry = instance` in a Kotlin settings block or call
 `o.setOpenTelemetry(instance)` in the Java configuration lambda.

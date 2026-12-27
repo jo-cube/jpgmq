@@ -34,3 +34,14 @@ gradle run -PjpgmqVersion=0.1.0-alpha.1 --args=resume
 For the [local snapshot](../../README.md#first-message), replace the version
 option with `-PjpgmqRepository="$PWD/../../build/local-maven"`. The example
 uses the packaged library. `just verify` tests both Gradle metadata and the POM.
+
+## Keep a service running
+
+See [Kotlin](src/main/kotlin/example/Forward.kt) or
+[Java](src/main/java/example/Forward.java) for a worker that forwards UTF-8
+order IDs to an invoice topic. Supply an unsubscribed consumer, a publisher,
+the two topics and an `AtomicBoolean`. Set the flag and call `reader.wakeup()`
+to stop. Wait for the worker, then close the handles. These functions are
+separate from the two finite commands above.
+
+The Kotlin file also shows how to set a bad order aside.

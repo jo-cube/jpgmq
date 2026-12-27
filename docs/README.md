@@ -10,5 +10,7 @@ the [Kotlin and Java application](../examples/consumer/README.md).
 5. [Set pool limits, tune settings and grant database rights](production.md)
 6. [Monitor cleanup](cleanup.md) and [collect metrics and traces](observability.md)
 
+For Spring JDBC and Boot see [With Spring](spring.md).
+
 For contributors, see [development and release](development.md), the
 [consumer protocol](internals/consuming.md) and [storage](internals/storage.md).
