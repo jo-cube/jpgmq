@@ -261,7 +261,10 @@ public class Publisher @JvmOverloads constructor(
         } catch (error: Throwable) {
             throw failed(error)
         } finally {
-            lock.withLock { callers--; changed.signalAll() }
+            lock.withLock {
+                callers--
+                if (closing && callers == 0) changed.signalAll()
+            }
         }
     }
 

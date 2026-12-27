@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.sql.Connection
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
@@ -84,6 +85,28 @@ internal class PublishingTest : StorageFixture() {
         Publisher(source).use { p -> rejected { p.publish(listOf(item(), item(1))) } }
         assertEquals("0", rows())
         assertEquals(Long.MAX_VALUE.toString(), head())
+    }
+
+    @Test fun `the last caller transaction wakes a waiting close`() {
+        val gate = Gate(source)
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { publisher ->
+            gate.connection.use { c ->
+                c.autoCommit = false
+                val call = FutureTask { publisher.publish(c, listOf(item())).single() }
+                val close = FutureTask { publisher.close() }
+                Thread.startVirtualThread(call)
+                try {
+                    gate.entered.pass()
+                    val closer = Thread.startVirtualThread(close)
+                    eventually { closer.state == Thread.State.TIMED_WAITING }
+                    assertFalse(close.isDone)
+                } finally { gate.proceed.countDown() }
+                assertEquals(0L, call.get(5, SECONDS).offset)
+                close.get(5, SECONDS)
+                c.rollback()
+                assertEquals("0", rows())
+            }
+        }
     }
 
     @Test fun `transactions preserve application data and savepoints`() {
