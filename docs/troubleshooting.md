@@ -171,12 +171,15 @@ each instance call `openTopic`.
 
 ## A new version
 
-**There is no supported upgrade from this pre-alpha checkout.** Start
-with an empty database. If Flyway reports a history mismatch, stop and
-use the matching build. Never repair or baseline over the mismatch.
+**There is no upgrade from 0.1.0-alpha.1.** It shipped with a different
+V1 migration. Preserve the old database and start alpha.2 with an empty
+`jpgmq` schema in another database. Never repair or baseline over a
+Flyway history mismatch.
 
-For a rolling upgrade between supported releases, migrations must keep
-supported older clients working.
+From 0.1.0-alpha.2 onward, `Jpgmq.initialize` applies schema upgrades
+automatically, preserving messages, group positions and cleanup state.
+The API can change until 1.0. For a rolling upgrade between supported
+releases, follow these steps.
 
 1. Check the release notes for the oldest version that may run alongside
    the new one. Review schema changes and grants, test on a restored copy

@@ -42,9 +42,12 @@ Quote Kotlin and Java guide blocks verbatim from the standalone example
 or integration tests. `scripts/test_guides.py` allows a change of common
 indentation. Both source sets compile in `just verify`.
 
-The pre-release V1 migration lives in `src/main/resources/jpgmq/db/migration`.
+The V1 migration in `src/main/resources/jpgmq/db/migration` is final for
+0.1.0-alpha.2. The published alpha.1 has [no upgrade path](troubleshooting.md#a-new-version).
+Starting with alpha.2, `Jpgmq.initialize` must upgrade the schema automatically
+and preserve data. The API can still change until 1.0.
 Check fresh initialization, concurrent startup, rollback and validation failures.
-Never repair or baseline a mismatch. Add migrations after the first release.
+Never repair or baseline a mismatch. Add V2 instead of editing V1.
 Start each migration with its own `SET LOCAL search_path = pg_catalog, pg_temp`.
 In client SQL, including generated DDL, qualify built-in calls with `pg_catalog`
 and use exact operand types or `OPERATOR(pg_catalog.*)` (with the relevant
@@ -58,8 +61,8 @@ and the fixed search path on replacement. Each returns one `text[]`. In
 `maintain`, alternate names and nullable values. Clients ignore unknown names.
 In `cleanup_report`, return one message per element.
 Set a local `lock_timeout` so DDL waiting on
-an old transaction cannot hold up incoming work indefinitely. From the
-second release, run the previous release's example on the new schema.
+an old transaction cannot hold up incoming work indefinitely. Starting with the release
+after alpha.2, run the previous release’s example on the new schema.
 Enable new topic settings only after all readers and writers support them.
 
 Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
@@ -115,7 +118,7 @@ after failures. Benchmarks are opt-in and do not run on every PR.
 
 The release workflow validates an existing tag on manual dispatch **without publishing**.
 A published GitHub release additionally permits the protected `maven-central` job.
-Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.1`.
+Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.2`.
 The tag must identify the checked-out commit and belong to `main`. Its version is
 passed to Gradle without changing source files. Publication checks out that verified
 commit and rechecks the tag before receiving credentials. It compares every
@@ -125,19 +128,17 @@ Changed bytes fail the build before upload. Verified files
 are retained as the immutable `verified-publication` workflow artifact for 90 days.
 Signatures and transport ZIPs can differ between attempts. The five checked
 publication files cannot. A failed upload's signed bundle is also retained when created.
-Concurrent runs for the same tag are serialized. The first public version is
-`0.1.0-alpha.1` (`io.github.jo-cube:jpgmq:0.1.0-alpha.1`). Normal checkout builds
-remain `0.1.0-SNAPSHOT`. Release versions come only from the tag/property, so no
-source-version edits are needed. Once available, applications use `mavenCentral()`
-and the alpha coordinate. The standalone example selects it with
-`-PjpgmqVersion=0.1.0-alpha.1`.
+Concurrent runs for the same tag are serialized. Normal checkout builds remain
+`0.1.0-SNAPSHOT`. Release versions come from the tag via `-PreleaseVersion`.
+Applications use `mavenCentral()` and `io.github.jo-cube:jpgmq:0.1.0-alpha.2`.
+The standalone example selects it with `-PjpgmqVersion=0.1.0-alpha.2`.
 
 Use the following commands to validate the alpha locally without uploading.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.1
-./gradlew verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.1 \
+python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.2
+./gradlew verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.2 \
   -PreleaseChecksums=build/distribution/release/SHA256SUMS --warning-mode=fail
 ```
 

@@ -53,7 +53,10 @@ public object Jpgmq {
     } catch (e: Exception) {
         val sql = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<SQLException>().firstOrNull()
         val reason = when ((e as? FlywayException)?.errorCode) {
-            CoreErrorCode.VALIDATE_ERROR -> "Migration history differs. Use the matching version of jpgmq."
+            CoreErrorCode.VALIDATE_ERROR ->
+                "Migration history differs. There is no upgrade from 0.1.0-alpha.1. " +
+                    "For that version, preserve the old data and start with an empty jpgmq schema. " +
+                    "Otherwise check that the jpgmq version matches the migration history."
             CoreErrorCode.NON_EMPTY_SCHEMA_WITHOUT_SCHEMA_HISTORY_TABLE ->
                 "The jpgmq schema has no migration history. Use an empty schema for a new installation."
             null -> e.message

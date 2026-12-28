@@ -208,7 +208,9 @@ class JpgmqIntegrationTest {
 
         val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
         assertTrue(failure.cause is FlywayException)
-        assertTrue("Nothing was changed" in failure.message!! && "version" in failure.message!!, failure.message)
+        val message = failure.message!!
+        assertTrue("Nothing was changed" in message && "version" in message, message)
+        assertTrue("no upgrade from 0.1.0-alpha.1" in message && "empty jpgmq schema" in message, message)
         assertFalse(failure.message!!.contains("repair", ignoreCase = true))
         assertEquals(alteredHistory, history())
 

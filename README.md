@@ -9,8 +9,10 @@ and has room for the writes, storage and connections. A queue table is
 simpler when workers delete finished jobs. Choose Kafka for its clients,
 connectors or independent broker scaling.
 
-**Pre-release.** API and schema can change. Start this checkout on an
-empty database. [There is no upgrade from this checkout](docs/troubleshooting.md#a-new-version).
+**Starting with 0.1.0-alpha.2**, `Jpgmq.initialize` upgrades the schema
+automatically and preserves your data. The API can change until 1.0.
+[There is no upgrade from alpha.1](docs/troubleshooting.md#a-new-version).
+Start with an empty `jpgmq` schema.
 
 ## First message
 
@@ -20,23 +22,18 @@ user who owns that database. `initialize` creates the `jpgmq` schema.
 [Separate setup and application roles](docs/production.md#database-rights)
 in production.
 
-1. From the jpgmq checkout run `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"`.
-2. In an empty project create `settings.gradle.kts` with `rootProject.name = "hello"`.
-   Put the following in `build.gradle.kts`. Replace the path with your
-   checkout’s absolute path. Once `0.1.0-alpha.1` ships, use that version
-   from Maven Central and remove the local repository.
+1. In an empty project create `settings.gradle.kts` with `rootProject.name = "hello"`.
+2. Put the following in `build.gradle.kts` to use alpha.2 from Maven Central.
+   To try a checkout locally, follow the [example instructions](examples/consumer/README.md#run).
 
 ```kts
 plugins {
     kotlin("jvm") version "2.4.21"
     application
 }
-repositories {
-    maven { url = uri("/absolute/path/to/jpgmq/build/local-maven") }
-    mavenCentral()
-}
+repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")
+    implementation("io.github.jo-cube:jpgmq:0.1.0-alpha.2")
     implementation("com.zaxxer:HikariCP:7.1.0")
     implementation("org.slf4j:slf4j-api:2.0.20")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.20")

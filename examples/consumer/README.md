@@ -28,12 +28,13 @@ Use an **empty disposable database** owned by an ordinary login. Set
 with Gradle 9.7.1 and a published version, run these commands.
 
 ```sh
-gradle run -PjpgmqVersion=0.1.0-alpha.1 --args=seed
-gradle run -PjpgmqVersion=0.1.0-alpha.1 --args=resume
+gradle run -PjpgmqVersion=0.1.0-alpha.2 --args=seed
+gradle run -PjpgmqVersion=0.1.0-alpha.2 --args=resume
 ```
 
-For the [local snapshot](../../README.md#first-message), replace the version
-option with `-PjpgmqRepository="$PWD/../../build/local-maven"`. The example
+For a local snapshot, run
+`./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"`
+at the checkout root. Back in this directory, replace the version option with `-PjpgmqRepository="$PWD/../../build/local-maven"`. The example
 uses the packaged library. `just verify` tests both Gradle metadata and the POM.
 
 ## Keep a service running
