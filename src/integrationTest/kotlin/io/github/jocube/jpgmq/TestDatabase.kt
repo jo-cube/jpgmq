@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.postgresql.ds.PGSimpleDataSource
@@ -66,11 +67,13 @@ internal class TestDatabase(
     }
 
     override fun close() {
-        try {
-            sources.forEach { it.assertReleased() }
-        } finally {
-            admin.connection.use { connection ->
-                connection.createStatement().use { statement ->
+        admin.connection.use { c ->
+            try {
+                val count = c.strings("SELECT deadlocks FROM pg_stat_database WHERE datname='$name'").single()
+                assertEquals("0", count, "PostgreSQL deadlocks in $name")
+                sources.forEach { it.assertReleased() }
+            } finally {
+                c.createStatement().use { statement ->
                     try {
                         statement.execute("DROP DATABASE $name WITH (FORCE)")
                     } finally {
