@@ -7,6 +7,28 @@ import java.time.Duration
 import java.time.Instant
 
 internal class UpgradeTest : CompactFixture() {
+    private fun migrateToNextVersion() {
+        val migration = Flyway.configure().dataSource(source).schemas("jpgmq")
+            .locations("classpath:jpgmq/db/migration", "classpath:upgrade").load()
+        assertEquals(1, migration.migrate().migrationsExecuted)
+    }
+
+    @Test fun `a fresh client starts and exchanges messages after a newer release migrates`() {
+        state()
+        put(item("before"))
+        migrateToNextVersion()
+
+        Jpgmq.initialize(source)
+        topic = Jpgmq.openTopic(source, "state")
+        assertEquals(1L, put(item("after")).single().offset)
+        consumer().use { reader ->
+            val batch = reader.poll(Duration.ZERO)
+            assertEquals(listOf("before", "after"), batch.map { it.value!!.decodeToString() })
+            reader.commit(batch)
+            assertEquals(2L, reader.committed(TopicPartition(topic, 0)))
+        }
+    }
+
     @Test fun `open handles keep working across additive DDL`() {
         state()
         val partition = TopicPartition(topic, 0)
@@ -24,9 +46,7 @@ internal class UpgradeTest : CompactFixture() {
                             eventually { scalar("SELECT compacted_to FROM $floors").toLong() == offset + 1 }
                         }
                         round(0)
-                        val migration = Flyway.configure().dataSource(source).schemas("jpgmq")
-                            .locations("classpath:jpgmq/db/migration", "classpath:upgrade").load()
-                        assertEquals(1, migration.migrate().migrationsExecuted)
+                        migrateToNextVersion()
                         assertEquals("0", scalar("""
                             SELECT count(*) FROM pg_tables t WHERE schemaname='jpgmq' AND tablename<>'flyway_schema_history'
                             AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=('jpgmq.'||t.tablename)::regclass AND attname='target')

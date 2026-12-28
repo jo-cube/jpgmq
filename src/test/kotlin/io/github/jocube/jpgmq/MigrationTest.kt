@@ -4,8 +4,18 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 
 class MigrationTest {
+    @Test fun `V1 stays byte identical to alpha 2`() {
+        val v1 = Path.of("src/main/resources/jpgmq/db/migration/V1__initial_schema.sql")
+        assertEquals(
+            "eca31de1ab282061c5e6ee56a6a25777b322b530c6b5ab5296d7fce818ec09be",
+            MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(v1)).toHexString(),
+            "Add V2, do not change V1.",
+        )
+    }
+
     @Test fun `initializers keep waiting for the migration lock`() {
         assertEquals(-1, Jpgmq.flyway().lockRetryCount)
     }
