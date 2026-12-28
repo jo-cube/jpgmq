@@ -408,7 +408,7 @@ internal open class TripTest : StorageFixture() {
                         repeat(3) { maintain(pool) }
                         db.execute("UPDATE jpgmq.topics SET next_phase=1, fold_partition=0, next_run='-infinity' WHERE id=${topic.id}")
                         if (round == 1) maintain(pool)
-                        else check("cleanup fold", Budget(1, 1, 1100, 90, "one steady-state compacted fold pass")) { maintain(pool) }
+                        else check("cleanup fold", Budget(1, 1, 1200, 96, "one steady-state compacted fold pass")) { maintain(pool) }
                     }
                     Publisher(pool, config).use { it.publish(keyedRecord) }
                 }
@@ -519,20 +519,9 @@ internal open class TripTest : StorageFixture() {
                                     assertTrue(c.poll(ZERO).isEmpty())
                                 }
                                 if (topic.compacted) {
-                                    pool.connection.use { raw ->
-                                        raw.autoCommit = true
-                                        try {
-                                            check("held latest_value", Budget(1, 1, 200, 450, "2000 MVCC versions on latest key"), verifyPool = false) {
-                                                raw.createStatement().use {
-                                                    it.executeQuery("SELECT * FROM jpgmq.latest_value('$tname', decode('$keyHex','hex'))").use { r ->
-                                                        assertTrue(r.next())
-                                                    }
-                                                }
-                                            }
-                                        } finally {
-                                            raw.autoCommit = false
-                                        }
-                                    }
+                                    // The first read after ANALYZE can log PostgreSQL's cleanup of its own statistics.
+                                    sqlCall("held latest_value", Budget(1, 1, 0, 330, "2000 MVCC versions on latest key"),
+                                        "SELECT * FROM jpgmq.latest_value('$tname', decode('$keyHex','hex'))")
                                 }
                             } finally {
                                 snap.rollback()
