@@ -13,11 +13,9 @@ import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
-/** Random lookups while publishers, cleaners and faults change everything they read. */
-internal class LookupTrafficTest : StorageFixture() {
-    private val seed = faultSeed()
-    private val answered = AtomicInteger()
-    private val explained = AtomicInteger()
+internal class LookupChecks {
+    val answered = AtomicInteger()
+    val explained = AtomicInteger()
 
     // Judge an absence after the lookup. What was gone at any time before is still gone now.
     private fun Connection.unexplained(topic: Topic, p: Int, missing: Collection<Long>): List<String?> {
@@ -31,7 +29,7 @@ internal class LookupTrafficTest : StorageFixture() {
         return strings("SELECT n FROM history m WHERE t=${topic.id} AND p=$p AND n IN (${missing.joinToString()}) AND NOT $gone")
     }
 
-    private fun Connection.look(judge: Connection, topic: Topic, random: Random) {
+    fun Connection.look(judge: Connection, topic: Topic, random: Random) {
         val p = random.nextInt(topic.config.partitions)
         val name = "'${topic.config.name}'"
         val window = random.nextInt(50, 500)
@@ -70,6 +68,12 @@ internal class LookupTrafficTest : StorageFixture() {
         assertEquals(emptyList<String?>(), judge.unexplained(topic, p, missing), "$call answered $got")
         answered.incrementAndGet()
     }
+}
+
+/** Random lookups while publishers, cleaners and faults change everything they read. */
+internal class LookupTrafficTest : StorageFixture() {
+    private val seed = faultSeed()
+    private val checks = LookupChecks()
 
     @Test fun `no lookup hides a stored message under faults while the tables turn`() {
         println("lookup seed=$seed")
@@ -115,7 +119,9 @@ internal class LookupTrafficTest : StorageFixture() {
                                     val random = Random(seed + 10 + reader)
                                     source.connection.use { judge ->
                                         while (System.nanoTime() < end) tolerateDisconnect {
-                                            pool.connection.use { c -> repeat(20) { c.look(judge, topics[random.nextInt(3)], random) } }
+                                            pool.connection.use { c ->
+                                                checks.run { repeat(20) { c.look(judge, topics.random(random), random) } }
+                                            }
                                         }
                                     }
                                 }
@@ -136,9 +142,9 @@ internal class LookupTrafficTest : StorageFixture() {
                 }
             }
             val turns = db.query("SELECT first_segment FROM jpgmq.topics WHERE name<>'events' ORDER BY id").map { it.toInt() }
-            println("lookups=$answered explained=$explained turns=$turns kills=$kills lostReplies=${proxy.lostReplies} stored=${scalar("SELECT count(*) FROM history")}")
+            println("lookups=${checks.answered} explained=${checks.explained} turns=$turns kills=$kills lostReplies=${proxy.lostReplies} stored=${scalar("SELECT count(*) FROM history")}")
             assertTrue(turns.all { it > 1 }, "$turns")
-            assertTrue(answered.get() > 100 && explained.get() > 0 && kills > 0 && proxy.lostReplies.get() > 0)
+            assertTrue(checks.answered.get() > 100 && checks.explained.get() > 0 && kills > 0 && proxy.lostReplies.get() > 0)
         }
     }
 

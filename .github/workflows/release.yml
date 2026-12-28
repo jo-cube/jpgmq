@@ -21,7 +21,10 @@ jobs:
   verify:
     name: Validate release
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
@@ -30,17 +33,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - name: Validate tagged source
         id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           # Establish trust before executing code from the tagged checkout.
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          python3 scripts/validate-release.py "$RELEASE_TAG" --output "$GITHUB_OUTPUT"
+          python3 scripts/validate-release.py "$RELEASE_TAG" --require-ci --output "$GITHUB_OUTPUT"
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         id: java
         with:
@@ -50,16 +54,10 @@ jobs:
         with:
           validate-wrappers: true
           cache-read-only: true
-      - name: Test release and telemetry checks
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Start PostgreSQL 18 (minimum supported version)
-        run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
-      - name: Verify exact release source
+      - name: Build and compare the tagged publication
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          ./gradlew build compileBenchmarkKotlin -PreleaseVersion="$RELEASE_VERSION" --warning-mode=fail
-          python3 scripts/validate-distribution.py --agent --version "$RELEASE_VERSION"
+        run: python3 scripts/validate-distribution.py --version "$RELEASE_VERSION" --artifacts-only
       - name: Record verified publication checksums
         id: artifacts
         run: |
@@ -75,27 +73,20 @@ jobs:
           path: build/distribution/release/
           if-no-files-found: error
           retention-days: 90
-      - name: Collect PostgreSQL failure logs
-        if: failure()
-        run: |
-          mkdir -p build/ci
-          docker compose --project-name jpgmq-test -f compose.yaml logs --no-color > build/ci/postgres.log
-      - name: Stop PostgreSQL
-        if: always()
-        run: docker compose --project-name jpgmq-test -f compose.yaml down --volumes
       - name: Retain failure reports
+        id: diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-validation-failure
+          name: release-validation-failure-${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: ignore
-          path: |
-            build/reports/tests/
-            build/test-results/
-            build/distribution/*.log
-            build/distribution/agent.json
-            build/ci/
+          path: build/distribution/*.log
+      - name: Link failure evidence
+        if: failure() && steps.diagnostics.outputs.artifact-url
+        env:
+          REPORTS: ${{ steps.diagnostics.outputs.artifact-url }}
+        run: echo "[Release diagnostics]($REPORTS)" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     if: github.event_name == 'release'
@@ -140,6 +131,7 @@ jobs:
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
         run: ./gradlew publishAndReleaseToMavenCentral -PreleaseVersion="$RELEASE_VERSION" -PreleaseChecksums=build/verified-release/SHA256SUMS -PpublishRelease=true --warning-mode=fail
       - name: Retain failed publication bundle
+        id: diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -149,3 +141,8 @@ jobs:
           path: |
             build/publish/*.zip
             build/verified-release/SHA256SUMS
+      - name: Link failure evidence
+        if: failure() && steps.diagnostics.outputs.artifact-url
+        env:
+          REPORTS: ${{ steps.diagnostics.outputs.artifact-url }}
+        run: echo "[Release diagnostics]($REPORTS)" >> "$GITHUB_STEP_SUMMARY"

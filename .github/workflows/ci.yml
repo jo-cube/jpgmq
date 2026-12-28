@@ -10,22 +10,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  postgres:
-    name: PostgreSQL ${{ matrix.version }}
+  checks:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - version: 18
-            image: "" # Use the Compose default.
-          - version: 19
+          - id: pg18
+            name: PostgreSQL 18
+            suite: true
+          - id: pg19
+            name: PostgreSQL 19
+            suite: true
             image: postgres:19.0-alpine3.24
+          - id: storm
+            name: Storm
+          - id: rehearsal
+            name: Release rehearsal
     env:
       JPGMQ_POSTGRES_IMAGE: ${{ matrix.image }}
     steps:
@@ -39,28 +46,44 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           validate-wrappers: true
-          cache-read-only: ${{ matrix.version != 18 || github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ matrix.id != 'pg18' || github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
       - name: Test release and telemetry checks
+        if: matrix.id == 'rehearsal'
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Start PostgreSQL
         run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
-      - name: Build and test
-        run: ./gradlew build compileBenchmarkKotlin --warning-mode=fail
-      - name: Verify Kotlin and Java consumers and OpenTelemetry exports
-        run: python3 scripts/validate-distribution.py --agent
-      - name: Collect PostgreSQL failure logs
-        if: failure()
+      - name: Build, test and verify the application and agent
+        if: matrix.suite
+        run: |
+          ./gradlew build compileBenchmarkKotlin --warning-mode=fail
+          python3 scripts/validate-distribution.py --agent
+      - name: Run independent storm rounds for ten minutes
+        if: matrix.id == 'storm'
+        env:
+          JPGMQ_STORM_SECONDS: "600"
+        shell: bash
+        run: |
+          mkdir -p build/ci
+          ./gradlew integrationTest --tests '*StormTest' --info --warning-mode=fail | tee build/ci/storm.log
+      - name: Build, compare, sign offline and run the release files
+        if: matrix.id == 'rehearsal'
+        run: python3 scripts/validate-distribution.py --version 0.1.0-alpha.2 --rehearse
+      - name: Collect server logs and seeds before teardown
+        if: always()
         run: |
           mkdir -p build/ci
           docker compose --project-name jpgmq-test -f compose.yaml logs --no-color > build/ci/postgres.log
+          grep -hoE 'storm JPGMQ_FAULT_SEED=-?[0-9]+|(groups|lookup|maps|mixed|time [A-Z_]+) seed=-?[0-9]+' \
+            build/test-results/integrationTest/*.xml build/ci/storm.log 2>/dev/null > build/ci/seeds.txt || true
       - name: Stop PostgreSQL
         if: always()
         run: docker compose --project-name jpgmq-test -f compose.yaml down --volumes
       - name: Retain failure reports
+        id: reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: validation-failure-pg${{ matrix.version }}
+          name: validation-failure-${{ matrix.id }}-${{ github.run_attempt }}
           retention-days: 7
           if-no-files-found: ignore
           path: |
@@ -69,12 +92,26 @@ jobs:
             build/distribution/*.log
             build/distribution/agent.json
             build/ci/
+      - name: Summarize failure
+        if: failure()
+        env:
+          REPORTS: ${{ steps.reports.outputs.artifact-url }}
+        run: |
+          {
+            echo "[PostgreSQL log, seeds and available test and distribution reports]($REPORTS)"
+            if [[ -s build/ci/seeds.txt ]]; then
+              echo '```'
+              awk '/^storm / { last=$2; next } !seen[$0]++ { print }
+                   END { if (last) print last " ./gradlew integrationTest --tests StormTest" }' build/ci/seeds.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   verify:
-    needs: postgres
+    needs: checks
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both PostgreSQL versions
-        run: test "${{ needs.postgres.result }}" = success
+      - name: Require both suites, storm and release rehearsal
+        run: test "${{ needs.checks.result }}" = success

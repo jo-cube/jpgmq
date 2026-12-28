@@ -20,6 +20,35 @@ internal class PublishingTest : StorageFixture() {
         assertEquals(WriteOutcome.NOT_COMMITTED, error.outcome, error.message)
     }
 
+    @Test fun `queued list publishers finish while a join is still uncommitted`() {
+        val records = List(4) { item(it) }
+        Publisher(source, PublisherConfig { automaticCleanup = false }).use { publisher ->
+            Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+                val joining = source.beforeCommit {
+                    val queued = source.transaction { writer ->
+                        publisher.publish(writer, records.take(1))
+                        // Both snapshots predate the commit. The first list waits on
+                        // the writer and the second queues on the old tuple behind it.
+                        List(2) { index ->
+                            val job = tasks.submit { source.transaction { publisher.publish(it, records) } }
+                            eventually {
+                                scalar("""
+                                    SELECT count(*) FROM pg_stat_activity
+                                    WHERE datname=current_database() AND wait_event_type='Lock'
+                                        AND query LIKE 'WITH want%'
+                                """).toInt() == index + 1
+                            }
+                            job
+                        }
+                    }
+                    queued.forEach { it.get(5, SECONDS) }
+                }
+                Membership(joining, ConsumerConfig("joining"), subscription).join()
+            }
+        }
+        assertEquals("9", head())
+    }
+
     @Test fun `splits by count and bytes and preserves input order`() {
         Publisher(source).use { p ->
             val input = List(1002) { item(1 - it % 2) }

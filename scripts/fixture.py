@@ -25,8 +25,15 @@ def database():
     try:
         sql(f"CREATE ROLE {name} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'jpgmq-test';")
         sql(f"CREATE DATABASE {name} OWNER {name} TEMPLATE template0;")
-        yield dict(os.environ, JPGMQ_JDBC_URL=f"jdbc:postgresql://{address}/{name}",
-                   JPGMQ_DB_USER=name, JPGMQ_DB_PASSWORD="jpgmq-test")
+        try:
+            yield dict(os.environ, JPGMQ_JDBC_URL=f"jdbc:postgresql://{address}/{name}",
+                       JPGMQ_DB_USER=name, JPGMQ_DB_PASSWORD="jpgmq-test")
+        finally:
+            sql(f"""DO $$ BEGIN
+                IF (SELECT deadlocks FROM pg_stat_database WHERE datname='{name}') IS DISTINCT FROM 0 THEN
+                    RAISE EXCEPTION 'Check PostgreSQL deadlocks in {name}';
+                END IF;
+            END $$;""")
     finally:
         try:
             sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE);")

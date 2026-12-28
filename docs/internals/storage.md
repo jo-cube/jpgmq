@@ -313,11 +313,15 @@ hold the log, so drain it before touching heads. A compacted poll can
 open latest first. If latest is busy after the log lock, fail immediately
 with 55P03 and roll back so that reader can proceed.
 
-A join can choose LATEST without opening the log. After any log scans its
-member insert takes KEY SHARE on head zero of every topic. This permits
-ordinary head updates. If deletion wins, a head is missing and the join
-rolls back, including any new positions. Otherwise deleting the heads
-waits for the join. Check leases again in a fresh snapshot, locking members
+A join can choose LATEST without scanning a log. In the same round trip as
+the member insert it takes ACCESS SHARE on ONLY each subscribed log parent.
+This needs SELECT, skips the leaves and holds off DROP until commit. Never
+pin a head with KEY SHARE. A list publisher can queue on an old row version,
+lock the newer version and need the old one again for UPDATE while another
+publisher holds its queue position. A surviving KEY SHARE can close that cycle.
+
+If DROP wins, the named log is gone and the join rolls back any new positions.
+Otherwise DROP waits for the join. Check leases again in a fresh snapshot, locking members
 in rebalance order to include any concurrent renewal. Remove expired
 incarnations, preserving positions on every other topic.
 

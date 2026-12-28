@@ -61,3 +61,15 @@ internal class HandoverClock {
             statement.executeQuery().also { now += config.maxPollInterval.toNanos() }
     }
 }
+
+internal fun DataSource.beforeCommit(gate: (Connection) -> Unit): DataSource = object : DataSource by this {
+    override fun getConnection(): Connection {
+        val raw = this@beforeCommit.connection
+        return object : Connection by raw {
+            override fun commit() {
+                gate(raw)
+                raw.commit()
+            }
+        }
+    }
+}

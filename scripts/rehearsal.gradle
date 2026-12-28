@@ -1,0 +1,16 @@
+// Exercise the same gate as Central staging, without scheduling any upload.
+gradle.taskGraph.whenReady { graph ->
+    assert gradle.startParameter.offline
+    assert !graph.allTasks.any { it.name =~ /(?i)(publish|central|upload|deploy|staging)/ }
+    def project = gradle.rootProject
+    def verify = project.tasks.named("verifyReleaseArtifacts").get()
+    def prepare = project.tasks.named("prepareMavenCentralPublishing").get()
+    assert prepare.taskDependencies.getDependencies(prepare).contains(verify)
+    verify.doFirst {
+        def pom = project.layout.buildDirectory.file("publications/mavenJava/pom-default.xml").get().asFile
+        switch (project.findProperty("fault")) {
+            case "changed": pom.append("\n"); break
+            case "unsigned": assert new File(pom.path + ".asc").delete(); break
+        }
+    }
+}
