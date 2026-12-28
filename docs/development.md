@@ -32,8 +32,8 @@ The seed controls the random choices. Thread scheduling can still vary.
 
 The normal suite runs one short `StormTest` round with a fresh seed. Writers,
 consumers, lookups, cleanup and deletion compete on a few partitions. Each
-round fails if a worker stalls for a second, reconciles confirmed writes and committed
-effects with a journal and drops its database. Every test database checks
+round fails if a worker stalls for five seconds, reconciles confirmed writes and
+committed effects with a journal and drops its database. Every test database checks
 PostgreSQL's deadlock count, even if a caller caught the error. Keep the
 default one-second `deadlock_timeout` so that PostgreSQL can flush the counter.
 

@@ -85,6 +85,7 @@ private class Storm(private val seed: Long) : StorageFixture() {
                         step(random)
                         progress[name] = System.nanoTime()
                     }
+                    progress.remove(name)
                 }
             }
             repeat(6) { writer -> worker("write-$writer") { write(pool, publisher, writer, it) } }
@@ -130,16 +131,17 @@ private class Storm(private val seed: Long) : StorageFixture() {
             }
             worker("delete") { cycle(pool) }
             try {
-                while (System.nanoTime() < end) {
+                // The slowest step takes 0.2 s, but 2 s on a starved server. A failed worker stays listed.
+                while (progress.isNotEmpty()) {
                     results.poll(100, MILLISECONDS)?.get()
                     val now = System.nanoTime()
-                    val stalled = progress.filterValues { now - it >= SECONDS.toNanos(1) }
-                    check(stalled.isEmpty()) { "No progress for a second: ${stalled.keys}" }
+                    if (now >= end) stop.set(true)
+                    val stalled = progress.filterValues { now - it >= SECONDS.toNanos(5) }
+                    check(stalled.isEmpty()) { "No progress for five seconds: ${stalled.keys}" }
                 }
             } finally {
                 stop.set(true)
             }
-            repeat(progress.size) { results.take().get() }
             check(cleaned.containsAll(topics.map { it.id })) { "Cleanup visited $cleaned" }
         }
     }
