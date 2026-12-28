@@ -8,8 +8,8 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-internal fun faultSeed(): Long = when (val value = System.getenv("JPGMQ_FAULT_SEED")) {
-    null -> 29L
+internal fun faultSeed(default: Long = 29L): Long = when (val value = System.getenv("JPGMQ_FAULT_SEED")) {
+    null -> default
     "random" -> Random.nextLong()
     else -> value.toLong()
 }

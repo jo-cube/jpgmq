@@ -12,9 +12,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 
-internal class CompactionTrafficTest : StorageFixture() {
-    private val confirmed = ConcurrentHashMap<String, String>()
-
+internal object CompactionChecks {
     private fun recount(t: Topic) = """
         WITH b AS (
             SELECT partition_id p, next_offset head, compacted_to f, forgotten_to h, expired_to d, live_keys
@@ -37,7 +35,7 @@ internal class CompactionTrafficTest : StorageFixture() {
         UNION ALL SELECT p FROM (TABLE actual EXCEPT ALL TABLE want) extra
     """
 
-    private fun checkSnapshot(topics: List<Topic>) {
+    fun checkSnapshot(source: javax.sql.DataSource, topics: List<Topic>) {
         source.transaction { c ->
             c.createStatement().use { s ->
                 // Take read locks before the snapshot because TRUNCATE is not MVCC safe.
@@ -47,6 +45,11 @@ internal class CompactionTrafficTest : StorageFixture() {
             }
         }
     }
+
+}
+
+internal class CompactionTrafficTest : StorageFixture() {
+    private val confirmed = ConcurrentHashMap<String, String>()
 
     @Test fun `recount both policies throughout competing publishes and cleanup with lost replies and kills`() {
         val topics = listOf(CleanupPolicy.COMPACT, CleanupPolicy.COMPACT_DELETE).map {
@@ -107,7 +110,7 @@ internal class CompactionTrafficTest : StorageFixture() {
                             }
                             try {
                                 while (System.nanoTime() < end) {
-                                    checkSnapshot(topics)
+                                    CompactionChecks.checkSnapshot(source, topics)
                                     if (++checks%4 == 0) kills += db.query("""
                                         SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                                         WHERE datname=current_database() AND application_name='mixed' ORDER BY pid LIMIT 1
@@ -122,7 +125,7 @@ internal class CompactionTrafficTest : StorageFixture() {
             println("snapshots=$checks kills=$kills lostReplies=${proxy.lostReplies} confirmed=${confirmed.size}")
             assertTrue(checks>=4 && kills>0 && proxy.lostReplies.get()>0 && confirmed.isNotEmpty())
         }
-        checkSnapshot(topics)
+        CompactionChecks.checkSnapshot(source, topics)
         val all = db.query("""
             SELECT t||'/'||p||'/'||n||'/'||jpgmq.utf8(k)||'/'||coalesce(jpgmq.utf8(v),'null') FROM history
         """).toSet()
