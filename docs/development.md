@@ -111,12 +111,18 @@ versions or environments is outside this check.
 ## CI and releases
 
 GitHub Actions verifies pull requests, pushes to `main` and manual runs. It validates
-the wrapper, runs the full PostgreSQL suite, and checks locally published artifacts
-with the independent application and all three agent modes. Action revisions are pinned, pull-request caches
+the wrapper and runs the suite on PostgreSQL 18 and 19. Both jobs check locally
+published artifacts with the independent application and all three agent modes.
+The single required check `verify` (shown as `CI / verify`) needs both jobs to pass.
+Compose defaults to 18. Set `JPGMQ_POSTGRES_IMAGE=postgres:19.0-alpine3.24`
+to try 19 locally. Both include PostgreSQL 17 for the rejection test.
+Action revisions are pinned, pull-request caches
 are read-only, failure reports expire after seven days, and Compose cleanup runs
 after failures. Benchmarks are opt-in and do not run on every PR.
 
-The release workflow validates an existing tag on manual dispatch **without publishing**.
+The release workflow uses PostgreSQL 18 to check the tagged build against the
+minimum supported version. CI already covers 19 on `main`. Manual dispatch
+validates an existing tag **without publishing**.
 A published GitHub release additionally permits the protected `maven-central` job.
 Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.2`.
 The tag must identify the checked-out commit and belong to `main`. Its version is
@@ -148,7 +154,7 @@ repository. Normal builds configure no Central upload target. Only the explicit
 It requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
 and nonempty publishing/signing properties before configuring upload tasks.
 
-Before enabling remote publication, protect `main` and require `CI / verify`. Create
+Before enabling remote publication, protect `main` and require `verify` from CI. Create
 the GitHub environment `maven-central` with required reviewers and deployment rules
 restricted to release tags (`v*`). Verify control of `io.github.jo-cube` in Central,
 and configure the following **environment secrets**.

@@ -21,7 +21,7 @@ jobs:
   verify:
     name: Validate release
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
@@ -52,7 +52,7 @@ jobs:
           cache-read-only: true
       - name: Test release and telemetry checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Start PostgreSQL
+      - name: Start PostgreSQL 18 (minimum supported version)
         run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
       - name: Verify exact release source
         env:
