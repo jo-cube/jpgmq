@@ -16,7 +16,7 @@ def sign_and_verify(version, release, files):
             return subprocess.run(
                 ["gpg", "--no-options", "--batch", "--no-tty", "--no-auto-key-retrieve",
                  "--pinentry-mode", "loopback", *arguments], env=env, check=True,
-                input=(password + "\n").encode() if unlock else None, capture_output=True, timeout=60,
+                input=(password + "\n").encode() if unlock else None, stdout=subprocess.PIPE, timeout=60,
             ).stdout
 
         try:
@@ -36,12 +36,14 @@ def sign_and_verify(version, release, files):
                      f"-Pfault={fault}"], env=signing, cwd=root, timeout=180,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                 )
+                log = release.parent / f"signing-{fault.replace(' ', '-') or 'release'}.log"
+                log.write_text(result.stdout)
                 if refusal:
                     if result.returncode == 0 or refusal not in result.stdout:
-                        raise RuntimeError(f"Expected refusal for {fault}: {refusal}")
+                        raise RuntimeError(f"Expected refusal for {fault}: {refusal}. See {log.relative_to(root)}.")
                     print(f"Rejected {fault}: {refusal}", flush=True)
                 elif result.returncode:
-                    raise RuntimeError("Offline release verification failed.")
+                    raise RuntimeError(f"Offline release verification failed. See {log.relative_to(root)}.")
 
             check("0.1.0-SNAPSHOT", "snapshot", "Remote publication requires an explicit non-SNAPSHOT releaseVersion.")
             check(version + "-other", "wrong version", "Publication differs from the validated release.")
