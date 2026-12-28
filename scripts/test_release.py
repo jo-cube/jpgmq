@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import unittest
@@ -10,6 +11,25 @@ spec.loader.exec_module(release)
 
 
 class ReleaseValidationTest(unittest.TestCase):
+    @patch.object(release.subprocess, "check_output")
+    def test_requires_a_successful_main_push_on_the_exact_commit(self, api):
+        commit = "a" * 40
+        green = dict(id=42, head_sha=commit, head_branch="main", event="push",
+                     status="completed", conclusion="success")
+        api.return_value = json.dumps({"workflow_runs": [green]})
+        release.require_ci(commit)
+        api.assert_called_once_with(
+            ["gh", "api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs"
+             f"?event=push&branch=main&head_sha={commit}&status=success"], text=True, timeout=30)
+        for change in [None, dict(head_sha="b" * 40), dict(head_branch="dev"), dict(event="pull_request"),
+                       dict(event="workflow_dispatch"), dict(conclusion="failure"), dict(status="in_progress")]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "No successful CI"):
+                api.return_value = json.dumps({"workflow_runs": [] if change is None else [green | change]})
+                release.require_ci(commit)
+        api.side_effect = subprocess.CalledProcessError(1, "gh")
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.require_ci(commit)
+
     def test_versions(self):
         for tag in ["v0.1.0-alpha.1", "v1.2.3", "v2.0.0-rc.12", "v1.0.0-beta-two"]:
             with self.subTest(tag=tag):
