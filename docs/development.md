@@ -123,7 +123,8 @@ after failures. Benchmarks are opt-in and do not run on every PR.
 The release workflow uses PostgreSQL 18 to check the tagged build against the
 minimum supported version. CI already covers 19 on `main`. Manual dispatch
 validates an existing tag **without publishing**.
-A published GitHub release additionally permits the protected `maven-central` job.
+Publishing a GitHub release starts a new validation. Only that event can
+start the `publish` job, which uses the `maven-central` environment.
 Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.2`.
 The tag must identify the checked-out commit and belong to `main`. Its version is
 passed to Gradle without changing source files. Publication checks out that verified
@@ -139,17 +140,21 @@ Concurrent runs for the same tag are serialized. Normal checkout builds remain
 Applications use `mavenCentral()` and `io.github.jo-cube:jpgmq:0.1.0-alpha.2`.
 The standalone example selects it with `-PjpgmqVersion=0.1.0-alpha.2`.
 
-Use the following commands to validate the alpha locally without uploading.
+To rehearse the alpha offline without uploading, start the disposable stack with
+`docker compose -f compose.yaml up -d --pull never --wait` and run these commands
+from the checkout root. Cache all dependencies, including the agent, beforehand.
+Always run `just postgres-down` afterwards, even on failure.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.2
-./gradlew verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.2 \
+GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.2
+./gradlew --offline verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.2 \
   -PreleaseChecksums=build/distribution/release/SHA256SUMS --warning-mode=fail
 ```
 
-With PostgreSQL running, the latter builds and consumes that version from the local
-repository. Normal builds configure no Central upload target. Only the explicit
+The second command builds the publication and runs the example and agent checks
+against the local repository. The third checks the five files against the saved
+checksums. Normal builds configure no Central upload target. Only the explicit
 `-PpublishRelease=true` path enables the Vanniktech publishing integration and signing.
 It requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
 and nonempty publishing/signing properties before configuring upload tasks.
@@ -171,8 +176,9 @@ namespace ownership and signatures. Consult the
 [token instructions](https://central.sonatype.org/publish/generate-portal-token/).
 
 After review, merge to `main`, observe its successful CI, tag that exact commit,
-and manually dispatch release validation for the tag. Then deliberately publish its
-GitHub release as a **pre-release**, review the verified files and approve the
+and manually dispatch release validation for the tag. Wait for validation to pass.
+Then publish its GitHub release as a **pre-release**. Check the commit and compare
+the new run’s verified files with the manual run before approving the
 `maven-central` deployment. Creating a tag or manually validating it does not publish.
 
 If publication fails, inspect the Central Portal deployment and workflow logs before

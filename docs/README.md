@@ -9,6 +9,7 @@ the [Kotlin and Java application](../examples/consumer/README.md).
 - [Publish with SQL or in batches](publishing.md) · [Consume and replay](consuming.md) · [With Spring](spring.md)
 - [Choose retention and rebuild state](rebuilding.md) · [Schedule cleanup](cleanup.md)
 - [Inspect with SQL](looking-inside.md) · [Metrics and traces](observability.md)
+- [Backup and restore](production.md#backup-and-restore) · [Failover](production.md#crash-and-failover)
 - [Pools, timeouts and settings](production.md) · [Grant rights](production.md#database-rights)
 
 ## Testing an application

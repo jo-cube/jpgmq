@@ -7,6 +7,7 @@ Run `Jpgmq.initialize` as the [schema owner](#database-rights) before
 opening topics. Use a direct pool that keeps each connection on one
 server session. Flyway needs several connections. Concurrent starts
 wait their turn, retrying the lock about once a second without a limit.
+On PostgreSQL 19, expect a warning that Flyway has not verified that server version.
 
 Run your application’s Flyway migrations separately. If two migrations
 start together in one JVM, either can use the other’s lock retry setting.
@@ -105,6 +106,18 @@ Retry close after timeout or interruption, keeping the pool open.
 Interrupted `close()` restores the interrupt flag and throws `TimeoutException`.
 Clear the flag before retrying. `close(timeout)` propagates `InterruptedException`.
 Check [departure failures](consuming.md#assignment-callbacks).
+
+## Backup and restore
+
+A `pg_dump` of the whole `jpgmq` schema keeps retained messages, group positions,
+compaction state and migration history. Include your application tables in the
+same run so database effects and acknowledgements share one snapshot. A full
+database dump includes both. Messages committed after the snapshot are absent.
+
+Restore into an empty database with the required roles in place. Check ownership
+and grants, run `Jpgmq.initialize` as the schema owner and verify the saved
+positions before restarting clients. Reconcile any external effects that replay
+could repeat.
 
 ## Crash and failover
 
