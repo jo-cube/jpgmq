@@ -30,6 +30,21 @@ to draw a fresh seed per case. Repeat a case with its printed number, for
 example `JPGMQ_FAULT_SEED=42 ./gradlew integrationTest --tests '*MixedTrafficTest'`.
 The seed controls the random choices. Thread scheduling can still vary.
 
+The normal suite runs one short `StormTest` round with a fresh seed. Writers,
+consumers, lookups, cleanup and deletion compete on a few partitions. Each
+round fails if a worker stalls for a second, reconciles confirmed writes and committed
+effects with a journal and drops its database. Every test database checks
+PostgreSQL's deadlock count, even if a caller caught the error. Keep the
+default one-second `deadlock_timeout` so that PostgreSQL can flush the counter.
+
+With the disposable stack running, repeat the failing round using the number
+from the job summary or run fresh rounds for about ten minutes.
+
+```sh
+JPGMQ_FAULT_SEED=42 ./gradlew integrationTest --tests StormTest
+JPGMQ_STORM_SECONDS=600 ./gradlew integrationTest --tests StormTest
+```
+
 To repeat a consumer state failure on the disposable stack, run
 `./gradlew --offline integrationTest --tests '*ConsumerStateTest' -PconsumerSeeds=29`.
 Use comma-separated integer seeds to extend the run. Each runs all six
@@ -92,9 +107,10 @@ python3 scripts/validate-distribution.py --agent
 Both publish only under `build/local-maven`. The validator checks POM scopes,
 Gradle variants, bytecode, migration bytes, sources and licenses. It compares all
 five files from two full compilations with the same toolchain, bypassing the
-build cache and incremental Kotlin output. It compiles
-the [independent Kotlin and Java application](../examples/consumer/README.md)
-and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
+build cache and incremental Kotlin output. It gives the
+[independent Kotlin and Java application](../examples/consumer/README.md)
+a temporary Maven repository containing only the five verified files. It
+compiles and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
 the POM alone. These JVMs share one ordinary owner's database. Unacknowledged
 work must reappear and committed effects must survive. Setup and teardown
 use the Compose administrator. The application has no administrator access.
@@ -113,54 +129,56 @@ versions or environments is outside this check.
 
 ## CI and releases
 
-GitHub Actions verifies pull requests, pushes to `main` and manual runs. It validates
-the wrapper and runs the suite on PostgreSQL 18 and 19. Both jobs check locally
-published artifacts with the independent application and all three agent modes.
-The single required check `verify` (shown as `CI / verify`) needs both jobs to pass.
-Compose defaults to 18. Set `JPGMQ_POSTGRES_IMAGE=postgres:19.0-alpine3.24`
-to try 19 locally. Both include PostgreSQL 17 for the rejection test.
-Action revisions are pinned, pull-request caches
-are read-only, failure reports expire after seven days, and Compose cleanup runs
-after failures. Benchmarks are opt-in and do not run on every PR.
+GitHub Actions runs four jobs in parallel for pull requests, pushes to `main`
+and manual CI runs. The only required check, `CI / verify`, needs all four.
 
-The release workflow uses PostgreSQL 18 to check the tagged build against the
-minimum supported version. CI already covers 19 on `main`. Manual dispatch
-validates an existing tag **without publishing**.
-Publishing a GitHub release starts a new validation. Only that event can
-start the `publish` job, which uses the `maven-central` environment.
-Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.2`.
-The tag must identify the checked-out commit and belong to `main`. Its version is
-passed to Gradle without changing source files. Publication checks out that verified
-commit and rechecks the tag before receiving credentials. It compares every
-publication file with the verification job's checksums before Central staging can
-register upload work, using the exact JDK version resolved during verification.
-Changed bytes fail the build before upload. Verified files
-are retained as the immutable `verified-publication` workflow artifact for 90 days.
-Signatures and transport ZIPs can differ between attempts. The five checked
-publication files cannot. A failed upload's signed bundle is also retained when created.
-Concurrent runs for the same tag are serialized. Normal checkout builds remain
-`0.1.0-SNAPSHOT`. Release versions come from the tag via `-PreleaseVersion`.
-Applications use `mavenCentral()` and `io.github.jo-cube:jpgmq:0.1.0-alpha.2`.
-The standalone example selects it with `-PjpgmqVersion=0.1.0-alpha.2`.
+- PostgreSQL 18 and 19 each run the build, JVM suites, distribution checks,
+  example and three agent modes. Both use 17 for the rejection test. Compose
+  defaults to 18. Set `JPGMQ_POSTGRES_IMAGE=postgres:19.0-alpine3.24` for 19.
+- Storm runs fresh rounds on PostgreSQL 18 for ten minutes.
+- Release rehearsal runs the Python checks, builds the release version twice
+  and compares the five files. It exercises the Central staging checks offline
+  with a disposable GnuPG key, verifies all five signatures and runs both
+  example phases on 18. A changed POM, a different version, a snapshot and a
+  missing signature must each fail for the expected reason.
 
-To rehearse the alpha offline without uploading, start the disposable stack with
-`docker compose -f compose.yaml up -d --pull never --wait` and run these commands
-from the checkout root. Cache all dependencies, including the agent, beforehand.
-Always run `just postgres-down` afterwards, even on failure.
+Actions are pinned. Pull-request caches are read-only. A failed job's summary
+links to seven days of available reports, seeds and PostgreSQL logs, and shows
+the last storm seed when present. Compose teardown runs even on failure.
+Benchmarks are compiled in CI and run separately on demand.
+
+To rehearse locally, install GnuPG, cache dependencies and images, start the
+disposable stack and run the following commands. Always run `just postgres-down`
+afterwards. The rehearsal uses a temporary keyring and schedules no upload.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.2
-./gradlew --offline verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.2 \
-  -PreleaseChecksums=build/distribution/release/SHA256SUMS --warning-mode=fail
+GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --version 0.1.0-alpha.2 --rehearse
 ```
 
-The second command builds the publication and runs the example and agent checks
-against the local repository. The third checks the five files against the saved
-checksums. Normal builds configure no Central upload target. Only the explicit
-`-PpublishRelease=true` path enables the Vanniktech publishing integration and signing.
-It requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
-and nonempty publishing/signing properties before configuring upload tasks.
+Manual release validation and a published GitHub release both require an
+existing `vMAJOR.MINOR.PATCH` tag, optionally with a prerelease suffix such
+as `-alpha.2`. The tag must match the checkout and point
+to a commit on `main`. The validation job uses `actions: read` to require a
+successful **push** run of `ci.yml` on `main` for that exact commit. A pull
+request or manual CI run cannot qualify. If the lookup fails, validation stops.
+
+Release validation uses the same distribution script with `--artifacts-only`.
+It rebuilds and compares the five files without a database or test suite.
+The `verified-publication` artifact holds those files and `SHA256SUMS` for
+90 days. Normal builds use `0.1.0-SNAPSHOT`. Release builds pass the tag's
+version as `-PreleaseVersion`. Applications use `mavenCentral()` and
+`io.github.jo-cube:jpgmq:0.1.0-alpha.2`. The standalone example selects it
+with `-PjpgmqVersion=0.1.0-alpha.2`.
+
+Only the published release event can start `publish` in the `maven-central`
+environment. It checks out the verified commit, rechecks the tag before
+receiving credentials and uses the same resolved JDK. With `-PpublishRelease=true`,
+Gradle requires a non-snapshot version, `releaseChecksums` and nonempty
+publishing and signing properties. Before Central staging can register upload
+work, every file must match the manifest and have a signature. Signatures and
+transport ZIPs can differ between attempts. A failed upload's signed bundle
+is retained when created. Concurrent runs for the same tag are serialized.
 
 Before enabling remote publication, protect `main` and require `verify` from CI. Create
 the GitHub environment `maven-central` with required reviewers and deployment rules
@@ -192,8 +210,8 @@ unpublished deployment only after diagnosing it. The Gradle plugin starts a new
 deployment. It does not resume an existing one. Prefer reusing the retained signed
 bundle through the Portal if an upload must be repeated. Only when there is no pending or
 published deployment should a retry use **Re-run failed jobs**, retaining the original
-verification outputs. Do not re-run all jobs to replace the verified files: the named
-artifact is not overwritten. The checksum gate rejects a changed rebuild, including
+verification outputs. Re-running all jobs cannot replace the
+named artifact. The checksum gate rejects a changed rebuild, including
 toolchain-dependent changes. Choose a new version and tag if source or
 artifact bytes must change or the retained evidence has expired.
 Central versions are immutable. Never reuse a released version or move its tag.
