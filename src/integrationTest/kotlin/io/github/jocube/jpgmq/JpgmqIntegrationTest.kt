@@ -7,9 +7,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.RepeatedTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.sql.SQLException
+import java.time.Duration
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
@@ -33,8 +35,16 @@ class JpgmqIntegrationTest {
         val source = database.dataSource()
         Jpgmq.initialize(source)
 
-        assertEquals(listOf("compaction_candidates", "compaction_frontiers", "compaction_state", "consumer_groups", "flyway_schema_history", "group_assignments", "group_members", "maintenance_topics", "partition_offsets", "replay_floors", "storage_windows", "topics", "window_partition_ends"), database.query(
-            "SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename",
+        assertEquals(
+            listOf("assignments", "cleanup_clock", "floors", "flyway_schema_history", "groups",
+                "heads", "members", "segments", "topics"),
+            database.query("SELECT tablename FROM pg_tables WHERE schemaname = 'jpgmq' ORDER BY tablename"),
+        )
+        assertEquals(listOf("true"), database.query(
+            """
+            SELECT (singleton AND rest_until='-infinity' AND looked_at='-infinity'
+                AND reported_at='-infinity')::text FROM jpgmq.cleanup_clock
+            """.trimIndent(),
         ))
         assertEquals(listOf("Managed by jpgmq"), database.query(
             "SELECT obj_description('jpgmq'::regnamespace)",
@@ -45,68 +55,6 @@ class JpgmqIntegrationTest {
         assertEquals(listOf(database.name), database.query(
             "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'jpgmq'",
         ))
-        source.assertReleased()
-    }
-
-    @Test
-    fun `topic creation establishes final storage indexes and coordination metadata as an ordinary owner`() {
-        val source = database.dataSource()
-        Jpgmq.initialize(source)
-        assertEquals(listOf("false:false:false:false:false"), database.query("""
-            SELECT rolsuper||':'||rolcreatedb||':'||rolcreaterole||':'||rolreplication||':'||rolbypassrls
-            FROM pg_roles WHERE rolname=current_user
-        """.trimIndent()))
-        assertEquals(listOf("plpgsql"), database.query("SELECT extname FROM pg_extension ORDER BY extname"))
-        val topics = source.connection.use { connection ->
-            connection.autoCommit = false
-            listOf(false, true).map { compacted ->
-                Jpgmq.createTopic(connection, TopicConfig("topic-$compacted", 2, compacted))
-            }.also { connection.commit() }
-        }
-        assertEquals(listOf("0:0:0", "0:0:1", "0:0:0", "0:0:1"), database.query("""
-            SELECT p.next_offset||':'||f.deletion_offset||':'||p.partition_id
-            FROM jpgmq.partition_offsets p JOIN jpgmq.replay_floors f USING(topic_id,partition_id)
-            ORDER BY p.topic_id,p.partition_id
-        """.trimIndent()))
-        assertEquals(listOf("2"), database.query("SELECT count(*) FROM jpgmq.compaction_frontiers"))
-        assertEquals(listOf("idle:0"), database.query("SELECT status||':'||job_id FROM jpgmq.compaction_state"))
-        assertEquals(listOf("0:true:0", "0:true:0"), database.query("""
-            SELECT generation||':'||(owner_id IS NULL)||':'||partition_cursor FROM jpgmq.maintenance_topics ORDER BY topic_id
-        """.trimIndent()))
-        assertEquals(listOf("active:true:true", "active:true:true"), database.query("""
-            SELECT state||':'||(activated_at IS NOT NULL)||':'||(sealed_at IS NULL)
-            FROM jpgmq.storage_windows ORDER BY topic_id
-        """.trimIndent()))
-        assertEquals(listOf("true:true"), database.query("""
-            SELECT condeferrable||':'||condeferred FROM pg_constraint
-            WHERE conrelid='jpgmq.topics'::regclass AND conname='topics_active_window_fkey'
-        """.trimIndent()))
-        val compacted = topics.last()
-        assertEquals(listOf("3"), database.query("SELECT count(*) FROM pg_indexes WHERE schemaname='jpgmq' AND tablename='compacted_${compacted.id}'"))
-        assertTrue(database.query("SELECT indexdef FROM pg_indexes WHERE schemaname='jpgmq' AND indexname='compacted_${compacted.id}_tombstones'")
-            .single().contains("(partition_id, appended_at, record_offset) WHERE (value IS NULL)"))
-        assertEquals(listOf("0"), database.query("""
-            SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='jpgmq' AND pg_get_userbyid(c.relowner)<>current_user
-        """.trimIndent()))
-        // Bootstrap validity must be finite and belong only to unfinished partitions.
-        source.connection.use { connection ->
-            connection.autoCommit = false
-            ConsumerGroups.create(connection, compacted, GroupConfig("constraints"))
-            connection.commit()
-        }
-        database.execute("UPDATE jpgmq.group_assignments SET next_offset=0,bootstrap_target=0")
-        assertEquals("23514", assertThrows(SQLException::class.java) {
-            database.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until='infinity'")
-        }.sqlState)
-        database.execute("UPDATE jpgmq.group_assignments SET bootstrap_complete=true")
-        assertEquals("23514", assertThrows(SQLException::class.java) {
-            database.execute("UPDATE jpgmq.group_assignments SET bootstrap_valid_until=clock_timestamp()")
-        }.sqlState)
-        topics.forEach { topic ->
-            assertEquals(0L, Publisher(source, topic).publish(PublishRecord(byteArrayOf(1), byteArrayOf(2), partition = 0)).offset)
-            PartitionReader(source, topic).use { assertEquals(0L, it.read(0, 0).records.single().offset) }
-        }
         source.assertReleased()
     }
 
@@ -127,7 +75,36 @@ class JpgmqIntegrationTest {
         ))
     }
 
-    @RepeatedTest(3)
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `migrations return both pooled sessions with their exact search paths even after failure`(auto: Boolean) {
+        oneSlot(database.dataSource()) {
+            maximumPoolSize = 2
+            isAutoCommit = auto
+            isIsolateInternalQueries = true
+            connectionInitSql = """SET search_path = "app, one", "O'Brien", public"""
+        }.use { pool ->
+            fun paths() = pool.connection.use { a -> pool.connection.use { b ->
+                listOf(a, b).associate { c ->
+                    assertEquals(auto, c.autoCommit)
+                    c.createStatement().use { s ->
+                        s.executeQuery("SELECT pg_backend_pid(), current_setting('search_path')").use {
+                            it.next()
+                            it.getInt(1) to it.getString(2)
+                        }
+                    }
+                }
+            } }
+            val original = paths()
+            assertEquals(setOf(""""app, one", "O'Brien", public"""), original.values.toSet())
+            Jpgmq.initialize(pool)
+            assertEquals(original, paths())
+            database.execute("UPDATE jpgmq.flyway_schema_history SET checksum=0 WHERE version='1'")
+            assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(pool) }
+            assertEquals(original, paths())
+        }
+    }
+
+    @Test
     fun `independent data sources initialize a fresh database concurrently`() {
         initializeConcurrently()
         assertEquals(listOf("1"), database.query(
@@ -196,12 +173,25 @@ class JpgmqIntegrationTest {
     }
 
     @Test
+    fun `topic operations explain how to initialize an empty database`() {
+        val source = database.dataSource()
+        for (call in listOf({ Jpgmq.createTopic(source, TopicConfig("events", 1)) }, { Jpgmq.openTopic(source, "events") })) {
+            val failure = assertThrows(SQLException::class.java) { call() }
+            assertTrue("Jpgmq.initialize" in failure.message!! && "owner" in failure.message!!, failure.message)
+            assertEquals("42P01", failure.sqlState)
+            assertTrue(failure.cause is SQLException)
+        }
+    }
+
+    @Test
     fun `a nonempty unmanaged schema is refused without baselining`() {
         database.execute("CREATE SCHEMA jpgmq")
         database.execute("CREATE TABLE jpgmq.existing_data (value text)")
         database.execute("INSERT INTO jpgmq.existing_data VALUES ('preserved')")
 
-        assertThrows(FlywayException::class.java) { Jpgmq.initialize(database.dataSource()) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(database.dataSource()) }
+        assertTrue(failure.cause is FlywayException)
+        assertTrue("Nothing was changed" in failure.message!! && "empty" in failure.message!!, failure.message)
 
         assertEquals(listOf("preserved"), database.query("SELECT value FROM jpgmq.existing_data"))
         assertEquals(listOf("existing_data"), database.query(
@@ -216,7 +206,12 @@ class JpgmqIntegrationTest {
         database.execute("UPDATE jpgmq.flyway_schema_history SET checksum = checksum + 1 WHERE version = '1'")
         val alteredHistory = history()
 
-        assertThrows(FlywayException::class.java) { Jpgmq.initialize(source) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
+        assertTrue(failure.cause is FlywayException)
+        val message = failure.message!!
+        assertTrue("Nothing was changed" in message && "version" in message, message)
+        assertTrue("no upgrade from 0.1.0-alpha.1" in message && "empty jpgmq schema" in message, message)
+        assertFalse(failure.message!!.contains("repair", ignoreCase = true))
         assertEquals(alteredHistory, history())
 
         database.execute("UPDATE jpgmq.flyway_schema_history SET checksum = checksum - 1 WHERE version = '1'")
@@ -228,18 +223,21 @@ class JpgmqIntegrationTest {
         database.executeAsAdmin(
             """
             CREATE FUNCTION public.reject_schema() RETURNS event_trigger
-            LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test migration failure'; END $$
+            LANGUAGE plpgsql AS $$ BEGIN IF to_regclass('jpgmq.heads') IS NOT NULL THEN RAISE EXCEPTION 'test migration failure'; END IF; END $$
             """.trimIndent(),
         )
         database.executeAsAdmin(
             """
             CREATE EVENT TRIGGER reject_schema ON ddl_command_end
-            WHEN TAG IN ('CREATE TRIGGER') EXECUTE FUNCTION public.reject_schema()
+            WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION public.reject_schema()
             """.trimIndent(),
         )
         val source = database.dataSource()
 
-        val failure = assertThrows(FlywayException::class.java) { Jpgmq.initialize(source) }
+        val failure = assertThrows(IllegalStateException::class.java) { Jpgmq.initialize(source) }
+        assertTrue(failure.cause is FlywayException)
+        assertTrue("Nothing was changed" in failure.message!!, failure.message)
+        assertFalse("owner" in failure.message!! || "requestTimeout" in failure.message!!, failure.message)
         assertTrue(failure.message.orEmpty().contains("test migration failure"))
         assertEquals(listOf("0"), database.query(
             "SELECT count(*) FROM jpgmq.flyway_schema_history WHERE version = '1'",
@@ -263,13 +261,58 @@ class JpgmqIntegrationTest {
         ))
     }
 
+    @ParameterizedTest @ValueSource(booleans = [false, true])
+    fun `only the library timer suggests raising requestTimeout`(serverTimeout: Boolean) {
+        val source = database.dataSource()
+        Jpgmq.initialize(source)
+        if (serverTimeout) database.executeAsAdmin("ALTER ROLE ${database.name} SET statement_timeout = '200ms'")
+        source.connection.use { gate ->
+            gate.autoCommit = false
+            gate.createStatement().use { it.execute("LOCK jpgmq.flyway_schema_history IN ACCESS EXCLUSIVE MODE") }
+            val failure = assertThrows(IllegalStateException::class.java) {
+                Jpgmq.initialize(source, if (serverTimeout) Duration.ofSeconds(5) else Duration.ofMillis(200))
+            }
+            val message = failure.message!!
+            assertTrue("57014" in message, message)
+            assertFalse("owner" in message, message)
+            assertEquals(!serverTimeout, "increase requestTimeout" in message, message)
+        }
+    }
+
     @Test
     fun `authentication failure is reported and a subsequent initialization works`() {
         val source = database.dataSource(password = "incorrect-password")
         val failure = assertThrows(SQLException::class.java) { Jpgmq.initialize(source) }
         assertEquals("28P01", failure.sqlState)
+        assertTrue("Nothing was changed" in failure.message!! && "connection" in failure.message!!, failure.message)
+        assertTrue(failure.cause is SQLException)
         assertFalse(database.query("SELECT nspname FROM pg_namespace").contains("jpgmq"))
         Jpgmq.initialize(database.dataSource())
+    }
+
+    @Test
+    fun `a LATIN1 database initializes and delivers its first message`() {
+        TestDatabase(encoding = "LATIN1").use { latin ->
+            val source = latin.dataSource()
+            Jpgmq.initialize(source)
+            assertEquals(listOf("LATIN1"), latin.query("SHOW server_encoding"))
+            val topic = source.connection.use { Jpgmq.createTopic(it, TopicConfig("latin", 1)) }
+            Publisher(source, PublisherConfig { automaticCleanup = false }).use { p ->
+                val receipt = p.publish(PublishRecord(topic, "k".toByteArray(), "hello".toByteArray()))
+                assertEquals(0L, receipt.offset)
+            }
+            Consumer(source, ConsumerConfig("g") {
+                automaticCleanup = false
+                autoOffsetReset = AutoOffsetReset.EARLIEST
+            }).use { c ->
+                c.subscribe(topic)
+                val batch = c.poll(java.time.Duration.ZERO)
+                assertEquals(1, batch.size)
+                assertEquals("hello", batch.single().value!!.toString(Charsets.UTF_8))
+                c.commit(batch)
+            }
+            source.assertReleased()
+        }
     }
 
     private fun initializeConcurrently(afterStart: () -> Unit = {}) {

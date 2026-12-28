@@ -1,28 +1,25 @@
-# Documentation
+# Guides
 
-Start with the [README](../README.md) and the [standalone application](../examples/consumer/README.md).
-The application owns its pool, processing and external state; jpgmq owns only its
-borrowed connections and explicitly started lifecycle jobs.
+Start with [the first message and service loop](../README.md) or run
+the [Kotlin and Java application](../examples/consumer/README.md).
 
-## Application guides
+- [When something is wrong](troubleshooting.md) covers lag, failed messages,
+  uncertain commits and disk use.
+- [Add instances](troubleshooting.md#several-instances-of-one-service) · [Upgrade](troubleshooting.md#a-new-version)
+- [Publish with SQL or in batches](publishing.md) · [Consume and replay](consuming.md) · [With Spring](spring.md)
+- [Choose retention and rebuild state](rebuilding.md) · [Schedule cleanup](cleanup.md)
+- [Inspect with SQL](looking-inside.md) · [Metrics and traces](observability.md)
+- [Backup and restore](production.md#backup-and-restore) · [Failover](production.md#crash-and-failover)
+- [Pools, timeouts and settings](production.md) · [Grant rights](production.md#database-rights)
 
-| Guide | Purpose |
-| --- | --- |
-| [Publishing](publishing.md) | Topic configuration, routing, binary ownership, synchronous and asynchronous batches |
-| [Consuming](consuming.md) | Group lifecycle, bounded polls, manual acknowledgements, fencing and explicit reset |
-| [Bootstrap](bootstrap.md) | Empty-state reconstruction, completion, renewal and crash recovery |
-| [Observability](observability.md) | Application-owned OpenTelemetry and SLF4J integration |
+## Testing an application
 
-## Maintainer guides
+Run real PostgreSQL 18+ in a disposable database. Give each test fresh
+topic and group names. Set `autoOffsetReset` to `EARLIEST` to include
+records published before the first poll. `poll(Duration.ZERO)` waits
+for one attempt, so you can check a committed message without sleeping.
+Close the consumer to release the group. For unit tests, pass key and
+value bytes to your handler.
 
-| Guide | Purpose |
-| --- | --- |
-| [Architecture](internals/architecture.md) | Schema ownership, transactional offsets, reads and group authority |
-| [Storage](internals/storage.md) | Compaction publication, replay validity, bootstrap protection and physical recovery |
-| [Maintenance](internals/maintenance.md) | Embedded scheduling, leases, fencing, cancellation and metadata lifecycle |
-| [Development](development.md) | Build, tests, contribution expectations, artifacts and release prerequisites |
-| [Performance](../benchmarks/README.md) | Bounded workloads, representative evidence and interpretation |
-
-Public behavior belongs in the application guides and focused tests. Keep SQL
-synchronization and recovery reasoning in the maintainer guides, linking shared
-invariants rather than duplicating them across documents.
+For contributors see [development](development.md), [consumer protocol](internals/consuming.md)
+and [storage](internals/storage.md).

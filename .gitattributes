@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.bat text eol=crlf
+# Kotlin ABI dumps end each class with a blank line.
+api/*.api whitespace=-blank-at-eof

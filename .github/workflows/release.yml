@@ -21,7 +21,7 @@ jobs:
   verify:
     name: Validate release
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
@@ -50,16 +50,16 @@ jobs:
         with:
           validate-wrappers: true
           cache-read-only: true
-      - name: Validate release rules
+      - name: Test release and telemetry checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Start PostgreSQL
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+      - name: Start PostgreSQL 18 (minimum supported version)
+        run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
       - name: Verify exact release source
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           ./gradlew build compileBenchmarkKotlin -PreleaseVersion="$RELEASE_VERSION" --warning-mode=fail
-          python3 scripts/validate-distribution.py --version "$RELEASE_VERSION"
+          python3 scripts/validate-distribution.py --agent --version "$RELEASE_VERSION"
       - name: Record verified publication checksums
         id: artifacts
         run: |
@@ -79,10 +79,10 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/ci
-          docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml logs --no-color > build/ci/postgres.log
+          docker compose --project-name jpgmq-test -f compose.yaml logs --no-color > build/ci/postgres.log
       - name: Stop PostgreSQL
         if: always()
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes
+        run: docker compose --project-name jpgmq-test -f compose.yaml down --volumes
       - name: Retain failure reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -94,6 +94,7 @@ jobs:
             build/reports/tests/
             build/test-results/
             build/distribution/*.log
+            build/distribution/agent.json
             build/ci/
 
   publish:

@@ -13,6 +13,7 @@ replay_pid*
 .codex/
 .claude/
 .codegraph/
+/.work/
 
 # Gradle wrapper bootstrap JAR
 !gradle/wrapper/gradle-wrapper.jar

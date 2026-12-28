@@ -1,181 +1,161 @@
 # Publishing
 
-Create a topic with `Jpgmq.createTopic(connection, TopicConfig(...))` inside a short
-caller-managed READ COMMITTED transaction. Commit or roll back and close the connection
-yourself. Names and configuration are fixed: matching repeated creation returns the
-same database identity, while a conflicting definition fails. Logical partition count
-is positive and independent of physical storage windows.
+Share a `Publisher` across threads. Use `Jpgmq.openTopic(pool, "orders")`
+for an existing topic. The pool forms of `openTopic` and `createTopic`
+commit before returning and accept the same `requestTimeout` as `initialize`.
+With your own connection and auto-commit off, commit before sharing the
+topic. Roll back on failure.
 
-For plain topics, `retention` is a minimum record lifetime, rounded to complete eligible
-windows; `null` retains unlimited history. Compacted topics instead use `compactionLag`
-(default zero) as the minimum seal age before folding and `tombstoneRetention` (default
-`null`, indefinite) as the minimum original append age before deletion-history expiration.
-Set `compacted=true` and leave `retention=null`. Latest live values survive indefinitely;
-fully folded source windows are reclaimable independently of tombstone lifetime.
-Compaction still requires a sealed physical window: zero lag does not fold active-window
-records immediately. At low volume, the fifteen-minute rotation target comes first;
-at higher volume, the 1 GiB target can seal sooner. Configured lag is added after sealing,
-and scheduling or bootstrap protection can delay publication further.
-Changing any persisted setting requires a new topic name.
+| Call | Result |
+|---|---|
+| `publish(record)` or `publish(records)` | Wait for one atomic write. Get partitions and offsets in input order. |
+| `publish(connection, records)` | Work in your transaction. Offsets remain provisional until commit. |
+| `send(record)` | Queue for batching. Keep the `SendFuture`. |
 
-## Synchronous batches and routing
+## Publish with application data
 
-```kotlin
-import io.github.jocube.jpgmq.Header
-import io.github.jocube.jpgmq.PublishRecord
-import io.github.jocube.jpgmq.Publisher
+Create `orders(id int PRIMARY KEY)` in your application schema.
+Use a `DataSource` named `pool`, a `Publisher` and an open `Topic`
+named `orders`. Insert the order and publish last, on the **same
+connection**. Replace 1 with a unique order number.
 
-val publisher = Publisher(dataSource, topic)
-val results = publisher.publish(listOf(
-    PublishRecord("created".toByteArray(), "account-42".toByteArray(),
-        listOf(Header("kind", "event".toByteArray()))),
-    PublishRecord("updated".toByteArray(), "account-42".toByteArray()),
-))
-```
-
-Single-record publishing returns one `PublishedRecord`; a list returns results in
-input order with topic identity, logical partition and assigned offset. All records
-in that call commit atomically, including a multi-partition batch. Internal insert
-chunks do not change this boundary. The publisher owns no long-lived resource and
-needs no close; the application owns its DataSource.
-
-Non-null keys use MurmurHash3 x86_32, seed 0, mapped by
-`Integer.remainderUnsigned(hash, partitionCount)`. Null keys round-robin from a
-randomized per-publisher starting partition. `PublishRecord.partition` overrides
-routing, including for compacted topics. Compacted identity is `(topic, partition,
-complete binary key)`: overriding the hash partition can retain independent values
-for the same key. Keep a key on its hash partition for one representative per topic.
-Compacted topics reject null keys; null values are tombstones. Binary headers preserve
-order and repeated names.
-
-Input arrays, header lists and their buffers are borrowed until synchronous publish
-returns, including exceptional completion. Keep them stable during the call.
-`Header` and `PublishRecord` use content equality for binary arrays; mutating them
-also changes their hash codes. Avoid using mutable records as collection keys.
-
-`PublicationException.outcome` distinguishes `NOT_COMMITTED`, `UNKNOWN` (commit
-response lost), and `COMMITTED` (commit acknowledged, then cleanup failed). Only the
-last carries committed results. No automatic retry occurs; resolve uncertainty before
-retrying application work. A known rollback leaves neither records nor advanced
-partition counters. Input/configuration errors fail before attempting publication.
-
-## Asynchronous batching
-
-`AsyncPublisher` batches individual submissions through the synchronous
-`Publisher` transaction protocol. Inside a coroutine:
+In Kotlin import `io.github.jocube.jpgmq.*`, `java.sql.Connection` and
+`javax.sql.DataSource`. Use this transaction helper.
 
 ```kotlin
-import io.github.jocube.jpgmq.AsyncPublisher
-
-AsyncPublisher(dataSource, topic).use { publisher ->
-    val pending = records.map { publisher.submit(it) }
-    publisher.flush()
-    val results = pending.map { it.await() }
+internal fun <T> DataSource.transaction(work: (Connection) -> T): T = connection.use { db ->
+    db.autoCommit = false
+    try {
+        work(db).also { db.commit() }
+    } catch (failure: Throwable) {
+        try { db.rollback() } catch (rollback: Throwable) { failure.addSuppressed(rollback) }
+        throw failure
+    }
 }
 ```
 
-Awaiting every submission immediately serializes publication. Keep several receipts
-outstanding to benefit from batching. Do not accumulate unlimited application-side
-receipts or input collections; the library bounds its accepted work, not caller data.
+```kotlin
+pool.transaction { db ->
+    val inserted = db.createStatement().use {
+        it.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING")
+    }
+    if (inserted == 1) {
+        publisher.publish(db, listOf(PublishRecord(orders, "created".toByteArray())))
+    }
+}
+```
 
-### Bounds and ordering
+In [Java](../examples/consumer/src/main/java/example/Dispatch.java)
+import `io.github.jocube.jpgmq.*`, `java.sql.SQLException` and
+`javax.sql.DataSource`. Add `import static java.nio.charset.StandardCharsets.UTF_8;`
+and put the method inside your class.
 
-`AsyncPublisherConfig` has five limits:
+```java
+public static void createOrder(DataSource pool, Publisher publisher, Topic orders) throws SQLException {
+    try (var db = pool.getConnection()) {
+        db.setAutoCommit(false);
+        try (var statement = db.createStatement()) {
+            int inserted = statement.executeUpdate("INSERT INTO orders VALUES (1) ON CONFLICT (id) DO NOTHING");
+            if (inserted == 1) {
+                publisher.publish(db, java.util.List.of(new PublishRecord(orders, "created".getBytes(UTF_8))));
+            }
+            db.commit();
+        } catch (SQLException | RuntimeException | Error failure) {
+            try { db.rollback(); } catch (Throwable rollback) { failure.addSuppressed(rollback); }
+            throw failure;
+        }
+    }
+}
+```
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `maxBatchRecords` | 512 | Maximum records per transaction |
-| `maxBatchBytes` | 1 MiB | Target binary bytes per transaction |
-| `linger` | 10 ms | Maximum intentional buffering from the oldest accepted record |
-| `maxBufferedRecords` | 4,096 | Accepted records, including in-flight work |
-| `maxBufferedBytes` | 8 MiB | Accepted binary bytes, including in-flight work |
+Use READ COMMITTED and keep the connection to yourself until the
+transaction ends. You control timeouts, cancellation and recovery.
+Interrupting a socket read can close the connection. Discard offsets
+rolled back to a savepoint. Locks last until commit or rollback. When
+making several calls, take locks in topic ID order and then partition
+order to avoid deadlocks. For example, if the orders topic has the lower
+ID, publish the order event first and its product price second. Two-phase commit is unsupported.
 
-Bytes count keys, values, and the encoded header frame, as with reader limits; they
-exclude fixed metadata, wire framing, and object overhead. A record larger than the
-batch byte target publishes alone. A record exceeding the buffer byte limit is
-rejected before admission. Count limits also bound queue/receipt metadata. New
-arrivals do not restart the oldest record's timer. Database waits and earlier batches
-can delay completion beyond `linger`; it is not a delivery deadline.
+Inside a [consumer commit block](consuming.md#saving-results-with-the-acknowledgement)
+use `publish(db, records)` directly. The consumer owns that transaction.
 
-With OpenTelemetry configured, propagation metadata counts toward these limits.
-Contextless submissions reserve 84 bytes for the batch's traceparent header; a
-no-op provider can leave that reservation unused. See [propagation details](observability.md).
+### If your commit loses its reply
 
-`submit` suspends for capacity and returns a `PendingPublication` once accepted.
-Admission is queue insertion; there is no cancellation point between acceptance
-and returning the receipt. Cancellation while waiting for capacity rejects the
-submission. Invalid keys, partitions, or headers reject only that input.
+A failed `db.commit()` can throw an ordinary `SQLException` without a
+jpgmq outcome. Even a successful rollback afterwards cannot tell you
+whether the order committed. Close the connection. Retry the **whole
+transaction** on a fresh connection with the **same unique order number**.
 
-One worker publishes accepted records in order, using at most one connection and
-one transaction at a time. Sequential submissions retain per-partition order;
-concurrent submitters are ordered by admission. Key partitioning and null-key round
-robin are inherited from `Publisher`. Each formed batch is atomic across its
-partitions; an arbitrary collection of separate submissions is not a single atomic
-unit. Use synchronous `Publisher.publish(records)` when that boundary is required.
-There is no coroutine or thread per record. A second lifecycle coroutine only waits
-for cancellation and requests JDBC cancellation when necessary.
+Both samples publish only on a new insert. If you store more than the ID,
+check that an existing order matches the request. Every writer must insert
+the order and event together and keep the unique row through retries. A SELECT that finds nothing while
+the original commit is in flight cannot settle the question.
 
-### Borrowed buffers and receipts
+## Records and routing
 
-Keep the record's key, value, header list, names, and header values stable from the
-start of `submit` (including a capacity wait) until rejection or receipt completion.
-Payloads are borrowed without defensive copies. Reusing one mutable buffer for
-multiple pending submissions is unsafe.
+Give each call records from one topic. Each call and each shared SQL
+statement can hold up to 8,192 records and 16 MiB of keys, values and
+encoded headers. Each record must fit `maxMessageBytes`. The publisher
+copies inputs, so leave them unchanged during the call. Repeated headers
+keep their order. [Trace headers](observability.md#what-a-trace-header-costs)
+can be omitted to fit.
 
-`PendingPublication.await()` returns that record's `PublishedRecord`, or throws its
-publication failure. `isCompleted` indicates that the buffer loan has ended.
-Cancelling an await does not withdraw an accepted record or release its buffers;
-the receipt can be awaited again from a live coroutine. The receipt deliberately
-does not expose a cancellable `Job`.
+Reuse identical key bytes. Routing uses Kafka’s positive Murmur2 or the
+configured unsigned Murmur3 modulo partition count. On `DELETE` a zero-based
+partition number overrides routing. Unrouted null keys in a batch share
+a partition. Single keyless writes rotate across partitions and the
+publisher groups them by destination. [Compacted topics](rebuilding.md)
+require a key and forbid overrides. On those topics a null value deletes
+the key. Empty bytes are a value.
 
-### Failure contracts
+## Gathering messages
 
-A failed attempted batch stops the publisher. Every receipt in that batch receives
-`PublicationException` with the actual outcome:
+To batch writes across keys, call `send` for several records before
+waiting. Keep each returned `SendFuture` as a receipt. The publisher
+writes one batch at a time per topic. Different topics can finish out
+of order. If a later `publish` must follow a `send`, wait for the receipt
+first. An immediate `publish` does not wait for queued sends.
 
-- `NOT_COMMITTED`: the transaction never committed or was definitively rejected.
-- `UNKNOWN`: the commit response was lost; SQLSTATE `08007`. Inspect/recover state
-  before deciding to retry. Records may already exist.
-- `COMMITTED`: commit was acknowledged but cleanup failed. Each receipt's `records`
-  contains only its own committed result.
+- `bufferMemory` counts payload, encoded headers and 64 extra bytes per
+  send until completion. If space runs out, the publisher makes batches
+  ready to write and `send` waits up to `maxBlock` for space.
+- The first record starts the batch’s `linger` timer. Reaching `batchSize`
+  lets a worker start early if no send is running. If one is running,
+  another worker can start on a different topic when the timer expires,
+  the buffer fills, a batch reaches its limit or you call `flush()`.
+- `batchSize` is a target. A batch can grow until a worker takes it or
+  the publisher seals it against further additions. The 8,192-record
+  and 16 MiB limits still apply, including the extra charge for sends.
 
-Accepted records still queued behind the failed batch receive `NOT_COMMITTED`:
-they were never attempted. They do not inherit an ambiguous SQLSTATE from the
-preceding batch. Later submissions are rejected. `failure` exposes the first
-failure, and a new publisher is required after application-directed recovery.
-No automatic retries, producer identities, duplicate suppression, or exactly-once
-guarantee are provided.
+Call `get()` on **every** receipt before dependent work. `ExecutionException`
+wraps failures. Timing out while waiting or cancelling a stage from
+`toCompletableFuture()` leaves the write running. `flush()` seals batches
+and waits for all prior sends across topics, including failed sends.
+A worker can still be returning a connection or running completion callbacks.
 
-`flush()` captures the accepted prefix at its invocation and waits for those records
-to settle. It forces buffering to finish and reports failures affecting that prefix;
-a later failed batch does not invalidate an already successful prefix. A formed
-batch may include later arrivals. Concurrent flushes share bounded control state,
-rather than adding one queued command each. Cancelling the wait does not undo work.
+`close` stops accepting new work and drains prior work without waiting for
+callbacks. A close timeout fails unsent work as `NOT_COMMITTED` and
+dispatched writes without replies as `UNKNOWN`. [Retry close](production.md#timeouts-and-shutdown).
 
-### Lifecycle and cancellation
+Immediate calls on the same publisher and partition can share one SQL
+statement until the worker gets a connection. They never wait for
+`linger`. If the statement fails, each caller gets its own exception
+with the same cause. See [pool limits and exceptions](production.md#size-the-pool).
 
-`shutdown()` stops admission, drains accepted records, joins the lifecycle jobs,
-and reports the first publication failure. `close()` is its blocking equivalent;
-`use` drains even if application code throws. Cancelling only a shutdown wait does
-not force shutdown. Prefer `shutdown()` in coroutine code when blocking close is
-undesirable.
+## When publication fails
 
-`abort()` and cancellation of an optional caller-provided `scope` stop admission,
-fail unattempted records, and request cancellation of the active JDBC statement
-before aborting only the borrowed connection. In-flight records retain their actual
-transaction outcome, including an acknowledged commit that races cancellation.
-Cancellation bookkeeping runs to completion before accepted receipts are abandoned.
-`abort()` waits for cleanup; inspect receipts for individual outcomes. It is not a
-promise that an already started transaction rolled back.
+Inspect `PublicationException.outcome`. jpgmq never retries a publication.
 
-Supply clean independent connections, bounded pool acquisition/network timeouts,
-and enough pool capacity for other library activity. An opaque pool or driver that
-blocks despite cancellation can delay shutdown. The async publisher does not change
-caller timeouts, close the caller's `DataSource`, or cancel the caller's scope.
-An omitted scope creates a library-owned lifecycle that must be closed. `isClosed`
-reports worker completion; shutdown methods additionally join cancellation cleanup.
-
-The implementation uses coroutine [independent completion receipts](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-completable-deferred.html)
-and [non-cancellable cleanup](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/).
-See the [PostgreSQL measurements](../benchmarks/README.md) for batching,
-connection, WAL, latency, and allocation observations.
+- `NOT_COMMITTED` includes invalid input, checkout failure and confirmed
+  server rejection including cancellation (`57014`). Roll back caller
+  transactions and correct the cause.
+- `UNKNOWN` includes lost replies, server termination, decoding failures and
+  cancelled [standby waits](production.md#crash-and-failover). The message
+  may be stored. Retry with the same event ID in the value or a header so
+  readers can ignore repeats. Changing the key can change the partition. An empty lookup proves nothing while the
+  first write may still finish. For caller transactions follow the
+  [unique order number procedure](#if-your-commit-loses-its-reply).
+- After interruption check `PublishInterruptedException.pending`. Null
+  means the publisher had not accepted the write. Otherwise it can still
+  finish. Count it against your concurrency limit and wait for the future
+  to preserve order.

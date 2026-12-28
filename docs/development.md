@@ -1,94 +1,76 @@
 # Development and contribution
 
-Use JDK 25, the checked-in Gradle wrapper and Docker Compose. Kotlin 2.4.21 targets
-Java 25 throughout production, tests, benchmarks and the independent example.
-Just is optional: its recipes only delegate to Gradle, Compose and validation scripts.
-No global Gradle installation or application database administration is needed.
+Use JDK 25, the checked-in Gradle wrapper, Python 3, Docker Compose and
+`just`. Kotlin 2.4.21 targets Java 25 throughout. Run **`just verify`**
+for the complete check. It runs the Python tests, starts PostgreSQL 18 and
+17 in memory, runs a clean build with Dokka and all JVM tests, compiles
+benchmarks and checks the local distribution and real Java agent. It removes
+the stack and volumes on exit, including on startup or validation failure.
+With all dependencies and both images cached, use `GRADLE_OFFLINE=1 just verify`.
+This also prevents image pulls.
 
-## Repository map
+Reserve Compose project `jpgmq-test` and loopback ports 55432 and 55433.
+To use a different stack, set `COMPOSE_PROJECT_NAME`, `JPGMQ_TEST_PORT` and
+`JPGMQ_TEST_OLD_PORT` together. Tests create isolated databases and roles.
+Never use an application database. Only [durable benchmarks](../benchmarks/README.md)
+add the disk-backed override.
 
-| Location | Responsibility |
-| --- | --- |
-| `src/main/kotlin/io/github/jocube/jpgmq/` | Public API and internal protocols in one cohesive Kotlin namespace |
-| `src/main/resources/jpgmq/db/migration/` | Canonical initial PostgreSQL schema |
-| `src/test/` | Pure Kotlin contracts, routing, encoding and visibility checks |
-| `src/integrationTest/` | Real PostgreSQL transaction, concurrency, failure and lifecycle tests |
-| `src/benchmark/` | Bounded pooled delivery, maintenance/storage measurements and agent validation |
-| `examples/consumer/` | Independent application resolving the published artifact |
-| `scripts/` | Distribution and real-agent checks |
-| `benchmarks/` | Maintained performance instructions and representative measured evidence |
+For focused runs use `just postgres-up`, then
+`./gradlew --offline integrationTest --warning-mode=fail` and always run
+`just postgres-down`, including on failure. Unit tests need only
+`./gradlew --offline test --warning-mode=fail`.
 
-SQL objects and telemetry use `jpgmq`; Kotlin imports use `io.github.jocube.jpgmq`.
-Do not mechanically replace schema names when changing source packages. Internal
-types stay Kotlin `internal`; no repository/service framework separates a few SQL
-operations. Runtime-created topic parents, physical windows and compacted bases
-belong to the application schema owner.
+Integration tests run classes in separate JVMs, one per two host
+processors up to three. Each JVM runs one test at a time. Use
+`--max-workers=1` to reproduce a failure with a single JVM.
 
-## Build and test
+The concurrent group, mixed traffic, lookup traffic, memory rebuild and
+clock rollback tests use seed 29 by default. Set `JPGMQ_FAULT_SEED=random`
+to draw a fresh seed per case. Repeat a case with its printed number, for
+example `JPGMQ_FAULT_SEED=42 ./gradlew integrationTest --tests '*MixedTrafficTest'`.
+The seed controls the random choices. Thread scheduling can still vary.
 
-```sh
-./gradlew assemble                         # no database required
-./gradlew test --warning-mode fail          # unit tests
-just verify                                # disposable PostgreSQL, full build + publication check
-# Or manage the database lifecycle explicitly:
-just postgres-up
-just check
-just publication-check
-python3 scripts/validate-agent.py           # sampled, unsampled and disabled agent modes
-git diff --check
-just postgres-down
-```
+To repeat a consumer state failure on the disposable stack, run
+`./gradlew --offline integrationTest --tests '*ConsumerStateTest' -PconsumerSeeds=29`.
+Use comma-separated integer seeds to extend the run. Each runs all six
+subscription and listener combinations. The failure prints the seed and
+numbered steps. To reduce it, keep the failing combination, remove whole
+scenarios first and then remove calls, preserving the token producer and
+any gates. Compare with the [state table](internals/consumer-states.md).
 
-The equivalent full Gradle command is
-`./gradlew clean build compileBenchmarkKotlin --warning-mode fail`.
-`just integration-test` runs only the PostgreSQL suite. Provisioning is separate
-from execution; tests fail instead of skipping when the database is unavailable.
-`just verify` owns its disposable Compose lifecycle and removes it on success or
-failure. For individually invoked commands, always run `just postgres-down`, including
-after failures. The project name `jpgmq-test` and loopback
-ports 55432/55433 are reserved for one run at a time. `JPGMQ_TEST_PORT` and
-`JPGMQ_TEST_OLD_PORT` override both Compose and fixture ports.
+Quote Kotlin and Java guide blocks verbatim from the standalone example
+or integration tests. `scripts/test_guides.py` allows a change of common
+indentation. Both source sets compile in `just verify`.
 
-The Compose override uses a disposable disk-backed volume with ordinary PostgreSQL
-durability. Default `compose.yaml` uses tmpfs for exploratory measurements. Both use
-pinned images and leave fsync, synchronous commit and full-page writes enabled.
-Test credentials are `postgres` / `jpgmq-test`. Administrators create/drop isolated
-databases and ordinary owners and inject selected faults; library operations use
-the owners without superuser, CREATE DATABASE/ROLE, replication or bypass-RLS rights.
-Tests also cover an owned schema with database CREATE revoked. No extension or
-server tuning is required. Gradle/Docker caches are reusable; do not remove them as
-routine cleanup or touch unrelated databases, containers or volumes.
+The V1 migration in `src/main/resources/jpgmq/db/migration` is final for
+0.1.0-alpha.2. The published alpha.1 has [no upgrade path](troubleshooting.md#a-new-version).
+Starting with alpha.2, `Jpgmq.initialize` must upgrade the schema automatically
+and preserve data. The API can still change until 1.0.
+Check fresh initialization, concurrent startup, rollback and validation failures.
+Never repair or baseline a mismatch. Add V2 instead of editing V1.
+Start each migration with its own `SET LOCAL search_path = pg_catalog, pg_temp`.
+In client SQL, including generated DDL, qualify built-in calls with `pg_catalog`
+and use exact operand types or `OPERATOR(pg_catalog.*)` (with the relevant
+operator), even for comparisons.
 
-Flyway packages only `jpgmq/db/migration/V1__initial_schema.sql`. It directly creates
-the final schema and invoker-rights provisioning functions. The active-window foreign
-key is deferred because topic and first-window identities are circular. That is a
-schema invariant, not upgrade machinery. Test fresh initialization, rollback and
-concurrent startup whenever schema SQL changes. Never use baseline/repair to hide
-an unexpected schema or checksum mismatch. Stop workers before schema changes;
-mixed-version access is unsupported.
-V1 is the initial public schema. After the first alpha is published, schema changes
-must use new migrations; never edit the released baseline.
+Migrations must let every supported library keep running during a rolling
+upgrade. Add columns with defaults or allow nulls. Preserve names, types,
+meanings and procedure signatures until no supported version needs them.
+Keep both cleanup procedures owner-only by default, repeat SECURITY DEFINER
+and the fixed search path on replacement. Each returns one `text[]`. In
+`maintain`, alternate names and nullable values. Clients ignore unknown names.
+In `cleanup_report`, return one message per element.
+Check multi-table DDL for lock cycles with clients and cleanup. Automatic
+passes read the cleanup clock first, explicit passes can reach it last.
+The test-only V2 alters every table between passes to check open handles.
+Set a local `lock_timeout` so DDL waiting on an old transaction cannot hold up
+incoming work indefinitely. Starting with the release after alpha.2, run
+the previous release’s example on the new schema.
+Enable new topic settings only after all readers and writers support them.
 
-## Making changes
-
-Keep public contracts smaller than their implementations. Update the canonical
-application guide and focused behavior tests when changing ownership, failure,
-cancellation, batching, cursor or lifecycle behavior. The [architecture](internals/architecture.md)
-and [storage](internals/storage.md) guides own synchronization reasoning; link them
-instead of repeating SQL mechanics in every guide.
-
-Prefer explicit transaction barriers, latches and backend fault injection to arbitrary
-sleeps. Preserve the tests proving commit ordering, snapshot consistency, fencing,
-bootstrap qualification and ambiguous-outcome recovery. Do not fold distinct
-transaction helpers together unless their ownership and cleanup contracts match.
-Avoid new abstractions, dependencies or configuration without a concrete requirement.
-`.editorconfig` defines formatting and compiler warnings fail validation.
-
-Measure material hot-path changes with one relevant [bounded workload](../benchmarks/README.md).
-The default `just bench-quick` is a small sync/async delivery smoke run, not a capacity
-test. High-write profiles are opt-in. Record media, duration, warmup, final drain,
-budgets and complete acknowledgement accounting; do not add machine-specific
-performance thresholds to correctness tests. Generated reports live under `build/`.
+Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
+`check` compares the public JVM signatures with `api/jpgmq.api`. For an intentional
+change, run `./gradlew updateKotlinAbi` and review the diff.
 
 ## Local distribution
 
@@ -96,88 +78,110 @@ Coordinates are `io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT`. Standard Gradle
 `maven-publish` produces a thin binary JAR, sources JAR, Dokka HTML API documentation
 JAR, Maven POM and Gradle module metadata with Java 25 API/runtime variants.
 All JARs include `META-INF/LICENSE`.
-Coroutines and Kotlin stdlib are API dependencies; Flyway core, SLF4J API and
-OpenTelemetry API are implementation dependencies. The PostgreSQL driver and Flyway
-PostgreSQL module are runtime dependencies. No SDK, exporter, agent, logging backend,
+Kotlin stdlib and the OpenTelemetry API are API dependencies. Flyway core, pgJDBC and SLF4J API are implementation
+dependencies. The Flyway PostgreSQL module is a runtime dependency. No SDK, exporter, agent, logging backend,
 pool or test/benchmark dependency is imposed on library applications.
 
+With the disposable stack running, `just publication-check` builds and checks
+the publication without the agent. Add the agent with this command.
+
 ```sh
-./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"
-python3 scripts/validate-distribution.py
+python3 scripts/validate-distribution.py --agent
 ```
 
-The script leaves the user's normal `~/.m2` repository alone. It checks metadata,
-dependency scopes, bytecode, canonical migration bytes, sources/license packaging
-and identical rebuilt JAR hashes under the same toolchain. The independent application
-runs in separate JVMs against one ordinary-owner fixture, using Gradle metadata then
-POM-only resolution. It checks publishing, replay, durable commits, fencing recovery,
-bootstrap and caller-pool ownership. Fixtures are removed in `finally`; logs and
-summaries remain in `build/distribution/`. The five publication files (binary,
-sources, API documentation, POM and module metadata) and `SHA256SUMS` are retained
-under `build/distribution/release/`. Same-toolchain archive equality is not a
-promise across arbitrary compiler versions or environments.
+Both publish only under `build/local-maven`. The validator checks POM scopes,
+Gradle variants, bytecode, migration bytes, sources and licenses. It compares all
+five files from two full compilations with the same toolchain, bypassing the
+build cache and incremental Kotlin output. It compiles
+the [independent Kotlin and Java application](../examples/consumer/README.md)
+and runs `seed` with Gradle metadata, then recompiles and runs `resume` with
+the POM alone. These JVMs share one ordinary owner's database. Unacknowledged
+work must reappear and committed effects must survive. Setup and teardown
+use the Compose administrator. The application has no administrator access.
+
+`--agent` also runs the installed example in three fresh databases with
+OpenTelemetry Java agent 2.33.1. Sampled, unsampled and SDK-disabled runs
+check local OTLP JSON exports with JDBC instrumentation on. The SDK and
+agent stay outside the application classpath. [Observability](observability.md)
+explains the extra JDBC traces. `GRADLE_OFFLINE=1` also applies to the
+Python validator.
+
+Logs and summaries are in `build/distribution/`. The binary, sources,
+API documentation, POM, module metadata and `SHA256SUMS` remain in
+`build/distribution/release/`. Reproducibility across arbitrary compiler
+versions or environments is outside this check.
 
 ## CI and releases
 
 GitHub Actions verifies pull requests, pushes to `main` and manual runs. It validates
-the wrapper, runs the full PostgreSQL suite, and checks locally published artifacts
-with the independent application. Action revisions are pinned, pull-request caches
+the wrapper and runs the suite on PostgreSQL 18 and 19. Both jobs check locally
+published artifacts with the independent application and all three agent modes.
+The single required check `verify` (shown as `CI / verify`) needs both jobs to pass.
+Compose defaults to 18. Set `JPGMQ_POSTGRES_IMAGE=postgres:19.0-alpine3.24`
+to try 19 locally. Both include PostgreSQL 17 for the rejection test.
+Action revisions are pinned, pull-request caches
 are read-only, failure reports expire after seven days, and Compose cleanup runs
 after failures. Benchmarks are opt-in and do not run on every PR.
 
-The release workflow validates an existing tag on manual dispatch **without publishing**.
-A published GitHub release additionally permits the protected `maven-central` job.
-Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.1`.
-The tag must identify the checked-out commit and belong to `main`; its version is
+The release workflow uses PostgreSQL 18 to check the tagged build against the
+minimum supported version. CI already covers 19 on `main`. Manual dispatch
+validates an existing tag **without publishing**.
+Publishing a GitHub release starts a new validation. Only that event can
+start the `publish` job, which uses the `maven-central` environment.
+Tags must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease such as `-alpha.2`.
+The tag must identify the checked-out commit and belong to `main`. Its version is
 passed to Gradle without changing source files. Publication checks out that verified
 commit and rechecks the tag before receiving credentials. It compares every
 publication file with the verification job's checksums before Central staging can
 register upload work, using the exact JDK version resolved during verification.
 Changed bytes fail the build before upload. Verified files
 are retained as the immutable `verified-publication` workflow artifact for 90 days.
-Signatures and transport ZIPs can differ between attempts; the five checked
+Signatures and transport ZIPs can differ between attempts. The five checked
 publication files cannot. A failed upload's signed bundle is also retained when created.
-Concurrent runs for the same tag are serialized. The first public version is
-`0.1.0-alpha.1` (`io.github.jo-cube:jpgmq:0.1.0-alpha.1`); normal checkout builds
-remain `0.1.0-SNAPSHOT`. Release versions come only from the tag/property, so no
-source-version edits are needed. Once available, applications use `mavenCentral()`
-and the alpha coordinate; the standalone example selects it with
-`-PjpgmqVersion=0.1.0-alpha.1`.
+Concurrent runs for the same tag are serialized. Normal checkout builds remain
+`0.1.0-SNAPSHOT`. Release versions come from the tag via `-PreleaseVersion`.
+Applications use `mavenCentral()` and `io.github.jo-cube:jpgmq:0.1.0-alpha.2`.
+The standalone example selects it with `-PjpgmqVersion=0.1.0-alpha.2`.
 
-A local release-shaped check also makes no upload requests:
+To rehearse the alpha offline without uploading, start the disposable stack with
+`docker compose -f compose.yaml up -d --pull never --wait` and run these commands
+from the checkout root. Cache all dependencies, including the agent, beforehand.
+Always run `just postgres-down` afterwards, even on failure.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-python3 scripts/validate-distribution.py --version 0.1.0-alpha.1
-./gradlew verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.1 \
+GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --agent --version 0.1.0-alpha.2
+./gradlew --offline verifyReleaseArtifacts -PreleaseVersion=0.1.0-alpha.2 \
   -PreleaseChecksums=build/distribution/release/SHA256SUMS --warning-mode=fail
 ```
 
-With PostgreSQL running, the latter builds and consumes that version from the local
-repository. Normal builds configure no Central upload target. Only the explicit
-`-PpublishRelease=true` path enables the Vanniktech publishing integration and signing;
-it requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
+The second command builds the publication and runs the example and agent checks
+against the local repository. The third checks the five files against the saved
+checksums. Normal builds configure no Central upload target. Only the explicit
+`-PpublishRelease=true` path enables the Vanniktech publishing integration and signing.
+It requires a non-snapshot `releaseVersion`, the validated `releaseChecksums` manifest
 and nonempty publishing/signing properties before configuring upload tasks.
 
-Before enabling remote publication, protect `main` and require `CI / verify`. Create
+Before enabling remote publication, protect `main` and require `verify` from CI. Create
 the GitHub environment `maven-central` with required reviewers and deployment rules
 restricted to release tags (`v*`). Verify control of `io.github.jo-cube` in Central,
-and configure these **environment secrets**:
+and configure the following **environment secrets**.
 
-- `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD`: Publisher Portal token credentials.
-- `SIGNING_KEY`: ASCII-armored private signing key with its public key distributed.
-- `SIGNING_PASSWORD`: the signing key's passphrase.
+- `MAVEN_CENTRAL_USERNAME` and `MAVEN_CENTRAL_PASSWORD` hold the Publisher Portal token credentials.
+- `SIGNING_KEY` holds the ASCII-armored private signing key. Distribute its public key.
+- `SIGNING_PASSWORD` holds the signing key's passphrase.
 
 These account/environment settings cannot be established by a repository workflow.
-Missing credentials fail publication configuration; Central must still validate
+Missing credentials fail publication configuration. Central must still validate
 namespace ownership and signatures. Consult the
 [artifact requirements](https://central.sonatype.org/publish/requirements/),
 [namespace verification](https://central.sonatype.org/register/namespace/) and
 [token instructions](https://central.sonatype.org/publish/generate-portal-token/).
 
 After review, merge to `main`, observe its successful CI, tag that exact commit,
-and manually dispatch release validation for the tag. Then deliberately publish its
-GitHub release as a **pre-release**, review the verified files and approve the
+and manually dispatch release validation for the tag. Wait for validation to pass.
+Then publish its GitHub release as a **pre-release**. Check the commit and compare
+the new run’s verified files with the manual run before approving the
 `maven-central` deployment. Creating a tag or manually validating it does not publish.
 
 If publication fails, inspect the Central Portal deployment and workflow logs before
@@ -185,14 +189,12 @@ approving a retry. An uploaded deployment may still be validating or publishing 
 when Actions reports failure. Complete an existing validated deployment in the Portal;
 wait for one already publishing, and do nothing if it is published. Drop a failed
 unpublished deployment only after diagnosing it. The Gradle plugin starts a new
-deployment; it does not resume an existing one. Prefer reusing the retained signed
+deployment. It does not resume an existing one. Prefer reusing the retained signed
 bundle through the Portal if an upload must be repeated. Only when there is no pending or
 published deployment should a retry use **Re-run failed jobs**, retaining the original
 verification outputs. Do not re-run all jobs to replace the verified files: the named
 artifact is not overwritten. The checksum gate rejects a changed rebuild, including
-toolchain-dependent changes. If source or artifact bytes must change, choose a new
-version and tag; if retained evidence has expired, do not reconstruct it blindly.
-Central versions are immutable; never reuse a released version or move its tag.
-Keep credentials out of source control. Candidate persistence,
-larger-keyspace capacity and long-run vacuum behavior are nonblocking research
-areas; they do not justify claiming an indefinite capacity or storage bound.
+toolchain-dependent changes. Choose a new version and tag if source or
+artifact bytes must change or the retained evidence has expired.
+Central versions are immutable. Never reuse a released version or move its tag.
+Keep credentials out of source control.

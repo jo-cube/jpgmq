@@ -1,11 +1,22 @@
 package io.github.jocube.jpgmq
 
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
-import java.util.HexFormat
 
 class RecordEncodingTest {
+    @Test fun `positional record takes the key before the value and allows a value alone`() {
+        val topic = Topic(1, TopicConfig("orders", 1), 1)
+        val key = byteArrayOf(1)
+        val value = byteArrayOf(2)
+        val keyed = PublishRecord(topic, key, value)
+        assertArrayEquals(key, keyed.key)
+        assertArrayEquals(value, keyed.value)
+        val plain = PublishRecord(topic, value)
+        assertEquals(null, plain.key)
+        assertArrayEquals(value, plain.value)
+    }
+
     @Test
     fun `Murmur3 matches original SMHasher x86_32 seed zero vectors including high bytes and tails`() {
         val vectors = mapOf(
@@ -21,14 +32,10 @@ class RecordEncodingTest {
         assertEquals(0x248bfa47, murmur3("hello".toByteArray()))
     }
 
-    @Test
-    fun `headers have a stable versioned binary representation with repeated and empty names`() {
-        val headers = listOf(Header("a", byteArrayOf(0, -1)), Header("a", byteArrayOf()), Header("", byteArrayOf(-128)))
-        assertEquals(
-            "010000000300000001610000000200ff000000016100000000000000000000000180",
-            HexFormat.of().formatHex(encodeHeaders(headers)),
-        )
-        assertEquals("0100000000", HexFormat.of().formatHex(encodeHeaders(emptyList())))
-        assertThrows(IllegalArgumentException::class.java) { encodeHeaders(listOf(Header("\uD800", byteArrayOf()))) }
+    @Test fun `Kafka Murmur2 vectors`() {
+        for ((key, hash) in mapOf(
+            "21" to -973932308, "foobar" to -790332482, "a-little-bit-long-string" to -985981536,
+            "a-little-bit-longer-string" to -1486304829, "abc" to 479470107,
+        )) assertEquals(hash, murmur2(key.toByteArray()))
     }
 }

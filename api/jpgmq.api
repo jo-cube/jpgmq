@@ -1,0 +1,377 @@
+public final class io/github/jocube/jpgmq/AutoOffsetReset : java/lang/Enum {
+	public static final field EARLIEST Lio/github/jocube/jpgmq/AutoOffsetReset;
+	public static final field LATEST Lio/github/jocube/jpgmq/AutoOffsetReset;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/jocube/jpgmq/AutoOffsetReset;
+	public static fun values ()[Lio/github/jocube/jpgmq/AutoOffsetReset;
+}
+
+public final class io/github/jocube/jpgmq/CleanupPolicy : java/lang/Enum {
+	public static final field COMPACT Lio/github/jocube/jpgmq/CleanupPolicy;
+	public static final field COMPACT_DELETE Lio/github/jocube/jpgmq/CleanupPolicy;
+	public static final field DELETE Lio/github/jocube/jpgmq/CleanupPolicy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/jocube/jpgmq/CleanupPolicy;
+	public static fun values ()[Lio/github/jocube/jpgmq/CleanupPolicy;
+}
+
+public final class io/github/jocube/jpgmq/CommitException : java/sql/SQLException {
+	public final fun getOutcome ()Lio/github/jocube/jpgmq/WriteOutcome;
+}
+
+public final class io/github/jocube/jpgmq/Compression : java/lang/Enum {
+	public static final field LZ4 Lio/github/jocube/jpgmq/Compression;
+	public static final field OFF Lio/github/jocube/jpgmq/Compression;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/jocube/jpgmq/Compression;
+	public static fun values ()[Lio/github/jocube/jpgmq/Compression;
+}
+
+public abstract interface class io/github/jocube/jpgmq/Configure {
+	public abstract fun configure (Ljava/lang/Object;)V
+}
+
+public final class io/github/jocube/jpgmq/Consumer : java/lang/AutoCloseable {
+	public fun <init> (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/ConsumerConfig;)V
+	public final fun assignment ()Ljava/util/Set;
+	public final fun beginningOffsets (Ljava/util/Collection;)Ljava/util/Map;
+	public fun close ()V
+	public final fun close (Ljava/time/Duration;)V
+	public final fun commit ()V
+	public final fun commit (Lio/github/jocube/jpgmq/ConsumerBatch;)V
+	public final fun commit (Lio/github/jocube/jpgmq/ConsumerBatch;Lio/github/jocube/jpgmq/ConsumerEffects;)V
+	public final fun committed (Lio/github/jocube/jpgmq/TopicPartition;)J
+	public final fun currentLag (Lio/github/jocube/jpgmq/TopicPartition;)J
+	public final fun endOffsets (Ljava/util/Collection;)Ljava/util/Map;
+	public final fun isCaughtUp ()Z
+	public final fun isCaughtUp (Lio/github/jocube/jpgmq/TopicPartition;)Z
+	public final fun offsetsForTimes (Ljava/util/Map;)Ljava/util/Map;
+	public final fun pause (Ljava/util/Collection;)V
+	public final fun paused ()Ljava/util/Set;
+	public final fun poll (Ljava/time/Duration;)Lio/github/jocube/jpgmq/ConsumerBatch;
+	public final fun position (Lio/github/jocube/jpgmq/TopicPartition;)J
+	public final fun resume (Ljava/util/Collection;)V
+	public final fun seek (Lio/github/jocube/jpgmq/TopicPartition;J)V
+	public final fun seekToBeginning (Lio/github/jocube/jpgmq/TopicPartition;)V
+	public final fun seekToBeginning (Lio/github/jocube/jpgmq/TopicPartition;Lio/github/jocube/jpgmq/ConsumerEffects;)V
+	public final fun seekToBeginning (Ljava/util/Collection;)V
+	public final fun seekToBeginning (Ljava/util/Collection;Lio/github/jocube/jpgmq/ConsumerEffects;)V
+	public final fun seekToEnd (Lio/github/jocube/jpgmq/TopicPartition;)V
+	public final fun seekToEnd (Ljava/util/Collection;)V
+	public final fun subscribe (Lio/github/jocube/jpgmq/Topic;)V
+	public final fun subscribe (Lio/github/jocube/jpgmq/Topic;Lio/github/jocube/jpgmq/ConsumerRebalanceListener;)V
+	public final fun subscribe (Ljava/util/Collection;)V
+	public final fun subscribe (Ljava/util/Collection;Lio/github/jocube/jpgmq/ConsumerRebalanceListener;)V
+	public static synthetic fun subscribe$default (Lio/github/jocube/jpgmq/Consumer;Ljava/util/Collection;Lio/github/jocube/jpgmq/ConsumerRebalanceListener;ILjava/lang/Object;)V
+	public final fun wakeup ()V
+}
+
+public final class io/github/jocube/jpgmq/ConsumerBatch : kotlin/collections/AbstractList, java/util/RandomAccess {
+	public fun contains (Lio/github/jocube/jpgmq/ConsumerRecord;)Z
+	public final fun contains (Ljava/lang/Object;)Z
+	public fun get (I)Lio/github/jocube/jpgmq/ConsumerRecord;
+	public synthetic fun get (I)Ljava/lang/Object;
+	public fun getSize ()I
+	public fun indexOf (Lio/github/jocube/jpgmq/ConsumerRecord;)I
+	public final fun indexOf (Ljava/lang/Object;)I
+	public fun lastIndexOf (Lio/github/jocube/jpgmq/ConsumerRecord;)I
+	public final fun lastIndexOf (Ljava/lang/Object;)I
+}
+
+public final class io/github/jocube/jpgmq/ConsumerConfig {
+	public fun <init> (Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Lio/github/jocube/jpgmq/Configure;)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/jocube/jpgmq/Configure;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class io/github/jocube/jpgmq/ConsumerConfig$Options {
+	public final fun getAutoOffsetReset ()Lio/github/jocube/jpgmq/AutoOffsetReset;
+	public final fun getAutomaticCleanup ()Z
+	public final fun getFetchMaxBytes ()I
+	public final fun getFetchMaxWait ()Ljava/time/Duration;
+	public final fun getMaxPollInterval ()Ljava/time/Duration;
+	public final fun getMaxPollRecords ()I
+	public final fun getOpenTelemetry ()Lio/opentelemetry/api/OpenTelemetry;
+	public final fun getRequestTimeout ()Ljava/time/Duration;
+	public final fun getSessionTimeout ()Ljava/time/Duration;
+	public final fun setAutoOffsetReset (Lio/github/jocube/jpgmq/AutoOffsetReset;)V
+	public final fun setAutomaticCleanup (Z)V
+	public final fun setFetchMaxBytes (I)V
+	public final fun setFetchMaxWait (Ljava/time/Duration;)V
+	public final fun setMaxPollInterval (Ljava/time/Duration;)V
+	public final fun setMaxPollRecords (I)V
+	public final fun setOpenTelemetry (Lio/opentelemetry/api/OpenTelemetry;)V
+	public final fun setRequestTimeout (Ljava/time/Duration;)V
+	public final fun setSessionTimeout (Ljava/time/Duration;)V
+}
+
+public abstract interface class io/github/jocube/jpgmq/ConsumerEffects {
+	public abstract fun apply (Ljava/sql/Connection;)V
+}
+
+public abstract interface class io/github/jocube/jpgmq/ConsumerRebalanceListener {
+	public fun onPartitionsAssigned (Ljava/util/Collection;)V
+	public fun onPartitionsLost (Ljava/util/Collection;)V
+	public fun onPartitionsRevoked (Ljava/util/Collection;)V
+}
+
+public final class io/github/jocube/jpgmq/ConsumerRebalanceListener$DefaultImpls {
+	public static fun onPartitionsAssigned (Lio/github/jocube/jpgmq/ConsumerRebalanceListener;Ljava/util/Collection;)V
+	public static fun onPartitionsLost (Lio/github/jocube/jpgmq/ConsumerRebalanceListener;Ljava/util/Collection;)V
+	public static fun onPartitionsRevoked (Lio/github/jocube/jpgmq/ConsumerRebalanceListener;Ljava/util/Collection;)V
+}
+
+public final class io/github/jocube/jpgmq/ConsumerRecord {
+	public final fun getHeaders ()Ljava/util/List;
+	public final fun getKey ()[B
+	public final fun getOffset ()J
+	public final fun getPartition ()I
+	public final fun getTimestamp ()Ljava/time/Instant;
+	public final fun getTopic ()Lio/github/jocube/jpgmq/Topic;
+	public final fun getTopicPartition ()Lio/github/jocube/jpgmq/TopicPartition;
+	public final fun getValue ()[B
+}
+
+public final class io/github/jocube/jpgmq/DataLossException : java/sql/SQLException {
+	public final fun getGroupId ()Ljava/lang/String;
+	public final fun getHead ()J
+	public final fun getPosition ()J
+	public final fun getTopicPartition ()Lio/github/jocube/jpgmq/TopicPartition;
+}
+
+public final class io/github/jocube/jpgmq/ExpiredMessagesException : java/sql/SQLException {
+	public final fun getFrom ()J
+	public final fun getGroupId ()Ljava/lang/String;
+	public final fun getTopicPartition ()Lio/github/jocube/jpgmq/TopicPartition;
+	public final fun getUntil ()J
+}
+
+public final class io/github/jocube/jpgmq/Header {
+	public fun <init> (Ljava/lang/String;[B)V
+	public final fun getName ()Ljava/lang/String;
+	public final fun getValue ()[B
+}
+
+public final class io/github/jocube/jpgmq/HeaderGetter : io/opentelemetry/context/propagation/TextMapGetter {
+	public static final field INSTANCE Lio/github/jocube/jpgmq/HeaderGetter;
+	public synthetic fun get (Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;
+	public fun get (Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public synthetic fun keys (Ljava/lang/Object;)Ljava/lang/Iterable;
+	public fun keys (Ljava/util/List;)Ljava/lang/Iterable;
+}
+
+public final class io/github/jocube/jpgmq/Jpgmq {
+	public static final field INSTANCE Lio/github/jocube/jpgmq/Jpgmq;
+	public static final fun createTopic (Ljava/sql/Connection;Lio/github/jocube/jpgmq/TopicConfig;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun createTopic (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun createTopic (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;Ljava/time/Duration;)Lio/github/jocube/jpgmq/Topic;
+	public static synthetic fun createTopic$default (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/TopicConfig;Ljava/time/Duration;ILjava/lang/Object;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun initialize (Ljavax/sql/DataSource;)V
+	public static final fun initialize (Ljavax/sql/DataSource;Ljava/time/Duration;)V
+	public static synthetic fun initialize$default (Ljavax/sql/DataSource;Ljava/time/Duration;ILjava/lang/Object;)V
+	public static final fun openTopic (Ljava/sql/Connection;Ljava/lang/String;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun openTopic (Ljavax/sql/DataSource;Ljava/lang/String;)Lio/github/jocube/jpgmq/Topic;
+	public static final fun openTopic (Ljavax/sql/DataSource;Ljava/lang/String;Ljava/time/Duration;)Lio/github/jocube/jpgmq/Topic;
+	public static synthetic fun openTopic$default (Ljavax/sql/DataSource;Ljava/lang/String;Ljava/time/Duration;ILjava/lang/Object;)Lio/github/jocube/jpgmq/Topic;
+}
+
+public final class io/github/jocube/jpgmq/Maintenance : java/lang/AutoCloseable {
+	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun <init> (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/MaintenanceConfig;)V
+	public synthetic fun <init> (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/MaintenanceConfig;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun close (Ljava/time/Duration;)V
+}
+
+public final class io/github/jocube/jpgmq/MaintenanceConfig {
+	public fun <init> ()V
+	public fun <init> (Lio/github/jocube/jpgmq/Configure;)V
+}
+
+public final class io/github/jocube/jpgmq/MaintenanceConfig$Options {
+	public final fun getInterval ()Ljava/time/Duration;
+	public final fun getOpenTelemetry ()Lio/opentelemetry/api/OpenTelemetry;
+	public final fun getPassTarget ()Ljava/time/Duration;
+	public final fun getRequestTimeout ()Ljava/time/Duration;
+	public final fun setInterval (Ljava/time/Duration;)V
+	public final fun setOpenTelemetry (Lio/opentelemetry/api/OpenTelemetry;)V
+	public final fun setPassTarget (Ljava/time/Duration;)V
+	public final fun setRequestTimeout (Ljava/time/Duration;)V
+}
+
+public final class io/github/jocube/jpgmq/OffsetAndTimestamp {
+	public fun <init> (JLjava/time/Instant;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOffset ()J
+	public final fun getTimestamp ()Ljava/time/Instant;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/jocube/jpgmq/Partitioner : java/lang/Enum {
+	public static final field MURMUR2 Lio/github/jocube/jpgmq/Partitioner;
+	public static final field MURMUR3 Lio/github/jocube/jpgmq/Partitioner;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/jocube/jpgmq/Partitioner;
+	public static fun values ()[Lio/github/jocube/jpgmq/Partitioner;
+}
+
+public final class io/github/jocube/jpgmq/PublicationException : java/sql/SQLException {
+	public final fun getOutcome ()Lio/github/jocube/jpgmq/WriteOutcome;
+}
+
+public final class io/github/jocube/jpgmq/PublishInterruptedException : java/lang/InterruptedException {
+	public final fun getPending ()Ljava/util/concurrent/Future;
+}
+
+public final class io/github/jocube/jpgmq/PublishRecord {
+	public fun <init> (Lio/github/jocube/jpgmq/Topic;[B)V
+	public fun <init> (Lio/github/jocube/jpgmq/Topic;[B[B)V
+	public fun <init> (Lio/github/jocube/jpgmq/Topic;[B[BLjava/util/List;)V
+	public fun <init> (Lio/github/jocube/jpgmq/Topic;[B[BLjava/util/List;Ljava/lang/Integer;)V
+	public synthetic fun <init> (Lio/github/jocube/jpgmq/Topic;[B[BLjava/util/List;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getHeaders ()Ljava/util/List;
+	public final fun getKey ()[B
+	public final fun getPartition ()Ljava/lang/Integer;
+	public final fun getTopic ()Lio/github/jocube/jpgmq/Topic;
+	public final fun getValue ()[B
+}
+
+public final class io/github/jocube/jpgmq/PublishedRecord {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOffset ()J
+	public final fun getPartition ()I
+	public final fun getTopic ()Lio/github/jocube/jpgmq/Topic;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/jocube/jpgmq/Publisher : java/lang/AutoCloseable {
+	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun <init> (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/PublisherConfig;)V
+	public synthetic fun <init> (Ljavax/sql/DataSource;Lio/github/jocube/jpgmq/PublisherConfig;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun close (Ljava/time/Duration;)V
+	public final fun flush ()V
+	public final fun flush (Ljava/time/Duration;)V
+	public static synthetic fun flush$default (Lio/github/jocube/jpgmq/Publisher;Ljava/time/Duration;ILjava/lang/Object;)V
+	public final fun publish (Lio/github/jocube/jpgmq/PublishRecord;)Lio/github/jocube/jpgmq/PublishedRecord;
+	public final fun publish (Ljava/sql/Connection;Ljava/util/List;)Ljava/util/List;
+	public final fun publish (Ljava/util/List;)Ljava/util/List;
+	public final fun send (Lio/github/jocube/jpgmq/PublishRecord;)Lio/github/jocube/jpgmq/SendFuture;
+}
+
+public final class io/github/jocube/jpgmq/PublisherConfig {
+	public fun <init> ()V
+	public fun <init> (Lio/github/jocube/jpgmq/Configure;)V
+}
+
+public final class io/github/jocube/jpgmq/PublisherConfig$Options {
+	public final fun getAutomaticCleanup ()Z
+	public final fun getBatchSize ()I
+	public final fun getBufferMemory ()J
+	public final fun getLinger ()Ljava/time/Duration;
+	public final fun getMaxBlock ()Ljava/time/Duration;
+	public final fun getMaxInFlightPerPartition ()I
+	public final fun getMaxInFlightRequests ()I
+	public final fun getOpenTelemetry ()Lio/opentelemetry/api/OpenTelemetry;
+	public final fun getRequestTimeout ()Ljava/time/Duration;
+	public final fun getTraceHeaders ()Z
+	public final fun setAutomaticCleanup (Z)V
+	public final fun setBatchSize (I)V
+	public final fun setBufferMemory (J)V
+	public final fun setLinger (Ljava/time/Duration;)V
+	public final fun setMaxBlock (Ljava/time/Duration;)V
+	public final fun setMaxInFlightPerPartition (I)V
+	public final fun setMaxInFlightRequests (I)V
+	public final fun setOpenTelemetry (Lio/opentelemetry/api/OpenTelemetry;)V
+	public final fun setRequestTimeout (Ljava/time/Duration;)V
+	public final fun setTraceHeaders (Z)V
+}
+
+public final class io/github/jocube/jpgmq/SendFuture : java/util/concurrent/Future {
+	public fun cancel (Z)Z
+	public fun get ()Lio/github/jocube/jpgmq/PublishedRecord;
+	public synthetic fun get ()Ljava/lang/Object;
+	public fun get (JLjava/util/concurrent/TimeUnit;)Lio/github/jocube/jpgmq/PublishedRecord;
+	public synthetic fun get (JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;
+	public fun isCancelled ()Z
+	public fun isDone ()Z
+	public final fun toCompletableFuture ()Ljava/util/concurrent/CompletableFuture;
+}
+
+public final class io/github/jocube/jpgmq/Topic {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConfig ()Lio/github/jocube/jpgmq/TopicConfig;
+	public final fun getId ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/jocube/jpgmq/TopicConfig {
+	public fun <init> (Ljava/lang/String;I)V
+	public fun <init> (Ljava/lang/String;ILio/github/jocube/jpgmq/Configure;)V
+	public synthetic fun <init> (Ljava/lang/String;ILio/github/jocube/jpgmq/Configure;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCleanupPolicy ()Lio/github/jocube/jpgmq/CleanupPolicy;
+	public final fun getCompression ()Lio/github/jocube/jpgmq/Compression;
+	public final fun getDeleteRetention ()Ljava/time/Duration;
+	public final fun getKeyLookup ()Z
+	public final fun getMaxCompactionLag ()Ljava/time/Duration;
+	public final fun getMaxMessageBytes ()I
+	public final fun getMinCleanableDirtyRatio ()D
+	public final fun getMinCompactionLag ()Ljava/time/Duration;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPartitioner ()Lio/github/jocube/jpgmq/Partitioner;
+	public final fun getPartitions ()I
+	public final fun getRetention ()Ljava/time/Duration;
+	public final fun getSegments ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/jocube/jpgmq/TopicConfig$Options {
+	public final fun getCleanupPolicy ()Lio/github/jocube/jpgmq/CleanupPolicy;
+	public final fun getCompression ()Lio/github/jocube/jpgmq/Compression;
+	public final fun getDeleteRetention ()Ljava/time/Duration;
+	public final fun getKeyLookup ()Z
+	public final fun getMaxCompactionLag ()Ljava/time/Duration;
+	public final fun getMaxMessageBytes ()I
+	public final fun getMinCleanableDirtyRatio ()D
+	public final fun getMinCompactionLag ()Ljava/time/Duration;
+	public final fun getPartitioner ()Lio/github/jocube/jpgmq/Partitioner;
+	public final fun getRetention ()Ljava/time/Duration;
+	public final fun getSegments ()I
+	public final fun setCleanupPolicy (Lio/github/jocube/jpgmq/CleanupPolicy;)V
+	public final fun setCompression (Lio/github/jocube/jpgmq/Compression;)V
+	public final fun setDeleteRetention (Ljava/time/Duration;)V
+	public final fun setKeyLookup (Z)V
+	public final fun setMaxCompactionLag (Ljava/time/Duration;)V
+	public final fun setMaxMessageBytes (I)V
+	public final fun setMinCleanableDirtyRatio (D)V
+	public final fun setMinCompactionLag (Ljava/time/Duration;)V
+	public final fun setPartitioner (Lio/github/jocube/jpgmq/Partitioner;)V
+	public final fun setRetention (Ljava/time/Duration;)V
+	public final fun setSegments (I)V
+}
+
+public final class io/github/jocube/jpgmq/TopicPartition {
+	public fun <init> (Lio/github/jocube/jpgmq/Topic;I)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPartition ()I
+	public final fun getTopic ()Lio/github/jocube/jpgmq/Topic;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/jocube/jpgmq/WakeupException : java/lang/RuntimeException {
+}
+
+public final class io/github/jocube/jpgmq/WriteOutcome : java/lang/Enum {
+	public static final field NOT_COMMITTED Lio/github/jocube/jpgmq/WriteOutcome;
+	public static final field UNKNOWN Lio/github/jocube/jpgmq/WriteOutcome;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/jocube/jpgmq/WriteOutcome;
+	public static fun values ()[Lio/github/jocube/jpgmq/WriteOutcome;
+}
+

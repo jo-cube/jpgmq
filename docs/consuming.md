@@ -1,126 +1,250 @@
-# Consuming and recovery
+# Consuming topics
 
-`Consumer(dataSource, topic, GroupConfig(name))` creates/matches one durable group,
-joins with a fresh member identity, and maintains heartbeats/assignments automatically.
-Groups belong to exactly one topic and matching group configuration is required.
-LATEST is the default initialization policy; EARLIEST starts at the physical replay
-floor. Positions initialize on first successful polling and survive reassignments.
-For compacted topics, continuation assumes that acknowledged application state exists;
-use [explicit bootstrap](bootstrap.md) to rebuild from empty state.
+Run the [service loop](../README.md#a-service-loop) with one caller per
+`Consumer`. Only `wakeup` and `close` may overlap another call.
 
-## Delivery and commits
+## Joining a group
 
-Use one foreground caller for `poll`, `commit`, bootstrap inspection and renewal.
-Another thread may close the consumer. `poll(maxRecords=256,maxBytes=1048576,
-wait=Duration.ofMillis(100))` returns a `ConsumerBatch`. Records are ordered within
-each logical partition; no order or common snapshot is promised across partitions.
-Wait bounds idle retries; connection/query time is additional.
+Call `subscribe` once with an open topic or a nonempty collection of
+distinct topics. They can have different cleanup policies. The consumer
+copies the collection. To change it, close and replace the consumer.
+The first poll joins the group.
 
-One record-bearing or bootstrap-completion batch may be outstanding. Process and
-commit it before polling again, retry processing that same batch, or close/recreate
-the consumer to replay uncommitted work. There is no arbitrary-position or partial-batch
-acknowledgment API. `nextOffsets` contains exclusive boundaries for represented records
-or explicit bootstrap completion proofs. Ordinary empty batches acknowledge nothing.
+Keep the same `groupId` to resume. The group saves a position (the next
+offset to read) for each partition. Closing the last subscriber leaves
+those positions intact until [explicit deletion](production.md#changing-and-removing).
+A new name starts another group.
 
-The record list and boundary map are unmodifiable; delivered binary buffers/header
-contents are mutable and owned by the result. They cannot change private commit
-boundaries or stored data. `ConsumerRecord` has identity equality, not deep binary
-equality. Apply records in partition order when materializing keyed state.
+`autoOffsetReset` applies only where no position exists. `LATEST` starts
+after the messages already there. `EARLIEST` starts at the retention
+floor, the lowest offset still allowed by age. Neither resets an expired
+position.
 
-Record delivery discovers assignments and reads under one short ownership-fenced
-transaction. After an empty poll, a single read-only statement can verify unchanged
-membership, generations, durable positions and replay validity at the committed end.
-It returns no records and advances nothing. Any pending bootstrap, changed metadata,
-new data or uncertainty takes the locked path; the first poll is always authoritative.
-Reassignment waits for its completion; a returned batch can become stale immediately
-afterwards. Commit revalidates membership/generations and progress atomically across
-its included partitions. A revoked batch throws `OwnershipLostException` and discards
-local cursors; a subsequent poll reloads durable positions if membership remains valid.
-Expired membership requires a new consumer. Repeated successful commits are idempotent
-while their authority remains valid, including older batches after later commits.
+To add a topic, grant access and start new members subscribed to both
+topics. Finish and commit the old members’ work before closing them.
+Only members subscribed to a topic share its partitions.
 
-`ConsumerCommitException.outcome` distinguishes NOT_COMMITTED, UNKNOWN (lost commit
-response), and COMMITTED (acknowledged commit followed by cleanup failure). Do not
-infer rollback from a transport error or automatically retry ambiguous application
-work. Processing exceptions never commit automatically. At-least-once delivery does
-not protect external side effects or provide exactly-once processing.
+## Poll and acknowledge
 
-## Lifecycle and failures
+Keep polling after empty results. `poll(Duration.ZERO)` waits for one
+attempt. A positive timeout can return an empty batch while SQL keeps
+running. `wakeup()` interrupts this wait or the next with `WakeupException`.
+Thread interruption throws `InterruptedException`. Neither cancels the
+SQL. Later queries and writes wait behind it and a later poll can
+report its error.
 
-One coroutine heartbeats/reconciles every lease/3 (default ten seconds for a 30-second
-lease), using shared IO workers and separate short transactions. It continues while
-application processing runs. No thread or connection is retained per partition or
-across application work/poll waits. Allow capacity for up to two concurrent connections
-per consumer, plus publishing/storage maintenance. Supply bounded acquisition/network
-timeouts and clean independent writable READ COMMITTED connections. Statements are
-capped at five seconds, preserving stricter caller limits.
+Each `ConsumerRecord` has a `topicPartition`, offset, database append
+time, nullable key and value bytes and ordered headers. One fetch can
+feed several polls. Delivery and [memory limits](production.md#distance-and-memory)
+apply across topics. After an empty read the consumer returns the
+connection and waits 10 ms before retrying. The delay doubles up to the
+shortest of `fetchMaxWait`, one third of `maxPollInterval` and the time
+left in this poll.
 
-`processingTimeout` (default five minutes, also accepted by bootstrap factories)
-bounds the time a returned record/completion batch may remain unacknowledged. Choose
-a longer duration for legitimate long processing, for example
-`Consumer(dataSource, topic, group, processingTimeout = Duration.ofMinutes(30))`.
-Healthy empty polling starts no timer. The existing membership coroutine checks the
-monotonic deadline without extra database connections or more frequent heartbeats.
-A stalled batch terminates the instance with `ProcessingTimeoutException` exposed
-through `failure`/`ConsumerFailedException` and attempts graceful leave. If PostgreSQL
-is unreachable, lease expiry permits reassignment. In-flight bounded JDBC work may
-delay leave; generation fencing remains authoritative. An overdue foreground call
-also stops lease renewal while its lock is busy, so a paused client cannot keep
-ownership indefinitely. The deadline is checked before
-sending COMMIT; a COMMIT already sent can finish later and retains its normal outcome
-classification. Uncommitted work replays on a
-new consumer. No timer commits progress or stops external application side effects.
+**Never abandon a batch and commit a later one.** If you give up on work,
+close and reopen from saved positions. Close never commits automatically.
 
-An optional caller scope parents library jobs only. Close/cancellation stops the
-consumer, cancels active owned JDBC work, joins its jobs and attempts leave. It never
-closes the DataSource or cancels the caller's scope. If PostgreSQL is unavailable,
-lease expiry and another member's reconciliation recover assignment authority.
+- Plain `commit()` saves all outstanding deliveries. Plain `commit(batch)`
+  saves through that poll across the subscription. Repeating a plain
+  commit or saving an older batch in the same delivery sequence does nothing.
+- **Commit the batch you processed.** If the next poll is empty,
+  `commit(emptyBatch)` can still save the previous batch. It does so
+  after a completed read. If the read is still running or a callback
+  was postponed, it saves nothing. Both empty results look the same.
+- Rejection, rollback, loss of ownership or a seek invalidates outstanding
+  batches. After the consumer discards unsaved records, `commit()` can
+  fail until you poll again. Never use it to test ownership. With nothing
+  to save it can succeed without contacting PostgreSQL, even inside a
+  listener before the first delivery.
 
-Unexpected database/heartbeat failures terminate the instance. `failure` retains the
-cause; subsequent calls/close surface `ConsumerFailedException`. Close it and create
-a new instance after recovery. There is no silent identity revival. With `use`, a
-processing exception remains primary if close also reports the terminal failure.
+To identify a repeat within one database history use topic, partition and
+offset. [Failover can reuse offsets](production.md#crash-and-failover).
 
-## Explicit reset
+## Saving results with the acknowledgement
 
-A retention gap provides topic, group, partition, durable starting position and replay
-floor. It stops the consumer even on an empty poll. Stop all group members that could
-own affected partitions, then explicitly select EARLIEST (current floor) or LATEST
-(current committed end):
+To save SQL results and progress together call `commit(batch) { db -> … }`
+once per nonempty batch in delivery order. Run all SQL synchronously
+through `db` on the calling thread, including [publishing](publishing.md#publish-with-application-data).
+You may use savepoints. Never retain or close the connection or keep its
+statements. Close the consumer outside the block. Leave settings and
+transaction boundaries alone. An explicit SQL `COMMIT` can save results
+separately and cause acknowledgement to fail.
+
+For a nonempty batch the block advances only the partitions that delivered
+records. It fails if you left earlier records unsaved on one of them.
+Other partitions can commit independently. If your block throws, the
+consumer rolls back and passes the error back unchanged. Discard
+outstanding batches and poll again. The library never retries your block.
+External actions can repeat.
+See [a message that always fails](troubleshooting.md#a-message-always-fails).
+
+### Compacted records
+
+Apply retained values and delete markers (null values), then recent
+changes, in offset order per partition. `EARLIEST` starts at the age
+floor, zero without age expiry. When compaction removes an older value,
+the reader can pass its offset without delivering a record. This is a
+**skip**. An entire poll can contain only skips.
+
+You can keep polling without saving skips. Suppose cleanup removed offsets
+4 and 5 and the reader passed both without delivering a value. If you
+restart at the saved position 4 after a delete marker expired, you may
+get an expiry error. To save the new position 6, pass that empty batch
+**with a block**. The consumer runs the block only for new skips.
+Otherwise it leaves earlier batches valid and does nothing.
+
+Avoid plain `commit(emptyBatch)` in a loop that saves SQL results.
+It could acknowledge earlier records without saving their results.
+The [in-memory price map](rebuilding.md#state-in-memory) uses plain
+commits throughout. It applies every record before committing and
+rebuilds from scratch on restart.
+
+## Handling failures
+
+- After `CommitException` (a subclass of `SQLException`), including confirmed cancellation
+  (`NOT_COMMITTED`) or [`UNKNOWN`](troubleshooting.md#the-result-is-unknown),
+  discard outstanding batches and poll again.
+- On `DataLossException`, stop. The position is beyond the head (the
+  next offset a writer will use). Check the seek target, failover and
+  which database has the authoritative history.
+- On `ExpiredMessagesException`, inspect `topicPartition`. The missing
+  range (gap) starts at `from` and ends just before `until`. The error
+  repeats until resolved. On compacted topics even a gap with no visible
+  values can hide a forgotten delete. [Clear and restart](rebuilding.md#durable-state).
+- A statement inside your block can throw a plain `SQLException`.
+  The consumer rolls back the block. Discard the batch and poll again.
+- On other SQL errors while reading, keep outstanding deliveries. Check
+  SQLSTATE, primary, isolation, pool, grants and repeated membership
+  changes. Back off and limit retries. Fix invalid arguments or concurrent use.
+
+On `DELETE` **finish and save earlier work before seeking**. The reported
+gap can exclude records already delivered but still uncommitted. If you
+dropped those batches, reopen and inspect the gap again. After rollback
+or a change of owner, poll for the current gap. It can now include those
+earlier records. Stop, replay retained history or deliberately skip the
+missing range with `seek(error.topicPartition, error.until)`.
+
+For a `DELETE` subscription with no outstanding work, let `approve` check
+the partition and exact range against an operator’s decision. Use
+`java.time.Duration` and the jpgmq imports from the quick start.
 
 ```kotlin
-import io.github.jocube.jpgmq.InitialOffset
-import io.github.jocube.jpgmq.Jpgmq
-
-val positions = dataSource.connection.use { connection ->
-    connection.autoCommit = false
-    try {
-        Jpgmq.resetOffsets(connection, group.name, setOf(partition), InitialOffset.EARLIEST)
-            .also { connection.commit() }
-    } catch (failure: Throwable) {
-        connection.rollback()
-        throw failure
+fun pollOrders(reader: Consumer, approve: (ExpiredMessagesException) -> Boolean): ConsumerBatch {
+    while (true) {
+        try {
+            return reader.poll(Duration.ofSeconds(1))
+        } catch (error: ExpiredMessagesException) {
+            if (!approve(error)) throw error
+            reader.seek(error.topicPartition, error.until)
+        }
     }
 }
-// Create a new Consumer with the same topic/group configuration.
 ```
 
-Reset requires an existing group and nonempty valid partition set. All selected
-partitions must have no live owner; a conflict rejects the whole request. Expired
-owners are fenced by generation changes. Only selected progress/assignments change;
-reset may intentionally move forward or backward and aborts their bootstrap metadata.
-It returns staged positions and never commits/closes the caller connection. Use one
-short READ COMMITTED transaction; rollback after errors. A lost commit reply requires
-inspection before another reset, particularly because LATEST can choose a newer end.
+This saves the skip immediately. For a price map, [rebuild instead](rebuilding.md#state-in-memory).
 
-Reset serializes against join/rebalance/poll/commit through the existing group fence,
-then locks selected members/assignments/floors in deterministic order. An earlier
-validated commit finishes before reset; an outdated owner cannot overwrite it later.
-Retention can invalidate positions again after reset commits.
+## Changing members
 
-For compacted deletion-history gaps, EARLIEST reset does not authorize reconstruction:
-live base records can predate the invalidity boundary. Stop members, clear/rebuild
-external state and use fresh bootstrap. LATEST reset deliberately skips history;
-it does not repair application state. Expired bootstrap likewise requires a fresh
-rebuild, never automatic resume. Library progress/status does not prove state survived
-a crash or prevent an already revoked application worker from modifying external state.
+Keep committing and polling. During a planned transfer (handover) a
+waiting reader can receive empty batches. As soon as the owner learns
+about the transfer on a read or acknowledgement, it stops delivering
+that partition. Polling releases it once the work is saved or after
+`maxPollInterval` from notice, even with unsaved work.
+
+A background heartbeat renews the reader’s lease every third of the
+shorter of `sessionTimeout` and `maxPollInterval`. It retries a failure
+once immediately. If the lease expires or the reader misses the poll
+deadline, another member can take its place (takeover). The owner can
+still commit on the same server until removal. After takeover it cannot
+advance the saved position, even if it still has buffered records.
+It may take one heartbeat interval plus a poll in progress to notice.
+
+### Assignment callbacks
+
+Pass a `ConsumerRebalanceListener` to `subscribe`. The consumer checks
+ownership after each callback. When several are due it calls them in
+this order.
+
+1. `onPartitionsLost` — discard state. The partitions are already absent
+   from `assignment()`. By default this calls `onPartitionsRevoked`.
+   Override it if your revocation handler commits.
+2. `onPartitionsRevoked` — finish work while still assigned. Even if the
+   transfer request goes away, this assignment ends.
+3. `onPartitionsAssigned` — initialize state or seek before delivery.
+   A lost partition can return in the same poll.
+
+`poll` or `close` runs callbacks on your thread without holding a pool
+connection. Inspect state, query offsets, pause, resume, seek or commit
+here. Never poll, subscribe or close inside. Heartbeats continue during
+poll callbacks, but your work counts towards the poll deadline.
+
+If a callback throws, the caller gets the error. Successful writes stand.
+A later poll can repeat `onPartitionsAssigned` for partitions still held.
+Once `onPartitionsAssigned` starts, even if it throws, the consumer can
+report that partition lost or revoked. It sends neither notice before
+assignment starts. If the loss or revocation handler fails, it gets no retry.
+A change
+during a callback can yield an empty poll and another notice next time.
+
+`close` stops a waiting poll and waits for active code. It checks
+ownership before revoking remaining assignments on the closing thread.
+If that check fails it reports loss, tries to leave the group and
+propagates the error. On timeout it stops renewing the lease and queues
+departure after active work. It can miss callbacks. Discard state in
+`finally` and [retry close](production.md#timeouts-and-shutdown).
+If departure fails, the lease expires on its own.
+
+## Local progress
+
+Subscribe first or local calls throw `IllegalStateException`. `assignment()`
+returns the last observed set, initially empty. For an assigned
+`TopicPartition` p, `position(p)` is the next local offset, `committed(p)`
+the last observed saved offset and `currentLag(p)` the last head minus
+position. Lag can be negative after a seek. These calls never query
+PostgreSQL, wait for a pending read or prove ownership.
+
+## Seeking and pausing
+
+Save earlier work first. **Every seek saves immediately and invalidates
+all batches.** Unsaved work on other partitions replays.
+`seek(p, offset)` sets a nonnegative next offset. `seekToBeginning` and
+`seekToEnd` read and save the retention floors or heads in one transaction
+for one assigned partition or a nonempty collection. The block form of
+`seekToBeginning` follows the commit block rules.
+
+You can `pause(partitions)` or `resume(partitions)` on assigned partitions
+even during a pending read. Both act locally and tolerate repeated calls.
+`paused()` returns an immutable set. Keep polling. Pausing stops delivery
+there while writes and membership changes continue. New assignments
+start unpaused. Unchanged ones can stay paused. After resume a reader
+can still deliver compacted records from its original snapshot. The next
+fetch checks whether it can continue from the end of that buffer.
+[Handle expiry](#handling-failures) if needed.
+
+## Offsets
+
+Use `beginningOffsets` or `endOffsets` even before subscribing. Each reads
+a nonempty collection in one query without moving or refreshing lag.
+Beginning is the first retained offset (head if empty) or compacted age
+floor. End is the next publication offset.
+
+### Starting at a time
+
+Call `offsetsForTimes` to find the first retained message at or after
+each requested `Instant`, or null. One query covers even unassigned
+partitions. It moves nothing. Read ends first to include arrivals
+between queries.
+
+```kotlin
+c.subscribe(topic, object : ConsumerRebalanceListener {
+    override fun onPartitionsAssigned(partitions: Collection<TopicPartition>) {
+        val ends = c.endOffsets(partitions)
+        for ((p, found) in c.offsetsForTimes(partitions.associateWith { target })) {
+            c.seek(p, found?.offset ?: ends.getValue(p))
+        }
+    }
+})
+```
+
+This replays on every assignment. Remember which partitions started
+if repeats matter. Allow for [clock changes](looking-inside.md#what-came-in-last-or-at-three-oclock).

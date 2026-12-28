@@ -14,9 +14,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  postgres:
+    name: PostgreSQL ${{ matrix.version }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 18
+            image: "" # Use the Compose default.
+          - version: 19
+            image: postgres:19.0-alpine3.24
+    env:
+      JPGMQ_POSTGRES_IMAGE: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,32 +39,42 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           validate-wrappers: true
-          cache-read-only: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
-      - name: Validate release rules
+          cache-read-only: ${{ matrix.version != 18 || github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+      - name: Test release and telemetry checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Start PostgreSQL
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml up -d --wait
+        run: docker compose --project-name jpgmq-test -f compose.yaml up -d --wait
       - name: Build and test
         run: ./gradlew build compileBenchmarkKotlin --warning-mode=fail
-      - name: Verify published artifacts and independent application
-        run: python3 scripts/validate-distribution.py
+      - name: Verify Kotlin and Java consumers and OpenTelemetry exports
+        run: python3 scripts/validate-distribution.py --agent
       - name: Collect PostgreSQL failure logs
         if: failure()
         run: |
           mkdir -p build/ci
-          docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml logs --no-color > build/ci/postgres.log
+          docker compose --project-name jpgmq-test -f compose.yaml logs --no-color > build/ci/postgres.log
       - name: Stop PostgreSQL
         if: always()
-        run: docker compose --project-name jpgmq-test -f compose.yaml -f compose.benchmark.yaml down --volumes
+        run: docker compose --project-name jpgmq-test -f compose.yaml down --volumes
       - name: Retain failure reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: validation-failure
+          name: validation-failure-pg${{ matrix.version }}
           retention-days: 7
           if-no-files-found: ignore
           path: |
             build/reports/tests/
             build/test-results/
             build/distribution/*.log
+            build/distribution/agent.json
             build/ci/
+
+  verify:
+    needs: postgres
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both PostgreSQL versions
+        run: test "${{ needs.postgres.result }}" = success

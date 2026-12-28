@@ -11,16 +11,36 @@ class GroupAssignmentTest {
 
     @Test
     fun `group configuration defaults to latest and rejects invalid names and leases`() {
-        assertEquals(InitialOffset.LATEST, GroupConfig("g").initialOffset)
-        assertEquals(Duration.ofSeconds(30), GroupConfig("g").lease)
+        assertEquals(AutoOffsetReset.LATEST, ConsumerConfig("g").autoOffsetReset)
+        assertEquals(Duration.ofSeconds(45), ConsumerConfig("g").sessionTimeout)
         listOf("", ".", "..", "bad/name", "a".repeat(250), "é").forEach {
-            assertThrows(IllegalArgumentException::class.java) { GroupConfig(it) }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig(it) }
         }
         listOf(Duration.ZERO, Duration.ofMillis(-1), Duration.ofNanos(1), Duration.ofDays(1).plusMillis(1)).forEach {
-            assertThrows(IllegalArgumentException::class.java) { GroupConfig("g", lease = it) }
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { sessionTimeout = it } }
         }
-        GroupConfig("a-._9", InitialOffset.EARLIEST, Duration.ofMillis(1))
-        GroupConfig("g", lease = Duration.ofDays(1))
+        ConsumerConfig("a-._9") {
+            autoOffsetReset = AutoOffsetReset.EARLIEST
+            sessionTimeout = Duration.ofMillis(1)
+        }
+        ConsumerConfig("g") { sessionTimeout = Duration.ofDays(1) }
+    }
+
+    @Test
+    fun `fetch wait caps the idle delay in positive whole milliseconds`() {
+        assertEquals(Duration.ofMillis(500), ConsumerConfig("g").fetchMaxWait)
+        ConsumerConfig("g") { fetchMaxWait = Duration.ofMillis(1) }
+        for (wait in listOf(Duration.ZERO, Duration.ofNanos(1), Duration.ofDays(2))) {
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { fetchMaxWait = wait } }
+        }
+    }
+
+    @Test
+    fun `poll limit must fit in one request`() {
+        ConsumerConfig("g") { maxPollRecords = 8192 }
+        for (n in listOf(0, -1, 8193, Int.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { ConsumerConfig("g") { maxPollRecords = n } }
+        }
     }
 
     @Test
@@ -57,6 +77,23 @@ class GroupAssignmentTest {
                 val maximumRetained = counts.sumOf { minOf(it, base) } + minOf(remainder, counts.count { it > base })
                 assertEquals(maximumRetained, previous.zip(next).count { (old, assigned) -> old == assigned })
             }
+        }
+    }
+
+    @Test
+    fun `remainders balance the total and retain the same holders on the next pass`() {
+        val random = Random(918)
+        repeat(500) {
+            val subscribers = members.take(1 + random.nextInt(members.size))
+            val owners = List(20) { List(1 + random.nextInt(9)) { members[random.nextInt(members.size)] } }
+            fun share(previous: List<List<UUID?>>): List<List<UUID?>> {
+                val totals = mutableMapOf<UUID, Int>()
+                val result = previous.map { stickyOwners(it, subscribers.shuffled(random), totals) }
+                assertTrue(totals.values.max() - totals.values.min() <= 1)
+                return result
+            }
+            val balanced = share(owners)
+            assertEquals(balanced, share(balanced))
         }
     }
 

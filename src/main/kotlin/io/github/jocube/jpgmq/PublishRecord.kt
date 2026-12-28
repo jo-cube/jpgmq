@@ -1,50 +1,72 @@
 package io.github.jocube.jpgmq
 
-import java.sql.SQLException
-
-public data class Header(public val name: String, public val value: ByteArray) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is Header && name == other.name && value.contentEquals(other.value))
-
-    override fun hashCode(): Int = 31 * name.hashCode() + value.contentHashCode()
-}
-
-public data class PublishRecord(
+/**
+ * Input for [Publisher.publish] or [Publisher.send]. Keep the arrays and list stable during the call.
+ * A null value deletes a compacted key. Compacted topics require a key and forbid an explicit partition.
+ * Validation occurs on publication. A rejected record fails the entire call.
+ * Use a topic on the same primary.
+ * @property key Routing bytes. Null keys share one partition per batch unless explicitly routed.
+ * @property partition Optional zero-based override on DELETE topics.
+ */
+public class PublishRecord @JvmOverloads constructor(
+    public val topic: Topic,
+    public val key: ByteArray?,
     public val value: ByteArray?,
-    public val key: ByteArray? = null,
     public val headers: List<Header> = emptyList(),
     public val partition: Int? = null,
 ) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is PublishRecord && value.contentEquals(other.value) &&
-            key.contentEquals(other.key) && headers == other.headers && partition == other.partition)
+    public constructor(topic: Topic, value: ByteArray?) : this(topic, null, value)
+}
 
-    override fun hashCode(): Int {
-        var result = value.contentHashCode()
-        result = 31 * result + key.contentHashCode()
-        result = 31 * result + headers.hashCode()
-        return 31 * result + (partition ?: 0)
+internal const val MIB = 1024 * 1024
+internal const val MAX_RECORDS = 8192
+internal const val MAX_CALL_BYTES = 16 * MIB
+
+internal class Message(record: PublishRecord) {
+    val topic = record.topic
+    val partition: Int?
+    val key: ByteArray?
+    val value: ByteArray?
+    var headers: String?
+        private set
+    var bytes: Int
+        private set
+
+    init {
+        val explicit = record.partition
+        if (topic.compacted) {
+            require(record.key != null) { "Compacted topics require a non-null key." }
+            require(explicit == null) { "Compacted topics use the key to choose the partition. Omit partition." }
+        }
+        require(explicit == null || explicit in 0 until topic.config.partitions) { "Partition outside topic." }
+        val payload = (record.key?.size ?: 0).toLong() + (record.value?.size ?: 0)
+        val limit = topic.config.maxMessageBytes
+        require(payload <= limit) { "Message exceeds $limit bytes." }
+        headers = encodeHeaders(record.headers, limit - payload.toInt())
+        bytes = payload.toInt() + (headers?.toByteArray()?.size ?: 0)
+        require(bytes <= limit) { "Message with headers exceeds $limit bytes." }
+        key = record.key?.copyOf()
+        value = record.value?.copyOf()
+        // Only a keyless message without an override needs a batch decision.
+        val config = topic.config
+        partition = explicit ?: when {
+            key == null -> null
+            config.partitioner == Partitioner.MURMUR2 -> (murmur2(key) and Int.MAX_VALUE) % config.partitions
+            else -> (murmur3(key).toUInt() % config.partitions.toUInt()).toInt()
+        }
+    }
+
+    /** Returns the added bytes. A message that is full or would exceed [room] stays as it is. */
+    fun attach(trace: TraceHeaders, room: Int): Int {
+        val cost = trace.cost(headers)
+        if (cost > minOf(room, topic.config.maxMessageBytes - bytes)) return 0
+        headers = trace.join(headers)
+        bytes += cost
+        return cost
+    }
+
+    fun detach(trace: TraceHeaders, cost: Int) {
+        headers = trace.remove(checkNotNull(headers))
+        bytes -= cost
     }
 }
-
-public data class PublishedRecord(public val topicId: Long, public val partition: Int, public val offset: Long)
-
-public enum class PublicationOutcome {
-    NOT_COMMITTED,
-    UNKNOWN,
-    COMMITTED,
-}
-
-public class PublicationException internal constructor(
-    public val outcome: PublicationOutcome,
-    public val records: List<PublishedRecord>,
-    cause: Throwable,
-) : SQLException(
-    when (outcome) {
-        PublicationOutcome.NOT_COMMITTED -> "Publication failed before commit; the batch was not committed."
-        PublicationOutcome.UNKNOWN -> "Commit outcome is unknown; the batch may have committed. Do not blindly retry."
-        PublicationOutcome.COMMITTED -> "Publication committed, but connection cleanup failed; records contains the committed results."
-    },
-    if (outcome == PublicationOutcome.UNKNOWN) "08007" else (cause as? SQLException)?.sqlState,
-    cause,
-)

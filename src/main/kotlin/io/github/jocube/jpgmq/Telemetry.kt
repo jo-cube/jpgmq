@@ -2,227 +2,446 @@ package io.github.jocube.jpgmq
 
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.AttributeKey.stringKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.DoubleHistogram
 import io.opentelemetry.api.metrics.LongCounter
-import io.opentelemetry.api.metrics.LongHistogram
+import io.opentelemetry.api.metrics.Meter
+import io.opentelemetry.api.metrics.ObservableDoubleMeasurement
+import io.opentelemetry.api.metrics.ObservableLongMeasurement
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.api.trace.StatusCode
-import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
 import io.opentelemetry.context.Context
-import io.opentelemetry.context.Scope
-import io.opentelemetry.context.propagation.TextMapGetter
-import java.nio.charset.StandardCharsets
+import java.lang.ref.WeakReference
 import java.sql.SQLException
-import java.util.concurrent.CancellationException
+import java.time.Instant
+import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit.MINUTES
+import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
-// The application owns providers/exporters. No callbacks, SDK, threads, or SQL here.
-internal object Telemetry {
-    // SDK defaults are not unit-aware: a seconds histogram otherwise starts at five seconds.
-    private val durationBuckets = listOf(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0)
-    private val warned = AtomicBoolean()
-    @Volatile private var cached: Instruments? = null
-    val enabled: Boolean get() = safe { GlobalOpenTelemetry.getOrNoop() !== OpenTelemetry.noop() } ?: false
+// The messaging conventions are still in development. Every name that
+// leaves the library is in this block and in docs/observability.md.
+private const val SCOPE = "jpgmq"
+private val SYSTEM = stringKey("messaging.system.name")
+private val OPERATION = stringKey("messaging.operation.name")
+private val TYPE = stringKey("messaging.operation.type")
+private val DESTINATION = stringKey("messaging.destination.name")
+private val GROUP = stringKey("messaging.consumer.group.name")
+private val COUNT: AttributeKey<Long> = AttributeKey.longKey("messaging.batch.message_count")
+private val ERROR = stringKey("error.type")
+private val WORK = stringKey("jpgmq.cleanup.operation")
 
-    private fun instruments(): Instruments? = safe {
-        val api = GlobalOpenTelemetry.getOrNoop()
-        if (api === OpenTelemetry.noop()) return@safe null
-        cached?.takeIf { it.api === api } ?: synchronized(this) {
-            cached?.takeIf { it.api === api } ?: Instruments(api).also { cached = it }
-        }
+internal enum class Call(val type: String) {
+    PUBLISH("send"), PUBLISH_IN_TRANSACTION("send"), SEND("send"), POLL("receive"), COMMIT("settle");
+
+    val label = name.lowercase()
+}
+
+private enum class Gauge(val label: String, val unit: String, val description: String) {
+    LAG("jpgmq.consumer.lag", "{message}", "Offsets between the next delivery and the head, as of the last read."),
+    PARTITIONS("jpgmq.consumer.partitions", "{partition}", "Partitions assigned to the consumers of this process."),
+    WAITING("jpgmq.send.buffer.messages", "{message}", "Messages accepted by send and not stored yet."),
+    WAITING_BYTES("jpgmq.send.buffer.size", "By", "What these messages take from bufferMemory."),
+    OVERDUE("jpgmq.cleanup.overdue_topics", "{topic}", "Topics whose cleanup is overdue or failing, as of the last report."),
+}
+
+private fun errorType(error: Throwable): String = when (error) {
+    is PublicationException -> error.outcome.name.lowercase()
+    is PublishInterruptedException -> "not_committed"
+    is CommitException -> error.outcome.name.lowercase()
+    is ExpiredMessagesException -> "messages_expired"
+    is DataLossException -> "data_loss"
+    is SQLException -> errorType(error.sqlState)
+    else -> "_OTHER"
+}
+
+private fun errorType(state: String?) = when (state) {
+    "57014" -> "timeout"
+    "42501" -> "permission_denied"
+    else -> "database"
+}
+
+private fun labels(vararg pairs: Pair<AttributeKey<String>, String?>): Attributes =
+    Attributes.builder().also { for ((key, value) in pairs) if (value != null) it.put(key, value) }.build()
+
+private val seconds = listOf(0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0)
+internal const val MAX_LINKS = 128
+private val reportNanos = MINUTES.toNanos(5)
+
+private val warned = AtomicBoolean()
+
+// Nothing a provider throws may reach messaging. Errors of the JVM itself pass.
+private inline fun <T> guarded(action: () -> T): T? = try { action() } catch (error: Throwable) {
+    if (error is VirtualMachineError) throw error
+    if (warned.compareAndSet(false, true)) warning(Telemetry::class.java, "OpenTelemetry failed. Messaging continues.", error)
+    null
+}
+
+// Guard provider calls separately. Never catch or retry the work itself.
+internal inline fun <T> Context?.during(work: () -> T): T {
+    if (this == null) return work()
+    val scope = guarded { makeCurrent() }
+    try { return work() } finally { guarded { scope?.close() } }
+}
+
+// Schedule long-lived work outside any request, even if an agent wraps the task.
+internal inline fun <T> detached(start: () -> T): T = guarded { Context.root() }.during(start)
+
+/** Where a message sent through the buffer came from. [headers] is null if there is nothing to add. */
+internal class Origin(val context: SpanContext, val headers: TraceHeaders?)
+
+/** What waits in the send buffer for one topic. Written under the publisher's lock, read without. */
+internal class Waiting(val attributes: Attributes) {
+    @Volatile var messages = 0L
+        private set
+    @Volatile var bytes = 0L
+        private set
+
+    fun add(count: Int, charge: Long) {
+        messages += count
+        bytes += charge
+    }
+}
+
+/** What one open handle tells. Null without an instance, so that nothing is spent. */
+internal class Telemetry private constructor(private val api: OpenTelemetry, private val group: String?) : AutoCloseable {
+    private val tracer = guarded { api.tracerBuilder(SCOPE).also { t -> version?.let(t::setInstrumentationVersion) }.build() }
+    private val propagator = guarded { api.propagators.textMapPropagator }
+    private val meter = guarded { api.meterBuilder(SCOPE).also { m -> version?.let(m::setInstrumentationVersion) }.build() }
+    private val duration = histogram("messaging.client.operation.duration",
+        "Duration of messaging operation initiated by a producer or consumer client.")
+    private val waited = histogram("jpgmq.send.buffer.duration", "Time the oldest message of a batch waited in the send buffer.")
+    private val cleaning = histogram("jpgmq.cleanup.duration", "Duration of one step of the cleanup worker.")
+    private val sentMessages = counter("messaging.client.sent.messages", "Number of messages stored by publish and send.")
+    private val consumedMessages = counter("messaging.client.consumed.messages", "Number of messages that were delivered to the application.")
+    private val cleanedMessages = counter("jpgmq.cleanup.messages", "Number of messages folded, expired or emptied by cleanup.")
+
+    private fun histogram(name: String, description: String): DoubleHistogram? = guarded {
+        meter?.histogramBuilder(name)?.setUnit("s")?.setDescription(description)
+            ?.setExplicitBucketBoundariesAdvice(seconds)?.build()
     }
 
-    fun <T> measure(name: String, topic: Topic? = null, group: String? = null, kind: SpanKind = SpanKind.INTERNAL, root: Boolean = false,
-                    action: (Observation?) -> T): T {
-        val instruments = instruments()
-        val observation = safe { instruments?.start(name, topic, group, kind, root) }
-        var error: Throwable? = null
-        try { return action(observation) }
-        catch (failure: Throwable) { error = failure; throw failure }
-        finally { safe { observation?.finish(error) } }
+    private fun counter(name: String, description: String): LongCounter? = guarded {
+        meter?.counterBuilder(name)?.setUnit("{message}")?.setDescription(description)?.build()
     }
 
-    fun captured(record: PublishRecord): PublishRecord = safe {
-        propagate(record, Context.current())
-    } ?: record
+    // Publishing
 
-    // Root async batches inject only traceparent: fixed size can be reserved at admission.
-    // This keeps byte backpressure exact without starting a span per queued record.
-    fun rootBytes(record: PublishRecord): Long = safe {
-        if (traceContext(record.headers).isValid) 0L else 8L + "jpgmq.otel.traceparent".length + 55
-    } ?: 0L
-
-    fun propagate(record: PublishRecord, context: Context, traceState: Boolean = true): PublishRecord {
-        if (!Span.fromContext(context).spanContext.isValid || traceContext(record.headers).isValid) return record
-        return safe {
-            val added = ArrayList<Header>(2)
-            W3CTraceContextPropagator.getInstance().inject(context, added) { headers, name, value ->
-                if (traceState || name == "traceparent") headers?.add(Header("jpgmq.otel.$name", value.toByteArray(StandardCharsets.US_ASCII)))
-            }
-            if (added.isEmpty()) record else record.copy(headers = record.headers + added)
-        } ?: record
-    }
-
-    fun buffered(records: Int, bytes: Long, oldestNanos: Long) { safe {
-        instruments()?.let { metrics ->
-            metrics.bufferRecords.record(records.toLong())
-            metrics.bufferBytes.record(bytes)
-            metrics.queueDuration.record((System.nanoTime() - oldestNanos) / 1e9)
-        }
-    } }
-
-    fun backlog(topics: Int) { safe { instruments()?.pendingTopics?.record(topics.toLong()) } }
-    fun assignments(partitions: Int, changed: Int) { safe {
-        instruments()?.let { metrics ->
-            metrics.assigned.record(partitions.toLong())
-            metrics.transfers.add(changed.toLong())
-        }
-    } }
-    fun unattempted(records: Int) { safe { instruments()?.unattempted?.add(records.toLong()) } }
-    fun maintenanceFailure(error: Throwable) { safe {
-        instruments()?.maintenanceErrors?.add(1, Attributes.builder().put("error.type", errorType(error)).build())
-    } }
-
-    private val getter = object : TextMapGetter<List<Header>> {
-        override fun get(carrier: List<Header>?, key: String): String? {
-            val value = carrier?.lastOrNull { it.name == "jpgmq.otel.$key" }?.value ?: return null
-            if (value.size > 512 || value.any { it < 0 || it > 127 }) return null
-            return String(value, StandardCharsets.US_ASCII)
-        }
-    }
-
-    private fun traceContext(headers: List<Header>) = Span.fromContext(
-        W3CTraceContextPropagator.getInstance().extract(Context.root(), headers, getter),
-    ).spanContext
-
-    private fun errorType(error: Throwable): String = when (error) {
-        is PublicationException -> "publication_${error.outcome.name.lowercase()}"
-        is ConsumerCommitException -> "commit_${error.outcome.name.lowercase()}"
-        is OwnershipLostException, is StaleOwnershipException, is MaintenanceOwnershipLost -> "ownership_lost"
-        is RetentionGapException -> "retention_gap"
-        is DeletionHistoryGapException -> "deletion_history_gap"
-        is BootstrapExpiredException -> "bootstrap_expired"
-        is CancellationException, is InterruptedException -> "cancelled"
-        is SQLException -> "database"
-        is IllegalArgumentException, is IllegalStateException, is ArithmeticException -> "invalid_operation"
-        else -> "internal"
-    }
-
-    private inline fun <T> safe(action: () -> T): T? = try { action() } catch (error: Exception) {
-        if (warned.compareAndSet(false, true)) {
-            try { org.slf4j.LoggerFactory.getLogger(Telemetry::class.java).warn("OpenTelemetry failed; messaging continues.", error) }
-            catch (_: Exception) { }
-        }
-        null
-    }
-
-    internal class Observation private constructor(
-        private val metrics: Instruments,
-        private val name: String,
-        val span: Span,
-        private val scope: Scope?,
+    internal inner class Publication(
+        private val call: Call,
+        private val topic: Topic,
+        private val messages: Int,
+        private val span: Span?,
+        private val started: Long,
+        private val storeTrace: Boolean = false,
     ) {
-        private val started = System.nanoTime()
-        private var links: MutableSet<SpanContext>? = null
-        var records: Int = 0
-        var bytes: Long = 0
-        var work: Long = 0
+        val context = guarded { span?.let { Context.current().with(it) } }
 
-        fun propagate(record: PublishRecord, traceState: Boolean): PublishRecord = safe {
-            Telemetry.propagate(record, Context.current().with(span), traceState)
-        } ?: record
-
-        fun link(headers: List<Header>) { safe {
-            if (span.isRecording && (links?.size ?: 0) < 128) {
-                val origin = traceContext(headers)
-                val own = span.spanContext
-                if (origin.isValid && (origin.traceId != own.traceId || origin.spanId != own.spanId)) {
-                    val seen = links ?: HashSet<SpanContext>().also { links = it }
-                    if (seen.add(origin)) span.addLink(origin)
+        /** Before admission. A message or call that is full without the headers goes without them. */
+        fun trace(records: List<PublishRecord>, messages: List<Message>) {
+            guarded {
+                if (span == null || !span.spanContext.isSampled) return
+                val headers = if (storeTrace) context?.let(::headers) else null
+                val links = HashSet<SpanContext>()
+                var room = MAX_CALL_BYTES - messages.sumOf { it.bytes }
+                for ((index, record) in records.withIndex()) {
+                    val own = origin(record.headers)
+                    if (own != null) {
+                        if (links.size < MAX_LINKS && links.add(own)) span.addLink(own)
+                    } else if (headers != null) room -= messages[index].attach(headers, room)
                 }
             }
-        } }
-
-        fun received(delivered: List<ConsumerRecord>, encodedBytes: Long) {
-            records = delivered.size
-            bytes = encodedBytes
-            if (safe { span.isRecording } == true) delivered.forEach { link(it.headers) }
         }
 
         fun finish(error: Throwable?) {
-            // End/restore context even if a user provider throws while recording a metric.
-            try { safe {
-                val attributes = Attributes.builder().put("messaging.system.name", "jpgmq")
-                    .put("messaging.operation.name", name).put("messaging.operation.type", operationType(name))
-                if (error != null) {
-                    val type = errorType(error)
-                    attributes.put("error.type", type)
-                    safe { span.setStatus(StatusCode.ERROR); span.setAttribute("error.type", type) }
+            val type = error?.let(::errorType)
+            end(span, type)
+            record(call, topic, type, System.nanoTime() - started)
+            // Only the application knows whether its transaction committed.
+            if (type == null && call != Call.PUBLISH_IN_TRANSACTION) guarded {
+                sentMessages?.add(messages.toLong(), labels(SYSTEM to SCOPE, OPERATION to call.label, DESTINATION to topic.config.name))
+            }
+        }
+    }
+
+    fun publishing(call: Call, records: List<PublishRecord>, single: Boolean, storeTrace: Boolean): Publication? {
+        val started = System.nanoTime()
+        val topic = guarded { records.firstOrNull()?.topic } ?: return null
+        val own = storeTrace && guarded { records.any { origin(it.headers) == null } } == true
+        val kind = if (own) SpanKind.PRODUCER else SpanKind.CLIENT
+        val span = guarded { span(call, topic, kind, if (single) null else records.size)?.startSpan() }
+        return Publication(call, topic, records.size, span, started, own)
+    }
+
+    /** On the caller's thread at the call. A sender thread may carry somebody else's context. */
+    fun origin(record: PublishRecord, storeTrace: Boolean): Origin? = guarded {
+        origin(record.headers)?.let { return Origin(it, null) }
+        val context = Context.current()
+        val current = Span.fromContext(context).spanContext
+        if (current.isValid && current.isSampled) Origin(current, if (storeTrace) headers(context) else null) else null
+    }
+
+    private val buffers = ConcurrentHashMap<Topic, Waiting>()
+
+    fun waiting(topic: Topic): Waiting = buffers.computeIfAbsent(topic) { Waiting(labels(DESTINATION to it.config.name)) }
+
+    /** The batch belongs to all its callers and to none, so it starts a trace of its own. */
+    fun sending(batch: SendBatch): Publication {
+        val started = System.nanoTime()
+        guarded { waited?.record((started - batch.started) / 1e9, labels(DESTINATION to batch.topic.config.name)) }
+        val span = guarded {
+            span(Call.SEND, batch.topic, SpanKind.CLIENT, batch.messages.size)?.setNoParent()
+                ?.also { batch.origins?.forEach(it::addLink) }?.startSpan()
+        }
+        return Publication(Call.SEND, batch.topic, batch.messages.size, span, started)
+    }
+
+    /** The message never entered the buffer. */
+    fun refused(topic: Topic, started: Long, error: Throwable) =
+        record(Call.SEND, topic, if (error.cause is TimeoutException) "buffer_full" else errorType(error), System.nanoTime() - started)
+
+    private fun headers(context: Context): TraceHeaders? {
+        val added = ArrayList<Header>(2)
+        propagator?.inject(context, added) { to, name, value -> to?.add(Header(name, value.toByteArray())) }
+        return encodeHeaders(added, MAX_CALL_BYTES)?.let(::TraceHeaders)
+    }
+
+    private fun origin(headers: List<Header>): SpanContext? = if (headers.isEmpty()) null else
+        propagator?.extract(Context.root(), headers, HeaderGetter)?.let { Span.fromContext(it).spanContext }?.takeIf { it.isValid }
+
+    // Consuming
+
+    private class Assigned(val attributes: Attributes, val partitions: Int, val lag: Long)
+    private class Poll(val at: Long, val assigned: List<Assigned>)
+    @Volatile private var poll: Poll? = null
+    private lateinit var clock: () -> Long
+    private var interval = 0L
+    private var topics = emptyMap<Topic, Attributes>()
+    private var only: Topic? = null
+
+    fun subscribed(to: List<Topic>, interval: Long, clock: () -> Long) {
+        this.clock = clock
+        this.interval = interval
+        topics = to.associateWith { labels(DESTINATION to it.config.name, GROUP to group) }
+        only = to.singleOrNull()
+    }
+
+    // Follow the same attempts as the heartbeat deadline, including local drains.
+    // A new attempt must not revive a lost assignment while the database blocks.
+    fun polling() {
+        val now = clock()
+        val previous = poll
+        poll = Poll(now, if (previous != null && now - previous.at < interval) previous.assigned else emptyList())
+    }
+
+    /** A picture for the metric reader, which must never wait for a poll. */
+    fun positions(positions: Map<TopicPartition, Cursor>) {
+        val partitions = HashMap<Topic, Int>()
+        val lags = HashMap<Topic, Long>()
+        for ((p, cursor) in positions) {
+            partitions.merge(p.topic, 1, Int::plus)
+            lags.merge(p.topic, maxOf(0, cursor.head - cursor.delivered), Long::plus)
+        }
+        val at = poll?.at ?: return
+        poll = Poll(at, topics.map { (topic, attributes) -> Assigned(attributes, partitions[topic] ?: 0, lags[topic] ?: 0) })
+    }
+
+    fun current(): Context? = guarded { Context.current() }
+
+    fun polled(records: List<ConsumerRecord>, nanos: Long) {
+        // One read covers all topics, so only a single subscription can name one.
+        record(Call.POLL, only, null, nanos)
+        if (records.isEmpty()) return
+        val counts = only?.let { mapOf(it to records.size) } ?: records.groupingBy { it.topic }.eachCount()
+        for ((topic, count) in counts) guarded {
+            consumedMessages?.add(count.toLong(),
+                labels(SYSTEM to SCOPE, OPERATION to Call.POLL.label, DESTINATION to topic.config.name, GROUP to group))
+        }
+        past(Call.POLL, counts.keys.singleOrNull(), records.size, nanos, null) { span ->
+            val links = HashSet<SpanContext>()
+            var previous: String? = null
+            for (record in records) {
+                // Compare before decoding. Messages of one call often share a trace.
+                if (record.encodedHeaders == previous) continue
+                previous = record.encodedHeaders
+                val origin = origin(record.headers) ?: continue
+                if (links.add(origin)) span.addLink(origin)
+                if (links.size == MAX_LINKS) break
+            }
+        }
+    }
+
+    fun failed(call: Call, nanos: Long, error: Throwable) = record(call, only, errorType(error), nanos)
+
+    // A plain commit can turn out to be a no-op. Start only once there is
+    // something to save, but include the wait for the worker in its duration.
+    inner class Settlement(private val batch: ConsumerBatch?) {
+        private val started = System.nanoTime()
+        private val at = Instant.now().let { it.epochSecond * 1_000_000_000 + it.nano }
+        private var active: Span? = null
+
+        fun start(): Context? = guarded {
+            val topic = only ?: batch?.ends?.keys?.mapTo(HashSet()) { it.topic }?.singleOrNull()
+            active = span(Call.COMMIT, topic, SpanKind.CLIENT, batch?.size)?.setStartTimestamp(at, NANOSECONDS)?.startSpan()
+            active?.let { Context.current().with(it) }
+        }
+
+        fun finish(error: Throwable?) {
+            if (error != null && active == null) start()
+            val nanos = System.nanoTime() - started
+            val type = error?.let(::errorType)
+            record(Call.COMMIT, only, type, nanos)
+            end(active, type, at + nanos)
+        }
+    }
+
+    // Create the span when it is over: only now is it clear that there is
+    // something to tell. It ends now and lasts as long as the metric says.
+    private inline fun past(call: Call, topic: Topic?, count: Int?, nanos: Long, error: String?, fill: (Span) -> Unit) {
+        val now = Instant.now().let { it.epochSecond * 1_000_000_000 + it.nano }
+        val span = guarded {
+            span(call, topic, SpanKind.CLIENT, count)?.setStartTimestamp(now - nanos, NANOSECONDS)?.startSpan()
+        } ?: return
+        guarded { if (span.isRecording) fill(span) }
+        end(span, error, now)
+    }
+
+    // Cleanup
+
+    private class Report(val topics: Int, val at: Long)
+    @Volatile private var report: Report? = null
+
+    fun cleaned(step: CleanupPass, nanos: Long) {
+        val done = step.done?.split(' ')
+        val topic = done?.get(2)
+        val error = when {
+            step.failure != null -> errorType(step.failure.take(5))
+            done?.get(1) == "blocked" -> "blocked"
+            else -> null
+        }
+        step(done?.get(0) ?: "look", topic, error, nanos)
+        val messages = done?.get(1)?.toLongOrNull() ?: 0
+        if (messages > 0) guarded { cleanedMessages?.add(messages, labels(WORK to done!![0], DESTINATION to topic)) }
+    }
+
+    fun cleanupFailed(error: Throwable, nanos: Long) = step("attempt", null, errorType(error), nanos)
+
+    /** The next report anywhere in the database is due in five minutes. Then this one is old. */
+    fun reported(topics: Int?, error: Throwable?, nanos: Long, now: Long = System.nanoTime()) {
+        step("report", null, error?.let(::errorType), nanos)
+        if (topics != null) report = Report(topics, now)
+    }
+
+    private fun step(kind: String, topic: String?, error: String?, nanos: Long) {
+        guarded { cleaning?.record(nanos / 1e9, labels(WORK to kind, DESTINATION to topic, ERROR to error)) }
+    }
+
+    // Common
+
+    private fun span(call: Call, topic: Topic?, kind: SpanKind, count: Int?) =
+        tracer?.spanBuilder(if (topic == null) call.label else "${call.label} ${topic.config.name}")?.setSpanKind(kind)
+            ?.setAllAttributes(attributes(call, topic, null))
+            ?.also { if (count != null) it.setAttribute(COUNT, count.toLong()) }
+
+    private fun end(span: Span?, error: String?, at: Long? = null) {
+        if (span == null) return
+        if (error != null) {
+            guarded { span.setStatus(StatusCode.ERROR) }
+            guarded { span.setAttribute(ERROR, error) }
+        }
+        guarded { if (at == null) span.end() else span.end(at, NANOSECONDS) }
+    }
+
+    private fun record(call: Call, topic: Topic?, error: String?, nanos: Long) {
+        guarded { duration?.record(nanos / 1e9, attributes(call, topic, error)) }
+    }
+
+    private fun attributes(call: Call, topic: Topic?, error: String?) = labels(SYSTEM to SCOPE, OPERATION to call.label,
+        TYPE to call.type, DESTINATION to topic?.config?.name, GROUP to group, ERROR to error)
+
+    private fun read(ages: MutableMap<Attributes, Long>, add: (Gauge, Attributes, Long) -> Unit) {
+        poll?.let { last ->
+            val age = clock() - last.at
+            for (attributes in topics.values) ages.merge(attributes, age, ::maxOf)
+            if (age < interval) for (topic in last.assigned) {
+                add(Gauge.PARTITIONS, topic.attributes, topic.partitions.toLong())
+                if (topic.partitions > 0) add(Gauge.LAG, topic.attributes, topic.lag)
+            }
+        }
+        for (topic in buffers.values) {
+            add(Gauge.WAITING, topic.attributes, topic.messages)
+            add(Gauge.WAITING_BYTES, topic.attributes, topic.bytes)
+        }
+        report?.let { if (System.nanoTime() - it.at < reportNanos) add(Gauge.OVERDUE, Attributes.empty(), it.topics.toLong()) }
+    }
+
+    /** The gauges of this handle end here, even if the handle needs longer to close. */
+    override fun close() {
+        synchronized(gauges) {
+            val shared = gauges[api] ?: return
+            shared.leave(this)
+            if (shared.handles.isEmpty()) gauges.remove(api)
+        }
+    }
+
+    // Several handles can have the same topic and group, and of two gauges with
+    // the same attributes only the last would count. So add them up in one
+    // callback per instance. It runs on a thread of the metric reader and takes
+    // no lock. Handles are held weakly, because an abandoned one is never closed.
+    private class Gauges(private val meter: Meter?) {
+        val handles = CopyOnWriteArrayList<WeakReference<Telemetry>>()
+        private var callback: AutoCloseable? = null
+
+        fun join(handle: Telemetry) {
+            handles.removeIf { it.refersTo(null) }
+            handles.add(WeakReference(handle))
+            if (callback == null) callback = guarded {
+                val observers = Gauge.entries.map {
+                    meter!!.gaugeBuilder(it.label).ofLongs().setUnit(it.unit).setDescription(it.description).buildObserver()
                 }
-                val attrs = attributes.build()
-                safe { span.setAttribute("messaging.batch.message_count", records.toLong()) }
-                val duration = if (name == "publish" || name == "poll" || name == "commit") metrics.duration else metrics.activityDuration
-                duration.record((System.nanoTime() - started) / 1e9, attrs)
-                if (name == "publish" || name == "poll" || name == "commit") metrics.batches.record(records.toLong(), attrs)
-                if (name == "publish" || name == "poll" || name == "compact") metrics.bytes.record(bytes, attrs)
-                if (error != null) metrics.errors.add(1, attrs)
-                val committed = error == null || error is PublicationException && error.outcome == PublicationOutcome.COMMITTED
-                if (name == "publish" && committed) metrics.sent.add(records.toLong(), attrs)
-                if (name == "poll" && error == null) metrics.consumed.add(records.toLong(), attrs)
-                if (work != 0L) metrics.work.add(work, attrs)
-            } } finally {
-                try { safe { scope?.close() } } finally { safe { span.end() } }
+                val age = meter!!.gaugeBuilder("jpgmq.consumer.last_poll").setUnit("s")
+                    .setDescription("Longest time since a consumer last polled.").buildObserver()
+                meter.batchCallback({ guarded { observe(observers, age) } }, age, *observers.toTypedArray())
             }
         }
 
-        companion object {
-            fun start(metrics: Instruments, name: String, topic: Topic?, group: String?, kind: SpanKind, root: Boolean): Observation {
-                val builder = metrics.tracer.spanBuilder("$name${topic?.let { " ${it.config.name}" } ?: ""}")
-                    .setSpanKind(kind).setAttribute("messaging.system.name", "jpgmq")
-                    .setAttribute("messaging.operation.name", name).setAttribute("messaging.operation.type", operationType(name))
-                if (root) builder.setNoParent()
-                if (topic != null) builder.setAttribute("messaging.destination.name", topic.config.name)
-                if (group != null) builder.setAttribute("messaging.consumer.group.name", group)
-                val span = builder.startSpan()
-                val scope = safe { span.makeCurrent() }
-                return Observation(metrics, name, span, scope)
+        fun leave(handle: Telemetry) {
+            handles.removeIf { it.refersTo(handle) || it.refersTo(null) }
+            if (handles.isEmpty()) {
+                guarded { callback?.close() }
+                callback = null
             }
+        }
+
+        private fun observe(observers: List<ObservableLongMeasurement>, age: ObservableDoubleMeasurement) {
+            val ages = LinkedHashMap<Attributes, Long>()
+            val sums = LinkedHashMap<Pair<Gauge, Attributes>, Long>()
+            for (handle in handles) handle.get()?.read(ages) { gauge, attributes, value ->
+                sums.merge(gauge to attributes, value, Long::plus)
+            }
+            for ((attributes, nanos) in ages) guarded { age.record(nanos / 1e9, attributes) }
+            for ((key, value) in sums) guarded { observers[key.first.ordinal].record(value, key.second) }
         }
     }
 
-    private fun operationType(name: String): String = when (name) {
-        "publish" -> "send"
-        "poll" -> "receive"
-        "commit" -> "settle"
-        else -> name
-    }
+    companion object {
+        private val version: String? = Telemetry::class.java.`package`?.implementationVersion
+        private val gauges = IdentityHashMap<OpenTelemetry, Gauges>()
 
-    internal class Instruments(val api: OpenTelemetry) {
-        val tracer = api.getTracer("jpgmq", "0.1.0")
-        private val meter = api.getMeter("jpgmq")
-        val duration: DoubleHistogram = seconds("messaging.client.operation.duration")
-        val activityDuration: DoubleHistogram = seconds("jpgmq.operation.duration")
-        val batches: LongHistogram = meter.histogramBuilder("jpgmq.batch.records").ofLongs().setUnit("{record}").build()
-        val bytes: LongHistogram = meter.histogramBuilder("jpgmq.batch.bytes").ofLongs().setUnit("By").build()
-        val errors: LongCounter = meter.counterBuilder("jpgmq.operation.errors").build()
-        val sent: LongCounter = meter.counterBuilder("messaging.client.sent.messages").setUnit("{message}").build()
-        val consumed: LongCounter = meter.counterBuilder("messaging.client.consumed.messages").setUnit("{message}").build()
-        val work: LongCounter = meter.counterBuilder("jpgmq.maintenance.work").build()
-        val bufferRecords: LongHistogram = meter.histogramBuilder("jpgmq.producer.batch.records").ofLongs().build()
-        val bufferBytes: LongHistogram = meter.histogramBuilder("jpgmq.producer.batch.bytes").ofLongs().setUnit("By").build()
-        val queueDuration: DoubleHistogram = seconds("jpgmq.producer.queue.duration")
-        val pendingTopics: LongHistogram = meter.histogramBuilder("jpgmq.maintenance.pending_topics").ofLongs().build()
-        val maintenanceErrors: LongCounter = meter.counterBuilder("jpgmq.maintenance.failures").build()
-        val assigned: LongHistogram = meter.histogramBuilder("jpgmq.group.assigned_partitions").ofLongs().build()
-        val transfers: LongCounter = meter.counterBuilder("jpgmq.group.assignment_changes").build()
-        val unattempted: LongCounter = meter.counterBuilder("jpgmq.producer.unattempted.messages").build()
-
-        private fun seconds(name: String): DoubleHistogram = meter.histogramBuilder(name).setUnit("s")
-            .setExplicitBucketBoundariesAdvice(durationBuckets).build()
-
-        fun start(name: String, topic: Topic?, group: String?, kind: SpanKind, root: Boolean) = Observation.start(this, name, topic, group, kind, root)
+        /** The given instance or the global one. Never [GlobalOpenTelemetry.get], which would keep the application from setting its own. */
+        fun open(given: OpenTelemetry?, group: String? = null): Telemetry? {
+            val api = guarded { given ?: GlobalOpenTelemetry.getOrNoop() } ?: return null
+            if (api === OpenTelemetry.noop()) return null
+            return Telemetry(api, group).also {
+                synchronized(gauges) { gauges.getOrPut(api) { Gauges(it.meter) }.join(it) }
+            }
+        }
     }
 }

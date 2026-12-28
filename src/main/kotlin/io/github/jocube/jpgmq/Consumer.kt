@@ -1,487 +1,587 @@
 package io.github.jocube.jpgmq
 
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.locks.ReentrantLock
 import javax.sql.DataSource
-import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.concurrent.withLock
 
-// Poll/commit are single-caller operations. Close may be called from another thread.
-public class Consumer private constructor(
+/**
+ * Use one thread at a time and set finite pool and driver timeouts. Only [wakeup] and [close] may overlap
+ * another call or run after close. Other calls in those states throw [IllegalStateException].
+ * A [ConsumerRebalanceListener] may inspect, query offsets, pause, resume, commit or seek on its calling thread.
+ * Position and lag queries for unassigned partitions throw [IllegalArgumentException].
+ */
+public class Consumer(
     private val dataSource: DataSource,
-    private val topic: Topic,
-    group: GroupConfig,
-    scope: CoroutineScope?,
-    private val bootstrapMode: BootstrapMode,
-    private val processingTimeout: Duration,
+    private val config: ConsumerConfig,
 ) : AutoCloseable {
-    public constructor(
-        dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
-        processingTimeout: Duration = Duration.ofMinutes(5),
-    ) : this(dataSource, topic, group, scope, BootstrapMode.CONTINUE, processingTimeout)
+    private val telemetry = Telemetry.open(config.openTelemetry, config.groupId)
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private val worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-consumer").factory())
+    private val heartbeats = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).name("jpgmq-heartbeat").factory())
+    private var maintenance: CleanupRegistry.Handle? = null
+    private var subscription: Consumption? = null
+    private val admission = Admission()
+    private var wake = false
+    private var reading: CompletableFuture<Unit>? = null
+    private val maxPause = minOf(config.fetchMaxWait.toNanos(), config.maxPollInterval.toNanos() / 3)
+    private val initialPause = minOf(10_000_000L, maxPause)
+    private var backoff = initialPause
 
-    public companion object {
-        /** Starts a new rebuild from empty application state; all group partitions must be inactive. */
-        public fun bootstrap(
-            dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
-            processingTimeout: Duration = Duration.ofMinutes(5),
-        ): Consumer = Consumer(dataSource, topic, group, scope, BootstrapMode.START, processingTimeout)
+    private enum class Phase { NEW, OPEN, CLOSING, STOPPING, LEAVING }
+    private enum class Callback { NONE, LISTENER, NESTED }
 
-        /** Caller confirms materialized state is available and coordinates its writes across assigned owners. */
-        public fun resumeBootstrap(
-            dataSource: DataSource, topic: Topic, group: GroupConfig, scope: CoroutineScope? = null,
-            processingTimeout: Duration = Duration.ofMinutes(5),
-        ): Consumer = Consumer(dataSource, topic, group, scope, BootstrapMode.RESUME, processingTimeout)
+    // Protected by lock; phase is volatile for telemetry's unlocked close check.
+    private class Admission {
+        @Volatile var phase: Phase = Phase.NEW
+            private set
+        var owner: Thread? = null
+            private set
+        var callback: Callback = Callback.NONE
+        var leaving: CompletableFuture<Unit>? = null
+            private set
+
+        val isClosing: Boolean get() = phase >= Phase.CLOSING
+        val isLeaving: Boolean get() = phase >= Phase.LEAVING
+
+        fun open() {
+            check(!isClosing) { "Consumer closed." }
+            check(phase == Phase.NEW) { "Already subscribed." }
+            phase = Phase.OPEN
+        }
+
+        fun enter(current: Thread, nested: Boolean): Boolean {
+            if (owner === current && callback == Callback.LISTENER) {
+                check(nested) { "Cannot poll, subscribe or close inside a rebalance callback." }
+                callback = Callback.NESTED
+                return true
+            }
+            check(!isClosing) { "Consumer closed." }
+            check(owner == null) { "Concurrent consumer use. Only wakeup and close can run during another call." }
+            owner = current
+            return false
+        }
+
+        fun exit(nested: Boolean): Boolean {
+            if (nested) {
+                callback = Callback.LISTENER
+                return false
+            }
+            owner = null
+            return shouldStartLeave()
+        }
+
+        fun beginClose(current: Thread) {
+            check(owner !== current) { "Cannot close inside a consumer call or rebalance callback." }
+            if (phase < Phase.CLOSING) phase = Phase.CLOSING
+        }
+
+        fun beginCloseCallbacks(current: Thread): Boolean {
+            if (isLeaving) return false
+            owner = current
+            return true
+        }
+
+        fun endCloseCallbacks() {
+            owner = null
+        }
+
+        fun beginStopping(): Boolean {
+            if (phase < Phase.STOPPING) phase = Phase.STOPPING
+            return shouldStartLeave()
+        }
+
+        fun markLeaving(future: CompletableFuture<Unit>) {
+            leaving = future
+            phase = Phase.LEAVING
+        }
+
+        private fun shouldStartLeave(): Boolean = phase == Phase.STOPPING && owner == null
     }
 
-    private val processingTimeoutNanos = processingTimeout.let {
-        require(it >= Duration.ofMillis(1) && it <= Duration.ofNanos(Long.MAX_VALUE)) {
-            "Processing timeout must be between 1 ms and Long.MAX_VALUE nanoseconds."
-        }
-        it.toNanos()
-    }
-    private val lifecycle = SupervisorJob(scope?.coroutineContext?.get(Job))
-    private val maintenanceScope = CoroutineScope((scope?.coroutineContext ?: EmptyCoroutineContext) + Dispatchers.IO + lifecycle)
-    private val closed = AtomicBoolean()
-    private val failed = AtomicReference<Throwable?>()
-    private val wakeup = Semaphore(0)
-    private val operation = ReentrantLock()
-    private val connections = ConcurrentHashMap.newKeySet<Connection>()
-    private val origin = Any()
-    private val membership: GroupMember
-    private val definition: ConsumerGroup
-    private val maintenance: Job
-    private var assigned: Map<Int, Long> = emptyMap()
-    @Volatile private var poller: PartitionPoller? = null
-    private var pending: ConsumerBatch? = null
-    private var idle = false
-    @Volatile private var processingStarted: Long? = null
+    /** Subscribe once. The first poll joins the group. */
+    public fun subscribe(topic: Topic): Unit = subscribe(listOf(topic))
 
-    public val memberId: UUID get() = membership.id
-    public val failure: Throwable? get() = failed.get()
+    /** Subscribe with synchronous assignment callbacks on poll and close. */
+    public fun subscribe(topic: Topic, listener: ConsumerRebalanceListener): Unit = subscribe(listOf(topic), listener)
 
-    init {
-        lifecycle.ensureActive()
-        var registration: Pair<ConsumerGroup, GroupMember>? = null
-        try {
-            val joined = transaction { connection ->
-                validateTopic(connection)
-                val created = ConsumerGroups.create(connection, topic, group)
-                if (bootstrapMode == BootstrapMode.START) GroupProgress.beginBootstrap(connection, created)
-                val member = ConsumerGroups.join(connection, created)
-                val progress = GroupProgress.bootstrapProgress(connection, created.id)
-                if (bootstrapMode == BootstrapMode.CONTINUE) {
-                    val expired = progress.filterValues { it.expired }.keys
-                    if (expired.isNotEmpty()) throw BootstrapExpiredException(created.config.name, expired)
-                    check(progress.values.none { !it.complete }) { "Bootstrap is unfinished; recover materialized state and use resumeBootstrap, or stop members and start a new bootstrap from empty state." }
-                } else {
-                    require(topic.config.compacted && progress.size == topic.config.partitionCount) { "No complete group bootstrap definition to resume." }
-                    val owned = checkNotNull(ConsumerGroups.lockAssignments(connection, member))
-                    GroupProgress.validateBootstrap(connection, created.id, owned.keys)
-                }
-                (created to member).also { registration = it }
-            }
-            definition = joined.first
-            membership = joined.second
-        } catch (error: Throwable) {
-            lifecycle.cancel()
-            registration?.let { registered ->
-                try { transaction(cleanup = true) { ConsumerGroups.leave(it, registered.second) } }
-                catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
-            }
-            throw error
+    /**
+     * Copy a nonempty set of distinct topics or throw [IllegalArgumentException]. A second subscription throws
+     * [IllegalStateException]. Joining waits for poll.
+     */
+    @JvmOverloads
+    public fun subscribe(topics: Collection<Topic>, listener: ConsumerRebalanceListener? = null): Unit = exclusive {
+        val ordered = topics.sortedBy { it.id }
+        require(ordered.isNotEmpty() && ordered.distinctBy { it.id }.size == ordered.size) {
+            "Subscribe to one or more distinct topics."
         }
-        // Enter the finally block even if the supplied scope is cancelled during construction.
-        maintenance = maintenanceScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val heartbeatNanos = maxOf(1, group.lease.toMillis() / 3) * 1_000_000
-                var heartbeatAt = System.nanoTime()
-                while (isActive) {
-                    delay(maxOf(1, minOf(group.lease.toMillis(), processingTimeout.toMillis()) / 3))
-                    if (operation.tryLock()) {
-                        try { ensureRunning(); checkProcessingDeadline() } finally { operation.unlock() }
-                    } else if (processingStarted?.let { System.nanoTime() - it >= processingTimeoutNanos } == true) {
-                        // A paused foreground call must not keep renewing overdue ownership.
-                        // Its transaction may finish; database lease expiry remains the backstop.
-                        continue
-                    }
-                    // Short processing deadlines need only an in-memory check, not more heartbeats.
-                    if (System.nanoTime() - heartbeatAt < heartbeatNanos) continue
-                    runInterruptible(Dispatchers.IO) {
-                        transaction { connection ->
-                            if (ConsumerGroups.heartbeat(connection, membership) == null) {
-                                throw OwnershipLostException("Consumer membership expired; create a new consumer.")
-                            }
+        lock.withLock {
+            admission.open()
+            val state = Consumption(dataSource, config, ordered, listener, telemetry = telemetry)
+            subscription = state
+            val interval = config.heartbeatInterval
+            val owner = java.lang.ref.WeakReference(state)
+            val timer = heartbeats
+            detached {
+                timer.scheduleWithFixedDelay({
+                    val live = owner.get()
+                    if (live == null) timer.shutdown()
+                    else for (attempt in 1..2) {
+                        if (live.stopping) break
+                        try {
+                            live.heartbeat()
+                            break
+                        } catch (error: Exception) {
+                            if (attempt == 2) warning(Consumer::class.java, "Heartbeat failed twice. Poll will check membership.", error)
                         }
-                        transaction { ConsumerGroups.reconcile(it, definition) }
                     }
-                    heartbeatAt = System.nanoTime()
-                }
-            } catch (_: CancellationException) {
-                // Cancellation is handled by the same cleanup path as explicit close.
-            } catch (error: Throwable) {
-                if (lifecycle.isActive && !closed.get()) rememberFailure(error)
-            } finally {
-                try {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        abortConnections()
-                        try { transaction(cleanup = true) { ConsumerGroups.leave(it, membership) } }
-                        catch (error: Throwable) { rememberFailure(error) }
-                    }
-                } finally {
-                    lifecycle.cancel()
-                    wakeup.release()
-                }
+                }, interval, interval, NANOSECONDS)
             }
+            if (config.automaticCleanup) maintenance = automaticCleanup(dataSource, telemetry = telemetry)
         }
     }
 
-    public fun poll(
-        maxRecords: Int = 256,
-        maxBytes: Long = 1024 * 1024,
-        wait: Duration = Duration.ofMillis(100),
-    ): ConsumerBatch = Telemetry.measure("poll", topic, definition.config.name, io.opentelemetry.api.trace.SpanKind.CLIENT) { observation ->
-        pollBatch(maxRecords, maxBytes, wait).also { observation?.received(it.records, it.bytes) }
-    }
-
-    private fun pollBatch(maxRecords: Int, maxBytes: Long, wait: Duration): ConsumerBatch = foreground {
-        val limits = ReadLimits(maxRecords, maxBytes)
-        require(!wait.isNegative) { "Wait must not be negative." }
-        val waitNanos = wait.toNanos()
-        check(pending == null) { "Commit the outstanding batch before polling again, or close to replay it later." }
+    /**
+     * Deliver up to [ConsumerConfig.Options.maxPollRecords] in partition order. Zero waits for one attempt, a positive
+     * timeout may leave a read running. Throws [InterruptedException] or [WakeupException] on cancellation,
+     * [SQLException] on database errors including [ExpiredMessagesException] and [DataLossException]. Subscribe
+     * first.
+     */
+    @Throws(InterruptedException::class, SQLException::class)
+    public fun poll(timeout: Duration): ConsumerBatch = exclusive {
+        require(!timeout.isNegative) { "Use a nonnegative timeout." }
         val started = System.nanoTime()
-        while (true) {
-            ensureRunning()
-            val batch = try {
-                if (idle && verifiedEmpty()) ConsumerBatch(emptyList(), origin, emptyMap())
-                else transaction { connection -> readBatch(connection, limits) }
-            } catch (_: StaleOwnershipException) {
-                resetPolling()
-                // Membership can expire between assignment discovery and first initialization.
-                try {
-                    transaction { connection ->
-                        if (ConsumerGroups.heartbeat(connection, membership) == null) {
-                            val lost = OwnershipLostException("Consumer membership expired; create a new consumer.")
-                            rememberFailure(lost)
-                            lifecycle.cancel()
-                            throw lost
-                        }
+        val state = subscribed()
+        rested = 0
+        val batch = try { read(state, if (timeout.isZero) null else started + NANOSECONDS.convert(timeout)) } catch (error: Throwable) {
+            if (error !is WakeupException && error !is InterruptedException && !admission.isClosing) {
+                telemetry?.failed(Call.POLL, System.nanoTime() - started - rested, error)
+            }
+            throw error
+        }
+        telemetry?.polled(batch, System.nanoTime() - started - rested)
+        batch
+    }
+
+    private var rested = 0L
+
+    private fun read(state: Consumption, end: Long?): ConsumerBatch {
+        lock.withLock {
+            checkPoll()
+            // An abandoned fetch must finish before the next worker can recheck ownership.
+            reading?.let { if (!awaitRead(it, end)) return emptyBatch() }
+            var batch: ConsumerBatch
+            var previous: Notice? = null
+            do {
+                checkPoll()
+                if (state.canDrain()) return state.handoff()
+                var continuation = false
+                while (true) {
+                    val read = submit { state.fetch(continuation) }
+                    reading = read
+                    if (!awaitRead(read, end)) return emptyBatch()
+                    checkPoll()
+                    val event = state.notice() ?: break
+                    if (previous != null && event <= previous) {
+                        state.snapshot()
+                        return emptyBatch()
                     }
-                } catch (error: Throwable) {
-                    operationalFailure(error)
-                    throw error
+                    notify(state, event)
+                    previous = event
+                    continuation = true
+                    checkPoll()
                 }
-                ConsumerBatch(emptyList(), origin, emptyMap())
-            } catch (error: RetentionGapException) {
-                resetPolling()
-                val failure = error.forGroup(definition.config.name)
-                operationalFailure(failure)
-                throw failure
-            } catch (error: DeletionHistoryGapException) {
-                resetPolling()
-                val failure = error.forGroup(definition.config.name)
-                operationalFailure(failure)
-                throw failure
-            } catch (error: Throwable) {
-                resetPolling()
-                operationalFailure(error)
-                throw error
-            }
-            ensureRunning()
-            idle = batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()
-            if (!idle) {
-                pending = batch
-                processingStarted = System.nanoTime()
-                return@foreground batch
-            }
-            val remaining = waitNanos - (System.nanoTime() - started)
-            if (remaining <= 0) return@foreground batch
-            wakeup.tryAcquire(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
+                batch = state.handoff()
+                if (batch.isNotEmpty() || batch.starts.isNotEmpty() || end == null) {
+                    backoff = initialPause
+                    return batch
+                }
+                val now = System.nanoTime()
+                val left = end - now
+                if (left <= 0) return batch
+                val pause = minOf(left, backoff)
+                backoff = minOf(maxPause, backoff * 2)
+                changed.awaitNanos(pause)
+                rested += System.nanoTime() - now
+                checkPoll()
+            } while (end - System.nanoTime() > 0)
+            return batch
         }
-        @Suppress("UNREACHABLE_CODE")
-        error("Unreachable")
     }
 
-    public fun commit(batch: ConsumerBatch): Unit = Telemetry.measure("commit", topic, definition.config.name, io.opentelemetry.api.trace.SpanKind.CLIENT) { observation ->
-        observation?.records = batch.records.size
-        commitBatch(batch)
+    // The outer call keeps exclusive admission. Only this thread can
+    // enter a nested operation, and that operation cannot itself reenter.
+    private fun notify(state: Consumption, event: Notice, closing: Boolean = false) {
+        admission.callback = Callback.LISTENER
+        lock.unlock()
+        try { state.notify(event, closing) } finally {
+            lock.lock()
+            admission.callback = Callback.NONE
+        }
     }
 
-    private fun commitBatch(batch: ConsumerBatch): Unit = foreground {
-        require(batch.origin === origin) { "Batch belongs to a different consumer." }
-        if (batch.records.isEmpty() && batch.bootstrapCompletions.isEmpty()) return@foreground
-        check(batch.committed || pending === batch) { "Batch is no longer outstanding." }
-        try {
-            transaction(committing = true) { connection ->
-                if (batch.committed) {
-                    GroupProgress.initialize(connection, membership, batch.commits.mapValues { it.value.generation })
-                } else {
-                    GroupProgress.commit(connection, membership, batch.commits, batch.bootstrapCompletions)
-                }
+    private fun Consumption.handoff(): ConsumerBatch = try { deliver() } finally { snapshot() }
+
+    private fun emptyBatch() = ConsumerBatch(emptyList(), Any(), emptyMap())
+
+    private fun awaitRead(read: CompletableFuture<Unit>, end: Long?): Boolean {
+        while (!read.isDone) {
+            checkPoll()
+            if (end == null) changed.await() else {
+                val remaining = end - System.nanoTime()
+                if (remaining <= 0) return false
+                changed.awaitNanos(remaining)
             }
-            acknowledge(batch)
-        } catch (error: StaleOwnershipException) {
-            pending = null
-            resetPolling() // Atomic rejection means even unchanged partitions must replay their uncommitted data.
-            throw OwnershipLostException("Batch ownership was revoked or expired; poll again for current assignments.", error)
-        } catch (error: RetentionGapException) {
-            val failure = error.forGroup(definition.config.name)
-            operationalFailure(failure)
-            throw failure
-        } catch (error: DeletionHistoryGapException) {
-            val failure = error.forGroup(definition.config.name)
-            operationalFailure(failure)
-            throw failure
-        } catch (error: Throwable) {
-            if (error is ConsumerCommitException && error.outcome == ConsumerCommitOutcome.COMMITTED) acknowledge(batch)
-            operationalFailure(error)
+        }
+        reading = null
+        subscribed().applyPauses()
+        try { read.result() } catch (error: Throwable) {
+            subscribed().snapshot()
+            if (error is SQLException && error.sqlState == "42P01") {
+                throw SQLException("${error.diagnostic()} A subscribed topic may have been deleted. Check the subscription.", error.sqlState, error)
+            }
             throw error
         }
+        return true
     }
 
-    /** Durable group-cut status, not proof of local application state. Missing entries were never bootstrapped or were reset. */
-    public fun bootstrapProgress(): Map<Int, BootstrapProgress> = foreground {
-        transaction { java.util.Map.copyOf(GroupProgress.bootstrapProgress(it, definition.id)) }
+    private fun checkPoll() {
+        check(!admission.isClosing) { "Consumer closed." }
+        if (Thread.interrupted()) throw InterruptedException()
+        if (wake) {
+            wake = false
+            throw WakeupException()
+        }
     }
 
-    /** Extends currently owned unfinished partitions for one hour. Heartbeats do not renew bootstrap validity. */
-    public fun renewBootstrap(): Map<Int, Instant> = foreground {
-        try {
-            transaction { connection ->
-                val owned = ConsumerGroups.lockAssignments(connection, membership)
-                    ?: throw StaleOwnershipException(membership)
-                java.util.Map.copyOf(GroupProgress.renewBootstrap(connection, membership, owned))
-            }
-        } catch (error: StaleOwnershipException) {
-            resetPolling()
-            throw OwnershipLostException("Bootstrap membership expired; create a new consumer.", error)
-        } catch (error: Throwable) {
-            operationalFailure(error)
+    /**
+     * Last observed assignment after subscribing, empty before joining. Throws [IllegalStateException] before
+     * [subscribe] or after close. Inspection is local and does not prove continued ownership.
+     */
+    public fun assignment(): Set<TopicPartition> = inspect { view.assignment() }
+
+    /** Local next delivery offset for an assigned partition. */
+    public fun position(partition: TopicPartition): Long = inspect { view.progress(partition).position }
+
+    /** Last observed durable next offset for an assigned partition. */
+    public fun committed(partition: TopicPartition): Long = inspect { view.progress(partition).saved }
+
+    /** Last observed head minus local position for an assigned partition. May include gaps or be negative after a seek. */
+    public fun currentLag(partition: TopicPartition): Long = inspect { view.progress(partition).lag }
+
+    /** Query retained starting offsets without joining or moving. */
+    @Throws(SQLException::class)
+    public fun beginningOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
+        offsets(partitions, Boundary.BEGINNING)
+
+    /** Query exclusive heads without joining or moving. */
+    @Throws(SQLException::class)
+    public fun endOffsets(partitions: Collection<TopicPartition>): Map<TopicPartition, Long> =
+        offsets(partitions, Boundary.END)
+
+    /**
+     * The first retained message stored at or after the given time, or null if there is none.
+     * Uses the database clock. Clock rollback can hide earlier matches.
+     */
+    @Throws(SQLException::class)
+    public fun offsetsForTimes(timestampsToSearch: Map<TopicPartition, Instant>): Map<TopicPartition, OffsetAndTimestamp?> {
+        val wanted = timestampsToSearch.toMap()
+        return look(wanted.keys) { searchTimes(it, wanted) }
+    }
+
+    private fun offsets(partitions: Collection<TopicPartition>, boundary: Boundary): Map<TopicPartition, Long> {
+        val selected = partitions.toSet()
+        return look(selected) { boundary.read(it, selected) }
+    }
+
+    private fun <T> look(partitions: Set<TopicPartition>, read: (Connection) -> Map<TopicPartition, T>): Map<TopicPartition, T> =
+        exclusive(nested = true) {
+            if (partitions.isEmpty()) return@exclusive emptyMap()
+            lateinit var result: Map<TopicPartition, T>
+            lock.withLock {
+                submit { result = TimedSource(dataSource, config.requestTimeout).borrow(read) }
+            }.result()
+            result
+        }
+
+    /** Suspend delivery without giving up ownership. Both pause and [resume] require assigned partitions. */
+    public fun pause(partitions: Collection<TopicPartition>): Unit = changePause(partitions, true)
+    /** Undo [pause] for these partitions. */
+    public fun resume(partitions: Collection<TopicPartition>): Unit = changePause(partitions, false)
+    /** Snapshot of paused partitions. No database access. */
+    public fun paused(): Set<TopicPartition> = inspect { view.paused() }
+
+    private fun changePause(partitions: Collection<TopicPartition>, pause: Boolean): Unit = exclusive(nested = true) {
+        val state = subscribed()
+        require(state.view.assignment().containsAll(partitions)) { "Pause and resume require assigned partitions." }
+        if (reading != null) state.view.deferPause(partitions, pause)
+        else {
+            state.pause(partitions, pause)
+            state.snapshot()
+        }
+    }
+
+    /**
+     * True when [partition] is an assigned compacted partition whose state has been read from the beginning through
+     * the head at the start of that partition and the latest observed compaction point, with every delivered record
+     * acknowledged. New messages may already be waiting. Returns false after an arbitrary seek until [seekToBeginning]
+     * restarts the partition, or while a read error or unresolved commit is pending. Requires a subscription with at
+     * least one compacted topic.
+     */
+    public fun isCaughtUp(partition: TopicPartition): Boolean = inspect { view.caughtUp(partition) }
+
+    /**
+     * True when at least one compacted partition is assigned and every assigned compacted partition satisfies
+     * [isCaughtUp]. Requires a subscription with at least one compacted topic.
+     */
+    public fun isCaughtUp(): Boolean = inspect { view.caughtUp(null) }
+
+    private fun <T> inspect(action: Consumption.() -> T): T = exclusive(nested = true) {
+        subscribed().action()
+    }
+
+    /** Interrupt the current or next poll from any thread. Leaves outstanding database work running. */
+    public fun wakeup(): Unit = lock.withLock {
+        wake = true
+        changed.signalAll()
+    }
+
+    /** Save through all deliveries. A failed or invalidated acknowledgement throws [CommitException]. */
+    @Throws(CommitException::class)
+    public fun commit(): Unit = save(null)
+
+    /**
+     * Save progress through this batch and everything delivered before it, even if this batch is empty. An empty batch
+     * returned because a poll timed out or deferred a rebalance callback carries no progress and does nothing.
+     * [CommitException] reports a rejected or uncertain write.
+     */
+    @Throws(CommitException::class)
+    public fun commit(batch: ConsumerBatch): Unit = save(batch)
+
+    private fun save(batch: ConsumerBatch?) = settle(batch) { operation ->
+        var saved = false
+        write { saved = commit(batch, operation) }
+        saved
+    }
+
+    private inline fun settle(batch: ConsumerBatch?, action: (Telemetry.Settlement?) -> Boolean) {
+        val operation = telemetry?.Settlement(batch)
+        val saved = try { action(operation) } catch (error: Throwable) {
+            operation?.finish(error)
             throw error
         }
+        if (saved) operation?.finish(null)
     }
 
-    private fun readBatch(connection: Connection, limits: ReadLimits): ConsumerBatch {
-        val current = ConsumerGroups.lockAssignments(connection, membership)
-        if (current == null) {
-            val lost = OwnershipLostException("Consumer membership expired; create a new consumer.")
-            rememberFailure(lost)
-            lifecycle.cancel()
-            throw lost
-        }
-        if (current.isEmpty()) {
-            resetPolling()
-            return ConsumerBatch(emptyList(), origin, emptyMap())
-        }
-        if (current != assigned) {
-            val positions = GroupProgress.initialize(connection, membership, current)
-            resetPolling()
-            assigned = current
-            val bootstrap = if (bootstrapMode == BootstrapMode.CONTINUE) emptyMap() else GroupProgress.bootstrapProgress(connection, definition.id)
-            val targets = bootstrap.filter { (partition, status) -> partition in current && !status.complete }.mapValues { it.value.targetOffset }
-            poller = PartitionPoller(dataSource, topic, positions, targets, if (targets.isEmpty()) null else definition.id)
-        } else if (checkNotNull(poller).hasPendingBootstrap) {
-            GroupProgress.validateBootstrap(connection, definition.id, current.keys)
-        }
-        // The group fence and every partition read share this short transaction; no wait occurs here.
-        val result = checkNotNull(poller).poll(connection, limits)
-        val delivered = result.records.mapTo(HashSet()) { it.partition }.apply { addAll(result.bootstrapCompletions) }
-        val commits = delivered.associateWith { partition ->
-            OffsetCommit(current.getValue(partition), result.nextOffsets.getValue(partition))
-        }
-        return ConsumerBatch(result.records, origin, commits, result.bootstrapCompletions, result.bytes)
+    /**
+     * Pass batches in order. Run [block] on this thread and atomically save progress for partitions delivering
+     * records. An empty batch runs the block only if the reader advanced over offsets removed by compaction.
+     * A plain commit of an empty batch could save earlier deliveries without their SQL results.
+     * Follow [ConsumerEffects] for connection use. Block errors roll back and propagate.
+     * After a rollback or [CommitException], discard outstanding batches and poll again.
+     */
+    @Throws(SQLException::class)
+    public fun commit(batch: ConsumerBatch, block: ConsumerEffects): Unit = settle(batch) { operation ->
+        // Check admission and subscription, but never start a worker that cannot offer a connection.
+        if (batch.isEmpty() && batch.starts.isEmpty()) return@settle inspect { false }
+        operation?.start().during { withEffects(block) { action -> effects(batch, action) } }
+        true
     }
 
-    private fun validateTopic(connection: Connection) {
-        connection.prepareStatement("""
-            SELECT 1 FROM jpgmq.topics WHERE id = ? AND name = ? AND partition_count = ?
-                AND compacted = ? AND retention_millis IS NOT DISTINCT FROM ?
-                AND compaction_lag_millis = ? AND tombstone_retention_millis IS NOT DISTINCT FROM ?
-        """.trimIndent()).use { statement ->
-            statement.setLong(1, topic.id)
-            statement.setString(2, topic.config.name)
-            statement.setInt(3, topic.config.partitionCount)
-            statement.setBoolean(4, topic.config.compacted)
-            val retention = topic.config.retention?.toMillis()
-            if (retention == null) statement.setNull(5, java.sql.Types.BIGINT) else statement.setLong(5, retention)
-            statement.setLong(6, topic.config.compactionLag.toMillis())
-            statement.setObject(7, topic.config.tombstoneRetention?.toMillis(), java.sql.Types.BIGINT)
-            statement.executeQuery().use { rows ->
-                require(rows.next()) { "Topic ${topic.id} is absent or its definition does not match this database." }
+    /** Clear state on this thread and restart atomically. Same error and ownership rules as the collection overload. */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partition: TopicPartition, block: ConsumerEffects): Unit =
+        seekToBeginning(listOf(partition), block)
+
+    /**
+     * Clear state with [ConsumerEffects] and restart at the retention floors in one transaction.
+     * The rules for [seek] apply. Block errors roll back and propagate.
+     */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partitions: Collection<TopicPartition>, block: ConsumerEffects): Unit =
+        withEffects(block) { action -> seek(partitions, Boundary.BEGINNING, action = action) }
+
+    private fun withEffects(block: ConsumerEffects, operation: Consumption.((Connection) -> Unit) -> Unit): Unit = exclusive(nested = true) {
+        val offered = CompletableFuture<Connection>()
+        val returned = CompletableFuture<Unit>()
+        val task = lock.withLock {
+            val state = subscribed()
+            submit {
+                try {
+                    state.applyPauses()
+                    state.operation { c ->
+                        offered.complete(c)
+                        returned.result()
+                    }
+                } finally { state.snapshot() }
+            }
+        }
+        task.whenComplete { _, error -> if (error != null) offered.completeExceptionally(error) }
+        try {
+            Effects().run(offered.result(), block)
+            returned.complete(Unit)
+        } catch (error: Throwable) {
+            returned.fail(error)
+        }
+        task.result()
+    }
+
+    /**
+     * Finish and save earlier deliveries first. Every seek saves immediately, skipping any work before a
+     * forward target. It invalidates all batches. Unsaved records on other partitions replay.
+     * Negative offsets, unassigned partitions and empty selections throw [IllegalArgumentException].
+     */
+    @Throws(SQLException::class)
+    public fun seek(partition: TopicPartition, offset: Long): Unit = write { seek(listOf(partition), null, offset) }
+
+    /** Restart at the retention floor. See [seek]. */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partition: TopicPartition): Unit = seekToBeginning(listOf(partition))
+
+    /** Restart atomically at the retention floors. See [seek]. */
+    @Throws(SQLException::class)
+    public fun seekToBeginning(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.BEGINNING) }
+
+    /** Skip to the current head. See [seek]. */
+    @Throws(SQLException::class)
+    public fun seekToEnd(partition: TopicPartition): Unit = seekToEnd(listOf(partition))
+
+    /** Skip atomically to the current heads. See [seek]. */
+    @Throws(SQLException::class)
+    public fun seekToEnd(partitions: Collection<TopicPartition>): Unit = write { seek(partitions, Boundary.END) }
+
+    private fun subscribed() = checkNotNull(subscription) { "Subscribe first." }
+
+    private inline fun <T> exclusive(nested: Boolean = false, action: () -> T): T {
+        val current = Thread.currentThread()
+        val inside = lock.withLock { admission.enter(current, nested) }
+        try { return action() } finally {
+            lock.withLock {
+                if (admission.exit(inside)) startLeave()
+                changed.signalAll()
             }
         }
     }
 
-    private fun acknowledge(batch: ConsumerBatch) {
-        batch.committed = true
-        if (pending === batch) {
-            poller?.acknowledgeBootstrap(batch.bootstrapCompletions)
-            pending = null
-            processingStarted = null
+    private fun write(action: Consumption.() -> Unit) = exclusive(nested = true) {
+        val task = lock.withLock {
+            val state = subscribed()
+            submit { try { state.applyPauses(); state.action() } finally { state.snapshot() } }
         }
+        task.result()
     }
 
-    private inline fun <T> foreground(block: () -> T): T {
-        check(operation.tryLock()) { "Concurrent poll/commit calls on one consumer are not supported." }
-        try {
-            ensureRunning()
-            checkProcessingDeadline()
-            return block()
-        } finally { operation.unlock() }
-    }
-
-    private fun ensureRunning() {
-        check(!closed.get()) { "Consumer is closed." }
-        failed.get()?.let { throw ConsumerFailedException(it) }
-        lifecycle.ensureActive()
-        if (Thread.currentThread().isInterrupted) throw InterruptedException("Consumer operation interrupted.")
-    }
-
-    // Called under the foreground lock: acknowledgement cannot race an old timer observation.
-    private fun checkProcessingDeadline() {
-        processingStarted?.let { started ->
-            if (System.nanoTime() - started >= processingTimeoutNanos) {
-                val error = ProcessingTimeoutException(processingTimeout)
-                rememberFailure(error)
-                lifecycle.cancel()
-                wakeup.release()
-                throw ConsumerFailedException(error)
-            }
+    private fun submit(action: () -> Unit): CompletableFuture<Unit> {
+        check(!admission.isLeaving) { "Consumer closed." }
+        val future = CompletableFuture<Unit>()
+        val caller = telemetry?.current()
+        worker.execute {
+            try { caller.during(action); future.complete(Unit) } catch (error: Throwable) { future.fail(error) }
+            finally { lock.withLock { changed.signalAll() } }
         }
+        return future
     }
 
-    private fun operationalFailure(error: Throwable) {
-        if (error is InterruptedException || error is CancellationException || error is OwnershipLostException) return
-        if (error is Exception && !closed.get() && lifecycle.isActive) {
-            rememberFailure(error)
-            lifecycle.cancel()
-            wakeup.release()
-        }
-    }
+    /** Leave without committing. Wait up to 30 seconds. Interruption restores the flag
+     * and throws [TimeoutException]. Clear the interrupt before calling close again. */
+    @Throws(SQLException::class, TimeoutException::class)
+    override fun close(): Unit = closeWithDefaultTimeout(::close)
 
-    private fun rememberFailure(error: Throwable) {
-        if (!failed.compareAndSet(null, error)) {
-            val original = failed.get()
-            if (original !== error) original?.addSuppressed(error)
-        }
-    }
-
-    private fun resetPolling() {
-        idle = false
-        processingStarted = null
-        poller?.close()
-        poller = null
-        assigned = emptyMap()
-    }
-
-    private fun verifiedEmpty(): Boolean = dataSource.connection.use { connection ->
-        connections.add(connection)
-        try {
-            ensureRunning()
-            require(connection.autoCommit) { "Consumer requires clean independent auto-commit connections." }
-            connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
-            EmptyPoll.verified(connection, membership, assigned, poller?.positions ?: emptyMap())
-        } finally { connections.remove(connection) }
-    }
-
-    private fun <T> transaction(committing: Boolean = false, cleanup: Boolean = false, action: (Connection) -> T): T {
-        var outcome = ConsumerCommitOutcome.NOT_COMMITTED
-        var connection: Connection? = null
+    /**
+     * Stop polling, run remaining callbacks on this thread and leave without auto-commit. A deadline cannot preempt
+     * callbacks. Retry close after [TimeoutException] or [InterruptedException]. Leave failures can throw
+     * [SQLException].
+     */
+    @Throws(SQLException::class, TimeoutException::class, InterruptedException::class)
+    public fun close(timeout: Duration) {
+        require(!timeout.isNegative) { "Use a nonnegative timeout." }
+        val end = System.nanoTime() + NANOSECONDS.convert(timeout)
         var failure: Throwable? = null
-        try {
-            val borrowed = dataSource.connection
-            connection = borrowed
-            // Graceful leave is non-cancellable cleanup, bounded by its own timeout.
-            if (!cleanup) connections.add(borrowed)
-            if (!cleanup) ensureRunning()
-            require(borrowed.autoCommit) { "Consumer requires clean independent auto-commit connections." }
-            borrowed.autoCommit = false
-            // Bounds blocked coordination and best-effort leave, including cancellation during JDBC I/O.
-            borrowed.createStatement().use { statement ->
-                statement.execute("""
-                    SELECT set_config('statement_timeout', CASE
-                        WHEN current_setting('statement_timeout')::interval = interval '0'
-                          OR current_setting('statement_timeout')::interval > interval '5 seconds'
-                        THEN '5s' ELSE current_setting('statement_timeout') END, true)
-                """.trimIndent())
-            }
-            val result = action(borrowed)
-            if (committing) checkProcessingDeadline()
-            if (!cleanup) ensureRunning()
-            outcome = ConsumerCommitOutcome.UNKNOWN
-            try { borrowed.commit() } catch (error: SQLException) {
-                val state = error.sqlState.orEmpty()
-                if (state.startsWith("23") || (state.startsWith("40") && state != "40003")) outcome = ConsumerCommitOutcome.NOT_COMMITTED
-                throw error
-            }
-            outcome = ConsumerCommitOutcome.COMMITTED
-            return result
-        } catch (error: Throwable) {
-            try { connection?.rollback() } catch (rollback: Throwable) { error.addSuppressed(rollback) }
-            val reported = if (committing && (error is SQLException || (error is Exception && outcome == ConsumerCommitOutcome.UNKNOWN))) {
-                ConsumerCommitException(outcome, error)
-            } else error
-            failure = reported
-            throw reported
-        } finally {
-            connection?.let { borrowed ->
-                try { borrowed.close() } catch (close: Exception) {
-                    val original = failure
-                    if (original != null) original.addSuppressed(close)
-                    else if (committing) throw ConsumerCommitException(outcome, close)
-                    else throw close
-                } finally { connections.remove(borrowed) }
-            }
-        }
-    }
-
-    private fun abortConnections() {
-        connections.forEach { connection ->
-            try { connection.abort { command -> command.run() } }
-            catch (error: Exception) {
-                if (!runCatching { connection.isClosed }.getOrDefault(false)) {
-                    rememberFailure(error)
-                    try { connection.close() } catch (close: Exception) { error.addSuppressed(close) }
+        val done = lock.withLock {
+            admission.beginClose(Thread.currentThread())
+            maintenance?.stop()
+            telemetry?.close()
+            changed.signalAll()
+            try {
+                while (admission.owner != null) awaitClose(end)
+                val state = subscription
+                if (state?.notices != null && admission.beginCloseCallbacks(Thread.currentThread())) {
+                    try { failure = notifyClose(state, end) } finally {
+                        admission.endCloseCallbacks()
+                        changed.signalAll()
+                    }
                 }
+            } finally {
+                // A timeout or interrupt may leave no caller to finish
+                // shutdown. The active call may still need the worker.
+                subscription?.stopping = true
+                heartbeats.shutdown()
+                if (admission.beginStopping()) startLeave()
             }
+            checkNotNull(admission.leaving)
         }
+        if (!worker.awaitTermination(end - System.nanoTime(), NANOSECONDS) ||
+            !heartbeats.awaitTermination(end - System.nanoTime(), NANOSECONDS)) {
+            throw TimeoutException("Consumer still closing. Call close again to wait.")
+        }
+        maintenance?.await(end)
+        try { done.result() } catch (error: Throwable) {
+            if (failure == null) throw error
+            if (error !== failure) failure.addSuppressed(error)
+        }
+        failure?.let { throw it }
     }
 
-    override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        wakeup.release()
-        // Send query cancellation before abort closes the socket and loses its cancel key.
-        try { poller?.close() } catch (error: Exception) { rememberFailure(error) }
-        lifecycle.cancel()
-        abortConnections()
-        operation.lock()
-        try { pending = null; resetPolling() } finally { operation.unlock() }
-        runBlocking { maintenance.join() }
-        failed.get()?.let { throw ConsumerFailedException(it) }
+    private fun startLeave() {
+        val future = submit { subscription?.leave() }
+        admission.markLeaving(future)
+        worker.shutdown()
+    }
+
+    private fun awaitClose(end: Long) {
+        val left = end - System.nanoTime()
+        if (left <= 0) throw TimeoutException("Consumer still closing. Call close again to wait.")
+        changed.awaitNanos(left)
+    }
+
+    private fun notifyClose(state: Consumption, end: Long): Throwable? {
+        val check = submit {
+            // A different closer can stop heartbeats while this caller
+            // still waits. Only a queued leave retires this check.
+            if (lock.withLock { !admission.isLeaving }) {
+                state.applyPauses()
+                state.prepareClose()
+            }
+        }
+        while (!check.isDone) awaitClose(end)
+        var failure = runCatching { check.result() }.exceptionOrNull()
+        while (true) {
+            val event = state.notice(closing = true) ?: break
+            try { notify(state, event, closing = true) } catch (error: Throwable) {
+                if (failure == null) failure = error else if (error !== failure) failure.addSuppressed(error)
+            }
+        }
+        return failure
     }
 }
 
-private enum class BootstrapMode { CONTINUE, START, RESUME }
+// join rethrows a CompletionException verbatim. Always supply our own outer
+// exception so unwrapping it preserves even a user-thrown CompletionException.
+private fun CompletableFuture<*>.fail(error: Throwable) {
+    completeExceptionally(CompletionException(error))
+}
+
+private fun <T> CompletableFuture<T>.result(): T = try {
+    join()
+} catch (error: CompletionException) {
+    throw error.cause!!
+}

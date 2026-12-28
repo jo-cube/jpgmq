@@ -1,0 +1,114 @@
+package io.github.jocube.jpgmq
+
+import java.time.Duration
+
+/** Key routing by Kafka's positive Murmur2 or unsigned Murmur3, modulo the partition count. */
+public enum class Partitioner { MURMUR2, MURMUR3 }
+
+/** History retained by cleanup. */
+public enum class CleanupPolicy {
+    /** Expire whole log segments by age. */
+    DELETE,
+    /** Keep the latest value per key and temporarily retain deletion markers. */
+    COMPACT,
+    /** Also age out retained values without emitting deletion events. */
+    COMPACT_DELETE,
+}
+
+/** PostgreSQL storage for large fields. LZ4 requires server support. OFF permits out-of-line storage without compression. */
+public enum class Compression { LZ4, OFF }
+
+/**
+ * Topic settings at creation or open. Names use 1–249 ASCII letters, digits, dots, underscores or hyphens except `.` and `..`.
+ * See [Configure] for block and validation rules.
+ */
+public class TopicConfig @JvmOverloads constructor(
+    public val name: String,
+    public val partitions: Int,
+    configure: Configure<Options> = Configure {},
+) {
+    public class Options internal constructor() {
+        /** Time to retain history on DELETE and COMPACT_DELETE. Ignored for COMPACT. */
+        public var retention: Duration = Duration.ofDays(7)
+        /** Choose age expiry, compaction by key or both. */
+        public var cleanupPolicy: CleanupPolicy = CleanupPolicy.DELETE
+        /** Minimum age before folding a row. */
+        public var minCompactionLag: Duration = Duration.ZERO
+        /** Age trigger to close even a quiet segment with data. */
+        public var maxCompactionLag: Duration = Duration.ofDays(7)
+        /** Fraction of pending messages among pending messages and retained keys that permits an early turn. */
+        public var minCleanableDirtyRatio: Double = 0.5
+        /** Time to preserve deletion markers after the cleaner observes them. */
+        public var deleteRetention: Duration = Duration.ofDays(1)
+        /** Hash for non-null keys without an explicit partition. */
+        public var partitioner: Partitioner = Partitioner.MURMUR2
+        /** Large-field storage policy for topic tables. */
+        public var compression: Compression = Compression.LZ4
+        /** Maximum bytes per record including key, value and encoded headers. Up to 4 MiB. */
+        public var maxMessageBytes: Int = MIB
+        /** Number of reusable storage slots per topic, from 3 to 32767. */
+        public var segments: Int = 8
+        /** Keep key fingerprints in the log index to accelerate SQL searches. */
+        public var keyLookup: Boolean = true
+    }
+
+    public val retention: Duration
+    public val cleanupPolicy: CleanupPolicy
+    public val minCompactionLag: Duration
+    public val maxCompactionLag: Duration
+    public val minCleanableDirtyRatio: Double
+    public val deleteRetention: Duration
+    public val partitioner: Partitioner
+    public val compression: Compression
+    public val maxMessageBytes: Int
+    public val segments: Int
+    public val keyLookup: Boolean
+
+    init {
+        val options = configure.options(Options())
+        retention = options.retention
+        cleanupPolicy = options.cleanupPolicy
+        minCompactionLag = options.minCompactionLag
+        maxCompactionLag = options.maxCompactionLag
+        minCleanableDirtyRatio = options.minCleanableDirtyRatio
+        deleteRetention = options.deleteRetention
+        partitioner = options.partitioner
+        compression = options.compression
+        keyLookup = options.keyLookup
+        segments = options.segments
+        maxMessageBytes = options.maxMessageBytes
+        require(segments in 3..Short.MAX_VALUE) { "Use 3 to 32767 segments." }
+        require(maxMessageBytes in 1..4 * MIB) { "Use 1 byte to 4 MiB per message." }
+        checkName(name, "Topic name")
+        require(partitions > 0) { "Partition count must be positive." }
+        fun duration(name: String, value: Duration, positive: Boolean) {
+            val minimum = if (positive) Duration.ofMillis(1) else Duration.ZERO
+            require(value >= minimum && value <= Duration.ofMillis(Long.MAX_VALUE) && value.nano % 1_000_000 == 0) {
+                "$name must fit in whole milliseconds and be at least ${minimum.toMillis()} ms."
+            }
+        }
+        duration("retention", retention, true)
+        duration("minCompactionLag", minCompactionLag, false)
+        duration("maxCompactionLag", maxCompactionLag, true)
+        duration("deleteRetention", deleteRetention, false)
+        require(minCompactionLag <= maxCompactionLag) { "minCompactionLag exceeds maxCompactionLag." }
+        require(cleanupPolicy != CleanupPolicy.COMPACT_DELETE || minCompactionLag <= retention) {
+            "minCompactionLag exceeds retention for COMPACT_DELETE."
+        }
+        require(minCleanableDirtyRatio in 0.0..1.0) { "minCleanableDirtyRatio must be between 0 and 1." }
+    }
+
+    override fun equals(other: Any?): Boolean = other is TopicConfig && name == other.name &&
+        partitions == other.partitions && retention == other.retention && partitioner == other.partitioner &&
+        cleanupPolicy == other.cleanupPolicy && minCompactionLag == other.minCompactionLag &&
+        maxCompactionLag == other.maxCompactionLag && deleteRetention == other.deleteRetention &&
+        minCleanableDirtyRatio == other.minCleanableDirtyRatio &&
+        compression == other.compression && keyLookup == other.keyLookup &&
+        maxMessageBytes == other.maxMessageBytes && segments == other.segments
+
+    override fun hashCode(): Int = name.hashCode()
+    override fun toString(): String = "TopicConfig($name, $partitions partitions, $retention, $partitioner, " +
+        "$cleanupPolicy, minCompactionLag=$minCompactionLag, maxCompactionLag=$maxCompactionLag, " +
+        "minCleanableDirtyRatio=$minCleanableDirtyRatio, deleteRetention=$deleteRetention, " +
+        "$compression, keyLookup=$keyLookup, maxMessageBytes=$maxMessageBytes, segments=$segments)"
+}

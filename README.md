@@ -1,128 +1,182 @@
 # jpgmq
 
-jpgmq is a Kotlin messaging library that stores and coordinates work in PostgreSQL.
-It runs inside your application: supply a JDBC `DataSource`, publish records to
-partitioned topics, and consume them in groups with explicit durable acknowledgements.
-There is no separate broker to deploy.
+Publish an order and its event in one PostgreSQL transaction. Let billing
+and shipping replay the history independently. Each service can share
+partitions across workers and save results with progress.
 
-It is useful when PostgreSQL is already part of your system and you want durable
-messaging with a modest operational footprint. It offers Kafka-style partitioned
-logs and keyed compaction, without the Kafka wire protocol or a separate cluster's
-independent storage capacity. Database hardware, connection budgets and maintenance
-work remain part of application capacity planning.
+Use this Kotlin and Java library when PostgreSQL already holds your data
+and has room for the writes, storage and connections. A queue table is
+simpler when workers delete finished jobs. Choose Kafka for its clients,
+connectors or independent broker scaling.
 
-## Getting started
+**Starting with 0.1.0-alpha.2**, `Jpgmq.initialize` upgrades the schema
+automatically and preserves your data. The API can change until 1.0.
+[There is no upgrade from alpha.1](docs/troubleshooting.md#a-new-version).
+Start with an empty `jpgmq` schema.
 
-Use **JDK 25 and PostgreSQL 18+**. Kotlin 2.4.21 is the tested compiler. The first
-public version is planned as `io.github.jo-cube:jpgmq:0.1.0-alpha.1`. Until it is
-published to Maven Central, use a local snapshot:
+## First message
 
-```sh
-./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/local-maven"
-```
+Use JDK 25, Gradle 9.7.1 and an empty database on a writable PostgreSQL
+18+ primary at READ COMMITTED. For this example log in as the ordinary
+user who owns that database. `initialize` creates the `jpgmq` schema.
+[Separate setup and application roles](docs/production.md#database-rights)
+in production.
 
-Then add it to your application's Gradle build:
+1. In an empty project create `settings.gradle.kts` with `rootProject.name = "hello"`.
+2. Put the following in `build.gradle.kts` to use alpha.2 from Maven Central.
+   To try a checkout locally, follow the [example instructions](examples/consumer/README.md#run).
 
-```kotlin
-repositories {
-    maven { url = uri("/absolute/path/to/jpgmq/build/local-maven") }
-    mavenCentral()
+```kts
+plugins {
+    kotlin("jvm") version "2.4.21"
+    application
 }
+repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.jo-cube:jpgmq:0.1.0-SNAPSHOT")
+    implementation("io.github.jo-cube:jpgmq:0.1.0-alpha.2")
+    implementation("com.zaxxer:HikariCP:7.1.0")
+    implementation("org.slf4j:slf4j-api:2.0.20")
+    runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
 }
-kotlin { jvmToolchain(25) }
+application { mainClass = "example.HelloKt" }
 ```
 
-Supply a bounded connection pool with clean, writable READ COMMITTED connections
-and sensible acquisition/network timeouts. The database role must own jpgmq's
-objects and be able to create its schema, or own a pre-created empty `jpgmq`
-schema. Runtime operation needs no superuser, extensions or server tuning.
-
-This example publishes an order event and acknowledges a consumed batch:
+3. Save this as `src/main/kotlin/example/Hello.kt`. For Java copy
+   [Hello.java](examples/consumer/src/main/java/example/Hello.java) to
+   `src/main/java/example/Hello.java`, remove the `kotlin("jvm")` line
+   and set `mainClass` to `"example.Hello"`.
 
 ```kotlin
-import io.github.jocube.jpgmq.Consumer
-import io.github.jocube.jpgmq.GroupConfig
-import io.github.jocube.jpgmq.InitialOffset
-import io.github.jocube.jpgmq.Jpgmq
-import io.github.jocube.jpgmq.PublishRecord
-import io.github.jocube.jpgmq.Publisher
-import io.github.jocube.jpgmq.TopicConfig
+package example
+
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import io.github.jocube.jpgmq.*
 import java.time.Duration
 import javax.sql.DataSource
 
-fun processOrders(dataSource: DataSource) {
-    Jpgmq.start(dataSource).use {
-        val topic = dataSource.connection.use { connection ->
-            connection.autoCommit = false
-            try {
-                Jpgmq.createTopic(connection, TopicConfig(
-                    "orders", partitionCount = 4, retention = Duration.ofDays(7),
-                )).also { connection.commit() }
-            } catch (failure: Throwable) {
-                connection.rollback()
-                throw failure
-            }
-        }
+fun poolConfig() = HikariConfig().apply {
+    jdbcUrl = System.getenv("JPGMQ_JDBC_URL")
+    username = System.getenv("JPGMQ_DB_USER")
+    password = System.getenv("JPGMQ_DB_PASSWORD")
+    maximumPoolSize = 5
+    connectionTimeout = 5000 // milliseconds to borrow
+    addDataSourceProperty("connectTimeout", "5") // seconds to connect
+    addDataSourceProperty("socketTimeout", "35") // seconds per read
+    addDataSourceProperty("options", "-c statement_timeout=30000")
+}
 
-        Publisher(dataSource, topic).publish(PublishRecord(
-            value = "order-42:confirmed".toByteArray(), key = "order-42".toByteArray(),
-        ))
-        Consumer(dataSource, topic, GroupConfig("billing", InitialOffset.EARLIEST)).use { consumer ->
-            val batch = consumer.poll()
-            batch.records.forEach { record -> println(record.value?.decodeToString()) }
-            consumer.commit(batch)
-        }
+fun main() {
+    HikariDataSource(poolConfig()).use { hello(it) }
+}
+
+fun hello(pool: DataSource) {
+    Jpgmq.initialize(pool)
+    val topic = Jpgmq.createTopic(pool, TopicConfig("greetings", 1))
+    Publisher(pool).use { it.publish(PublishRecord(topic, "hello".toByteArray())) }
+    val config = ConsumerConfig("printer") { autoOffsetReset = AutoOffsetReset.EARLIEST }
+    Consumer(pool, config).use { reader ->
+        reader.subscribe(topic)
+        val batch = reader.poll(Duration.ZERO)
+        for (record in batch) println("Received greeting at offset ${record.offset}")
+        reader.commit(batch)
     }
 }
 ```
 
-Keep the `start` handle for the application lifetime. It initializes storage and
-runs bounded maintenance, coordinated with other instances through PostgreSQL.
-Close consumers, async publishers and maintenance before closing your pool; jpgmq
-never closes the caller's `DataSource`. The [independent example](examples/consumer/README.md)
-includes a pool, asynchronous batching, restart, fencing recovery and bootstrap.
+4. Set `JPGMQ_JDBC_URL` (for example `jdbc:postgresql://localhost:5432/shop`),
+   `JPGMQ_DB_USER` and `JPGMQ_DB_PASSWORD` in the environment.
+   Run `gradle run` in the project. Expect `Received greeting at offset 0`,
+   then offset 1 on the next run. A new group defaults to `LATEST` and
+   starts after all existing messages. `EARLIEST` includes the greeting we just wrote.
 
-## Delivery and state
+## A service loop
 
-A publication batch commits records and partition-local offsets atomically, including
-batches spanning partitions. Rollback leaves neither records nor allocated offsets.
-Consumer groups share partitions with leased, generation-fenced ownership. Records
-are ordered within each logical partition; manual batch commits persist exclusive
-next offsets. No database transaction or ownership lock spans application processing.
+Open `orders` and `invoices` as `DELETE` topics (they keep history by age).
+Give each worker a fresh `Consumer` and share a `Publisher`. Each order
+contains a short UTF-8 ID. To stop, set the `AtomicBoolean` flag `stopping`
+and call `reader.wakeup()`. Import `java.sql.SQLException` for retries.
+That catch includes `CommitException` and `PublicationException`.
+A bad order that keeps failing publication will retry forever.
+See the full [Kotlin](examples/consumer/src/main/kotlin/example/Forward.kt)
+and [Java](examples/consumer/src/main/java/example/Forward.java) functions.
 
-Delivery is **at least once**. Restarts and rebalances may replay uncommitted work,
-and a batch can lose ownership while processing. External effects should tolerate
-replay; jpgmq does not provide exactly-once application processing or automatic retries
-of uncertain commits. See [publishing](docs/publishing.md) and
-[consuming and recovery](docs/consuming.md) for ownership and failure contracts.
-
-Compacted topics retain the latest value per binary key, scoped to a logical
-partition. Null values are tombstones; null keys are rejected. `compactionLag` controls
-when sealed history can fold; latest values survive indefinitely. Tombstones also
-survive indefinitely unless `tombstoneRetention` explicitly allows expiration.
-Continuation assumes acknowledged application state still exists. Rebuilding from
-empty state requires [explicit bootstrap](docs/bootstrap.md); a cursor alone cannot
-restore it. Expired history fails explicitly rather than silently resetting progress.
-
-Maintenance rotates nonempty windows, compacts and reclaims eligible storage, expires
-deletion history and releases abandoned bootstrap protections. It does not wait
-indefinitely for inactive consumers. Applications supply their SLF4J backend and
-OpenTelemetry SDK or agent; [observability](docs/observability.md) needs no library-owned
-exporter or telemetry threads.
-
-## Development
-
-Use the Gradle wrapper; Just provides optional command aliases:
-
-```sh
-just verify
+```kotlin
+reader.subscribe(orders)
+while (!stopping.get()) {
+    try {
+        val batch = reader.poll(Duration.ofSeconds(1))
+        reader.commit(batch) { db ->
+            val bills = batch.map { order ->
+                val id = requireNotNull(order.value).decodeToString()
+                PublishRecord(invoices, order.key, "Invoice for $id".toByteArray())
+            }
+            publisher.publish(db, bills)
+        }
+    } catch (_: WakeupException) {
+        continue
+    } catch (error: SQLException) {
+        if (error is ExpiredMessagesException || error is DataLossException) throw error
+        System.err.println(error)
+        Thread.sleep(1000)
+    }
+}
 ```
 
-See [development and contribution guidance](docs/development.md), the
-[documentation index](docs/README.md), and [performance methodology and evidence](benchmarks/README.md).
-Reported rates are finite workload observations, dependent on batching, payloads,
-PostgreSQL hardware and maintenance—not production capacity promises.
+## What you can rely on
 
-Licensed under the [MIT License](LICENSE).
+- **Order within a partition.** Equal non-null key bytes go to the same
+  partition unless you override routing. Readers see its append order.
+  There is no order across partitions.
+- **At least once.** Each group saves the next offset to read per partition.
+  A crash before acknowledgement can repeat a delivery. After another
+  member takes ownership (a takeover), the previous owner cannot advance
+  that position.
+- **One transaction.** SQL through `db` and the position commit together.
+  Even after a lost reply, those changes count once as the group advances.
+  Deliberate replay can run it again. Calls to other systems can repeat.
+- **Limited history.** By default cleanup can empty a whole log table
+  seven days after it closes, even for slow readers. If unread history
+  expires, `ExpiredMessagesException` reports the partition and missing
+  range until you decide how to resume.
+  [Compaction](docs/rebuilding.md) deliberately replaces older values per key.
+- **Durability follows PostgreSQL.** Use durable storage and synchronous
+  commits. [Failover to an asynchronous replica](docs/production.md#crash-and-failover)
+  can lose confirmed messages, positions and SQL results and reuse offsets.
+
+## Rules the compiler does not check
+
+- Create topics as schema owner. Services call `openTopic`. Keep the
+  publisher and consumer objects (handles) open between calls. Close
+  them before the pool. Bound connection and checkout waits.
+- Keep polling after empty results. Never drop a batch and commit a later
+  one. Use only `db` in the block and make outside actions safe to repeat.
+- After an [uncertain consumer commit](docs/troubleshooting.md#the-result-is-unknown),
+  discard the batch and poll again. Investigate repeated SQL errors.
+  For a [bad order](docs/troubleshooting.md#a-message-always-fails) use
+  `processOrders`. Stop on expiry or `DataLossException` (the saved or
+  requested position is beyond the end of the log).
+- Check every `SendFuture`, even after `flush`. A lost publish reply can
+  mean a duplicate on retry.
+
+## Coming from Kafka
+
+| Kafka | jpgmq |
+|---|---|
+| ProducerRecord, send | `PublishRecord(topic, key, value)` takes bytes. `send` batches. `publish` waits or joins your transaction. No producer deduplication or cross-system atomicity. |
+| Subscribe, assign | Subscribe once to opened topics. No manual `assign`. One owner per partition per group. Give each process its own group to read everything. |
+| Rebalance | Listeners run on poll or close. Commit to tell jpgmq the work is done, even if you also store offsets. Otherwise a waiting member may wait `maxPollInterval` for the partition. |
+| ConsumerRecord | `timestamp` is database append time. Put event time in a header or value. |
+| commitSync, seek | No automatic commit or `commitAsync`. Plain `commit(batch)` covers earlier polls. A seek saves immediately and invalidates all batches. |
+| auto.offset.reset | Applies only where no position exists. Use `EARLIEST` in tests. |
+| delete, compact, compact with delete | `DELETE`, `COMPACT`, `COMPACT_DELETE`. Null values delete only on compacted topics. |
+| Brokers | PostgreSQL provides replication. No Kafka wire protocol. |
+
+For a complete example, [follow one order through two processes](examples/consumer/README.md).
+It saves the order and event together, commits billing results with progress
+and rebuilds a price map on restart.
+
+[Publish with SQL](docs/publishing.md) · [Consume](docs/consuming.md) ·
+[Rebuild](docs/rebuilding.md) · [Inspect](docs/looking-inside.md) ·
+[Production and grants](docs/production.md#database-rights) ·
+[When something is wrong](docs/troubleshooting.md) · [All guides](docs/README.md)

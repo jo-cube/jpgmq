@@ -22,6 +22,8 @@ repositories {
 kotlin {
     jvmToolchain(25)
     explicitApi()
+    @OptIn(org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation::class)
+    abiValidation()
     compilerOptions {
         jvmTarget = JvmTarget.JVM_25
         allWarningsAsErrors = true
@@ -51,6 +53,11 @@ dokka {
 
 tasks.withType<Jar>().configureEach {
     from("LICENSE") { into("META-INF") }
+}
+
+tasks.jar {
+    // The version of the instrumentation scope in telemetry.
+    manifest { attributes("Implementation-Version" to project.version) }
 }
 
 publishing {
@@ -130,15 +137,14 @@ if (providers.gradleProperty("publishRelease").orNull == "true") {
 }
 
 val flywayVersion = "13.12.1"
-val telemetryVersion = "1.68.0"
+val openTelemetryVersion = "1.68.0"
 
 dependencies {
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    api("io.opentelemetry:opentelemetry-api:$openTelemetryVersion")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
-    implementation("io.opentelemetry:opentelemetry-api:$telemetryVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    runtimeOnly("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.14")
 }
 
 testing {
@@ -152,12 +158,18 @@ testing {
                 implementation(project())
                 implementation("org.postgresql:postgresql:42.7.14")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
-                implementation("io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
                 implementation("com.zaxxer:HikariCP:7.1.0")
+                implementation("io.opentelemetry:opentelemetry-sdk-testing:$openTelemetryVersion")
             }
             targets.all {
                 testTask.configure {
                     shouldRunAfter(tasks.test)
+                    // The build JVM sees only two processors under ActiveProcessorCount.
+                    val processors = providers.environmentVariable("NUMBER_OF_PROCESSORS").orElse(
+                        providers.exec { commandLine("getconf", "_NPROCESSORS_ONLN") }.standardOutput.asText
+                    )
+                    maxParallelForks = (processors.get().trim().toInt() / 2).coerceIn(1, 3)
+                    providers.gradleProperty("consumerSeeds").orNull?.let { systemProperty("consumerSeeds", it) }
                     // Database state is external to Gradle's inputs.
                     outputs.upToDateWhen { false }
                     testLogging {
@@ -173,6 +185,10 @@ kotlin.target.compilations.named("integrationTest") {
     associateWith(kotlin.target.compilations.getByName("main"))
 }
 
+tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileIntegrationTestKotlin") {
+    source("examples/consumer/src/main/kotlin/example/PriceTable.kt")
+}
+
 tasks.check {
     dependsOn(testing.suites.named("integrationTest"))
 }
@@ -180,7 +196,6 @@ tasks.check {
 tasks.withType<Test>().configureEach {
     minHeapSize = "64m"
     maxHeapSize = "512m"
-    maxParallelForks = 1
     jvmArgs("-XX:ActiveProcessorCount=2")
     systemProperty("junit.jupiter.execution.parallel.enabled", "false")
 }
@@ -189,6 +204,22 @@ val benchmark = sourceSets.create("benchmark") {
     compileClasspath += sourceSets.main.get().output
     runtimeClasspath += sourceSets.main.get().output
 }
+// Use the same socket meter for integration contracts and distance measurements.
+for (suite in listOf("integrationTest", "benchmark")) {
+    kotlin.sourceSets.named(suite) { kotlin.srcDir("src/fixtures/kotlin") }
+}
+configurations[benchmark.implementationConfigurationName].extendsFrom(configurations.implementation.get())
+configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
+dependencies {
+    add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
+    add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
+}
+
+kotlin.target.compilations.named("benchmark") {
+    associateWith(kotlin.target.compilations.getByName("main"))
+}
+
+// The agent runs only against the installed standalone application.
 val validationAgent = configurations.create("validationAgent") {
     isCanBeConsumed = false
     isTransitive = false
@@ -196,48 +227,16 @@ val validationAgent = configurations.create("validationAgent") {
 dependencies {
     add(validationAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.33.1")
 }
-configurations[benchmark.implementationConfigurationName].extendsFrom(configurations.implementation.get())
-configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
-dependencies {
-    add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
-    add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
-    add(benchmark.runtimeOnlyConfigurationName, "org.slf4j:slf4j-simple:2.0.20")
-    add(benchmark.implementationConfigurationName, "io.opentelemetry:opentelemetry-sdk-testing:$telemetryVersion")
-}
-
-kotlin.target.compilations.named("benchmark") {
-    associateWith(kotlin.target.compilations.getByName("main"))
-}
-
-tasks.register<JavaExec>("agentValidation") {
-    group = "verification"
-    description = "Runs an isolated PostgreSQL application with a real OpenTelemetry agent."
-    // Deliberately exclude the benchmark SDK/testing dependencies from this application.
-    classpath = sourceSets.main.get().output + benchmark.output + configurations.runtimeClasspath.get()
-    mainClass = "io.github.jocube.jpgmq.AgentValidation"
-    javaLauncher = javaToolchains.launcherFor(java.toolchain)
-    maxHeapSize = "256m"
-    val mode = providers.gradleProperty("agentMode").getOrElse("sampled")
-    require(mode in listOf("sampled", "unsampled", "disabled"))
-    args(mode)
-    doFirst { jvmArgs("-javaagent:${validationAgent.singleFile}") }
-    systemProperty("otel.service.name", "jpgmq-validation")
-    systemProperty("otel.traces.exporter", "logging-otlp")
-    systemProperty("otel.metrics.exporter", "console")
-    systemProperty("otel.logs.exporter", "none")
-    systemProperty("otel.traces.sampler", if (mode == "unsampled") "always_off" else "always_on")
-    systemProperty("otel.sdk.disabled", mode == "disabled")
-    systemProperty("otel.instrumentation.jdbc.enabled", "false")
-    systemProperty("otel.instrumentation.jdbc-datasource.enabled", "false")
-    systemProperty("otel.instrumentation.kotlinx-coroutines.enabled", "true")
-    systemProperty("otel.instrumentation.runtime-telemetry.enabled", "false")
+tasks.register<Sync>("stageAgent") {
+    from(validationAgent)
+    into(layout.buildDirectory.dir("agent"))
 }
 
 tasks.register<JavaExec>("benchmark") {
     group = "verification"
-    description = "Runs bounded PostgreSQL delivery, maintenance and storage profiles; defaults to quick."
+    description = "Measures bounded PostgreSQL publishing profiles."
     classpath = benchmark.runtimeClasspath
-    mainClass = "io.github.jocube.jpgmq.DeliveryBenchmark"
+    mainClass = "io.github.jocube.jpgmq.PublishingBenchmark"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     maxHeapSize = "512m"
 }
