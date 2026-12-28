@@ -74,22 +74,25 @@ internal class Membership(source: DataSource, private val config: ConsumerConfig
                 """)
             }
         }
-        // Pin one head per topic until commit, after any log scans. A concurrent deletion
-        // must see this lease or leave us short of heads and roll back the whole join.
+        // Pin just the log parents until commit. A head row lock can deadlock
+        // list publishers when their UPDATE revisits a tuple after waiting.
+        // Send the lock and insert together so even LATEST needs no extra trip.
+        val logs = topics.joinToString { "ONLY jpgmq.log_${it.id}" }
         c.prepareStatement("""
+            LOCK TABLE $logs IN ACCESS SHARE MODE;
             INSERT INTO jpgmq.members(group_id,member_id,topics,lease_until)
-            SELECT ?, ?, ?, pg_catalog.clock_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond')
-            FROM (SELECT FROM jpgmq.heads WHERE topic_id=ANY(?::bigint[]) AND partition_id=0 FOR KEY SHARE) pinned
-            HAVING pg_catalog.count(*)=?::bigint
+            VALUES (?, ?, ?, pg_catalog.clock_timestamp() + (? OPERATOR(pg_catalog.*) interval '1 millisecond'))
         """).use {
             it.setLong(1, member.group)
             it.setObject(2, member.id)
-            val ids = member.topics.keys.toLongArray()
-            it.setObject(3, ids, Types.ARRAY)
+            it.setObject(3, member.topics.keys.toLongArray(), Types.ARRAY)
             it.setLong(4, lease)
-            it.setObject(5, ids, Types.ARRAY)
-            it.setLong(6, ids.size.toLong())
-            if (it.executeUpdate() != 1) throw SQLException("A subscribed topic is gone. Check the subscription.", "42704")
+            try {
+                it.execute()
+            } catch (e: SQLException) {
+                if (e.sqlState == "42P01") throw SQLException("A subscribed topic was deleted. Check the subscription.", "42704", e)
+                throw e
+            }
         }
         balance(c, member.group, previous, missingStarts = previous != null && inserted > 0)
         member
