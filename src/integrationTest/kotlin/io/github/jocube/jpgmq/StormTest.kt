@@ -27,8 +27,12 @@ internal class StormTest {
         do {
             val seed = faultSeed(Random.nextLong())
             println("storm JPGMQ_FAULT_SEED=$seed")
-            val round = Storm(seed)
-            round.db.use { round.run() }
+            try {
+                val round = Storm(seed)
+                round.db.use { round.run() }
+            } catch (failure: Throwable) {
+                throw AssertionError("Storm failed with JPGMQ_FAULT_SEED=$seed", failure)
+            }
         } while (System.nanoTime() < deadline)
     }
 }
@@ -89,6 +93,7 @@ private class Storm(private val seed: Long) : StorageFixture() {
                 reader(pool, reverse = true).use { visitor ->
                     repeat(it.nextInt(4, 10)) {
                         consume(visitor)
+                        progress["visitor"] = System.nanoTime()
                         if (visitor.assignment().isNotEmpty()) handedOver.set(true)
                     }
                 }
@@ -162,6 +167,7 @@ private class Storm(private val seed: Long) : StorageFixture() {
         check(results.size == input.size)
         results.forEachIndexed { i, r ->
             val row = input[i]
+            check(r.topic == t && (row.partition == null || row.partition == r.partition))
             val key = "${r.topic.id}/${r.partition}/${r.offset}"
             check(confirmed.put(key, "${row.key!!.decodeToString()}/${row.value!!.decodeToString()}") == null) { key }
         }
@@ -201,7 +207,9 @@ private class Storm(private val seed: Long) : StorageFixture() {
                     lateinit var pending: Future<String>
                     val gated = pool.beforeCommit { joining ->
                         pending = tasks.submit<String> {
-                            assertThrows(SQLException::class.java) { admin.createStatement().use { it.execute(sql) } }.sqlState
+                            assertThrows(SQLException::class.java, {
+                                admin.createStatement().use { it.execute(sql) }
+                            }, sql).sqlState
                         }
                         eventually {
                             pending.isDone || joining.strings("SELECT pg_backend_pid()=ANY(pg_blocking_pids($pid))").single() == "t"
@@ -222,7 +230,7 @@ private class Storm(private val seed: Long) : StorageFixture() {
         val history = db.query("SELECT t||'/'||p||'/'||n||'/'||jpgmq.utf8(k)||'/'||jpgmq.utf8(v) FROM history")
         assertEquals(confirmed.size, history.size)
         for (line in history) {
-            val (t,p,n,k,v) = line.split('/')
+            val (t, p, n, k, v) = line.split('/')
             assertEquals("$k/$v", confirmed["$t/$p/$n"], line)
         }
         CompactionChecks.checkSnapshot(source, topics.drop(1))

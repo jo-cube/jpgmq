@@ -45,7 +45,6 @@ internal object CompactionChecks {
             }
         }
     }
-
 }
 
 internal class CompactionTrafficTest : StorageFixture() {

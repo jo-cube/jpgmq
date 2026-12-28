@@ -68,7 +68,6 @@ internal class LookupChecks {
         assertEquals(emptyList<String?>(), judge.unexplained(topic, p, missing), "$call answered $got")
         answered.incrementAndGet()
     }
-
 }
 
 /** Random lookups while publishers, cleaners and faults change everything they read. */
@@ -120,7 +119,9 @@ internal class LookupTrafficTest : StorageFixture() {
                                     val random = Random(seed + 10 + reader)
                                     source.connection.use { judge ->
                                         while (System.nanoTime() < end) tolerateDisconnect {
-                                            pool.connection.use { c -> checks.run { repeat(20) { c.look(judge, topics[random.nextInt(3)], random) } } }
+                                            pool.connection.use { c ->
+                                                checks.run { repeat(20) { c.look(judge, topics.random(random), random) } }
+                                            }
                                         }
                                     }
                                 }
