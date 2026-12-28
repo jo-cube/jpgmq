@@ -33,7 +33,7 @@ internal class UpgradeTest : CompactFixture() {
         state()
         val partition = TopicPartition(topic, 0)
         oneSlot(source).use { app ->
-            Maintenance(source, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
+            Maintenance(app, MaintenanceConfig { interval = Duration.ofMillis(50) }).use {
                 Publisher(app, PublisherConfig { automaticCleanup = false }).use { writer ->
                     consumer(app).use { reader ->
                         fun round(offset: Long) {
@@ -46,7 +46,9 @@ internal class UpgradeTest : CompactFixture() {
                             eventually { scalar("SELECT compacted_to FROM $floors").toLong() == offset + 1 }
                         }
                         round(0)
-                        migrateToNextVersion()
+                        // V2 alters every table in catalog order. Take the only client connection
+                        // between cleanup passes so DDL cannot deadlock with a pass in progress.
+                        app.connection.use { migrateToNextVersion() }
                         assertEquals("0", scalar("""
                             SELECT count(*) FROM pg_tables t WHERE schemaname='jpgmq' AND tablename<>'flyway_schema_history'
                             AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=('jpgmq.'||t.tablename)::regclass AND attname='target')

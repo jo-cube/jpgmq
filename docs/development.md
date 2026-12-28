@@ -60,9 +60,12 @@ Keep both cleanup procedures owner-only by default, repeat SECURITY DEFINER
 and the fixed search path on replacement. Each returns one `text[]`. In
 `maintain`, alternate names and nullable values. Clients ignore unknown names.
 In `cleanup_report`, return one message per element.
-Set a local `lock_timeout` so DDL waiting on
-an old transaction cannot hold up incoming work indefinitely. Starting with the release
-after alpha.2, run the previous release’s example on the new schema.
+Check multi-table DDL for lock cycles with clients and cleanup. Automatic
+passes read the cleanup clock first, explicit passes can reach it last.
+The test-only V2 alters every table between passes to check open handles.
+Set a local `lock_timeout` so DDL waiting on an old transaction cannot hold up
+incoming work indefinitely. Starting with the release after alpha.2, run
+the previous release’s example on the new schema.
 Enable new topic settings only after all readers and writers support them.
 
 Follow `.editorconfig`, Kotlin explicit API mode and warnings as errors.
