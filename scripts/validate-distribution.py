@@ -4,10 +4,12 @@ import hashlib
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
+from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -18,8 +20,13 @@ if not __debug__:
     raise SystemExit("Verification needs Python assertions.")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--version", default="0.1.0-SNAPSHOT")
-parser.add_argument("--agent", action="store_true", help="Also check the example under the Java agent.")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--artifacts-only", action="store_true", help="Verify release files without starting the application.")
+mode.add_argument("--rehearse", action="store_true", help="Also exercise offline signing and publication refusals.")
+mode.add_argument("--agent", action="store_true", help="Also check the example under the Java agent.")
 args = parser.parse_args()
+if (args.rehearse or args.artifacts_only) and "SNAPSHOT" in args.version.upper():
+    parser.error("Supply a release --version.")
 version = args.version
 if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]*", version):
     parser.error("Invalid Maven version.")
@@ -106,13 +113,37 @@ publication_files = [artifact, sources, documentation, publication / f"jpgmq-{ve
 before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in publication_files}
 gradle("rebuild", ["jar", "sourcesJar", "javadocJar", "generatePomFileForMavenJavaPublication",
                    "generateMetadataFileForMavenJavaPublication", *rebuild])
+rebuilt = {}
 for name, digest in before.items():
-    rebuilt = (root / "build/publications/mavenJava" / ("pom-default.xml" if name.endswith(".pom") else "module.json")) \
-        if name.endswith((".pom", ".module")) else root / "build/libs" / name
-    assert hashlib.sha256(rebuilt.read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
+    if name.endswith((".pom", ".module")):
+        rebuilt[name] = root / "build/publications/mavenJava" / ("pom-default.xml" if name.endswith(".pom") else "module.json")
+    else:
+        rebuilt[name] = root / "build/libs" / name
+    assert hashlib.sha256(rebuilt[name].read_bytes()).hexdigest() == digest, f"Non-reproducible {name}"
 
-example = ["-p", "examples/consumer", f"-PjpgmqRepository={repository}", f"-PjpgmqVersion={version}"]
-with database() as env:
+release = output / "release"
+if release.exists():
+    shutil.rmtree(release)
+release.mkdir()
+for path in publication_files:
+    shutil.copy2(path, release / path.name)
+(release / "SHA256SUMS").write_text("".join(f"{before[name]}  {name}\n" for name in sorted(before)))
+gradle("release-artifacts", ["verifyReleaseArtifacts", f"-PreleaseChecksums={release / 'SHA256SUMS'}"])
+
+if args.artifacts_only:
+    raise SystemExit(0)
+if args.rehearse:
+    from rehearse import sign_and_verify
+    sign_and_verify(version, release, rebuilt)
+
+# Resolve jpgmq exclusively from the five files retained for publication.
+with TemporaryDirectory(dir=output) as local, database() as env:
+    target = Path(local) / publication.relative_to(repository)
+    target.mkdir(parents=True)
+    for name, digest in before.items():
+        shutil.copyfile(release / name, target / name)
+        assert hashlib.sha256((target / name).read_bytes()).hexdigest() == digest
+    example = ["-p", "examples/consumer", f"-PjpgmqRepository={local}", f"-PjpgmqVersion={version}"]
     gradle("seed", [*example, "installDist", "run", "--args=seed", "--rerun-tasks"], env)
     # Force both compilers to run again with only the POM for jpgmq.
     gradle("resume", [*example, "-PpomOnly", "run", "--args=resume", "--rerun-tasks"], env)
@@ -125,15 +156,6 @@ if args.agent:
         print(json.dumps(result), flush=True)
         reports.append(result)
     (output / "agent.json").write_text(json.dumps(reports, indent=2) + "\n")
-
-release = output / "release"
-if release.exists():
-    shutil.rmtree(release)
-release.mkdir()
-for path in publication_files:
-    shutil.copy2(path, release / path.name)
-(release / "SHA256SUMS").write_text("".join(f"{before[name]}  {name}\n" for name in sorted(before)))
-gradle("release-artifacts", ["verifyReleaseArtifacts", f"-PreleaseChecksums={release / 'SHA256SUMS'}"])
 
 summary = {"coordinates": f"io.github.jo-cube:jpgmq:{version}", "sha256": before,
            "production_classes": len(classes), "class_major": 69, "migrations": [p.name for p in sorted(migrations)],

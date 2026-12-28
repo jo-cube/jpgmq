@@ -132,7 +132,17 @@ if (providers.gradleProperty("publishRelease").orNull == "true") {
         publishToMavenCentral()
         signAllPublications()
     }
-    // The plugin registers end-of-build upload work here; reject changed bytes before registration.
+    verifyReleaseArtifacts.configure {
+        dependsOn("signMavenJavaPublication")
+        doLast {
+            releaseArtifacts.forEach { (name, path) ->
+                check(layout.buildDirectory.file("$path.asc").get().asFile.length() > 0) {
+                    "Missing signature for $name."
+                }
+            }
+        }
+    }
+    // The plugin registers end-of-build upload work here. Check bytes and signatures first.
     tasks.named("prepareMavenCentralPublishing") { dependsOn(verifyReleaseArtifacts) }
 }
 
