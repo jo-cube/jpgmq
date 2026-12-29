@@ -6,6 +6,9 @@ import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.postgresql.PGConnection
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.ExecutionException
@@ -63,6 +66,50 @@ internal class RequestTimeoutTest : StorageFixture() {
                 assertEquals(0L, p.publish(record).offset)
             }
             assertEquals("1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
+        }
+    }
+
+    @Test fun `poll restores the same pooled session even after cancellation and a lost reply`() {
+        db.executeAsAdmin("ALTER ROLE ${db.name} SET enable_bitmapscan=off")
+        oneSlot(source) { isAutoCommit = false }.use { pool ->
+            val pid = pool.pid()
+            fun returned() = pool.connection.use { c ->
+                assertEquals(pid, c.unwrap(PGConnection::class.java).backendPID)
+                assertFalse(c.autoCommit)
+                assertEquals("on", c.strings("SHOW enable_seqscan").single())
+                assertEquals("off", c.strings("SHOW enable_bitmapscan").single())
+            }
+            val probe = object : Intercept(pool) {
+                var lose = false
+                override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                    val rows = statement.executeQuery()
+                    if (lose && "WITH me AS" in statement.toString()) throw SQLException("Lost page", "08006")
+                    return rows
+                }
+            }
+            Consumer(probe, ConsumerConfig("local") {
+                requestTimeout = timeout
+                automaticCleanup = false
+            }).use { reader ->
+                reader.subscribe(topic)
+                assertTrue(reader.poll(Duration.ZERO).isEmpty())
+                returned()
+                source.connection.use { gate ->
+                    gate.autoCommit = false
+                    gate.createStatement().use { it.execute("LOCK jpgmq.log_${topic.id} IN ACCESS EXCLUSIVE MODE") }
+                    try {
+                        assertEquals("57014", assertThrows(SQLException::class.java) { reader.poll(Duration.ZERO) }.sqlState)
+                    } finally { gate.rollback() }
+                }
+                returned()
+                publish()
+                probe.lose = true
+                assertEquals("08006", assertThrows(SQLException::class.java) { reader.poll(Duration.ZERO) }.sqlState)
+                returned()
+                probe.lose = false
+                assertEquals(0L, reader.poll(Duration.ZERO).single().offset)
+                returned()
+            }
         }
     }
 

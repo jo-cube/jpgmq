@@ -25,7 +25,7 @@ internal open class TripTest : StorageFixture() {
 
     /**
      * Exact cost budget for one public operation:
-     * - [statements]: JDBC SQL executions (excluding transaction control)
+     * - [statements]: JDBC executions plus the poll planner statement (excluding transaction control)
      * - [trips]: wire request/response turns counted by [Meter]
      * - [wal]: max WAL bytes reported by PostgreSQL auto_explain
      * - [pages]: max shared buffer hits + reads reported by auto_explain
@@ -66,9 +66,17 @@ internal open class TripTest : StorageFixture() {
                 w = w.nextWarning
             }
             if (plans.isEmpty()) return
-            // Non-CALL statements emit nested plans first and the cumulative top-level plan last.
-            // CALL has no outer plan, so sum every plan executed inside the procedure.
-            val selected = if (sql != null && sql.trimStart().startsWith("CALL ", ignoreCase = true)) plans else listOf(plans.last())
+            // CALL has no outer plan. Poll has two top-level SELECTs.
+            // Other statements emit the cumulative top-level plan last.
+            val selected = when {
+                sql?.trimStart()?.startsWith("CALL ", ignoreCase = true) == true -> plans
+                sql != null && "WITH me AS" in sql -> {
+                    check(plans.size == 2)
+                    statements.incrementAndGet()
+                    plans
+                }
+                else -> listOf(plans.last())
+            }
             for (plan in selected) {
                 val fields = topLevelPlanFields(plan)
                 pages.addAndGet(jsonLong(fields, "Shared Hit Blocks") + jsonLong(fields, "Shared Read Blocks"))
@@ -258,6 +266,7 @@ internal open class TripTest : StorageFixture() {
                     pool.connection.use { raw ->
                         assertFalse(raw.autoCommit)
                         assertEquals(2000, raw.networkTimeout)
+                        assertEquals("on/on", raw.strings("SELECT current_setting('enable_seqscan')||'/'||current_setting('enable_bitmapscan')").single())
                     }
                 }
             }
@@ -331,8 +340,10 @@ internal open class TripTest : StorageFixture() {
             val faults = LostReplies(pool)
             consumer(faults, limit = 1).use { c ->
                 lateinit var batch: ConsumerBatch
-                check("join + read", Budget(11, 12, if (multiple) 4500L else 2600L,
-                    if (fullGuard) 250L else if (multiple) 140L else 100L,
+                // Even one-page tables now pay for index probes. Include the
+                // extra topic's heads and floors in the paired read.
+                check("join + read", Budget(12, 12, if (multiple) 4500L else 2600L,
+                    if (fullGuard) 250L else if (multiple) 180L else 125L,
                     "join transaction plus first indexed page read")) {
                     batch = c.poll(ZERO)
                 }
@@ -342,11 +353,11 @@ internal open class TripTest : StorageFixture() {
                 check("buffer", Budget(0, 0, 0, 0, "served from local fetch buffer")) { batch = c.poll(ZERO) }
                 check("block", Budget(2, 3, 220, 20, "begin check + effects + position update + commit")) { c.commit(batch) {} }
                 check("seek", Budget(1, 1, 200, 18, "single assignment seek update by PK")) { c.seek(tp, 0) }
-                check("read", Budget(1, 1, 120, if (fullGuard) 85L else 24L, "single indexed page read query")) { batch = c.poll(ZERO) }
+                check("read", Budget(2, 1, 120, if (fullGuard || multiple) 85L else 64L, "single indexed page read query")) { batch = c.poll(ZERO) }
                 faults.loseWrite = true
                 check("lost reply", Budget(2, 2, 360, 34, "lost update + single recovery fence")) { c.commit(batch) }
                 check("seek end", Budget(1, 1, 230, 22, "single assignment update from head")) { c.seekToEnd(tp) }
-                check("poll idle", Budget(1, 1, 120, if (fullGuard) 32L else 12L, "single indexed read seeing no unread offsets")) {
+                check("poll idle", Budget(2, 1, 120, if (multiple) 42L else 32L, "single indexed read seeing no unread offsets")) {
                     assertTrue(c.poll(ZERO).isEmpty())
                 }
                 check("beginningOffsets", Budget(1, 1, 0, if (fullGuard) 28L else 10L, "single boundary lookup by PK")) {
@@ -363,7 +374,7 @@ internal open class TripTest : StorageFixture() {
                     check("clear", Budget(2, 3, 220, 24, "begin check + clear block + restart update + commit")) { c.seekToBeginning(tp) {} }
                 } else {
                     db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
-                    check("gap", Budget(1, 1, 120, if (fullGuard) 48L else 30L, "single indexed read detecting expired gap")) {
+                    check("gap", Budget(2, 1, 120, if (multiple) 64L else 48L, "single indexed read detecting expired gap")) {
                         assertThrows(ExpiredMessagesException::class.java) { c.poll(ZERO) }
                     }
                 }
@@ -505,7 +516,7 @@ internal open class TripTest : StorageFixture() {
                                     p.publish(keyedRecord)
                                 }
                                 lateinit var b: ConsumerBatch
-                                check("held poll", Budget(1, 1, 150, if (topic.compacted) 180L else 155L,
+                                check("held poll", Budget(2, 1, 150, if (topic.compacted) 180L else 155L,
                                     "2000 MVCC versions on heads+assignments")) {
                                     b = c.poll(ZERO)
                                 }
@@ -514,7 +525,7 @@ internal open class TripTest : StorageFixture() {
                                     "2000 MVCC versions on assignments")) {
                                     c.commit(b)
                                 }
-                                check("held poll idle", Budget(1, 1, 150, if (topic.compacted) 165L else 135L,
+                                check("held poll idle", Budget(2, 1, 150, if (topic.compacted) 165L else 135L,
                                     "2000 MVCC versions on heads+assignments")) {
                                     assertTrue(c.poll(ZERO).isEmpty())
                                 }

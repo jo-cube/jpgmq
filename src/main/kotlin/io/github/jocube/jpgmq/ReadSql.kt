@@ -25,6 +25,10 @@ internal class ReadGroup(
         else -> 16
     }
     val sql = readSql()
+    val prepared = """
+        SELECT pg_catalog.set_config('enable_seqscan','off',true),pg_catalog.set_config('enable_bitmapscan','off',true);
+        $sql
+    """.trim()
 
     fun index(p: TopicPartition): Int? = bases[p.topic]?.plus(p.partition)
 
@@ -33,16 +37,14 @@ internal class ReadGroup(
             $membership
             SELECT me.retry,a.partition_id,a.generation,a.position,h.next_offset,a.topic_id,$refusal,
                    f.compacted_to,CASE WHEN a.eligible THEN a.start_target END,a.next_member_id IS NOT NULL
-            FROM me LEFT JOIN jpgmq.assignments a USING (group_id,member_id)
-            LEFT JOIN jpgmq.heads h USING (topic_id,partition_id)
-            LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)
+            FROM me LEFT $assignmentJoin
+            LEFT $headJoin
+            $floorJoin
         """.trim()
         val single = onlyGroup && topics.size == 1
         val index = if (single) "a.partition_id" else bases.entries.joinToString(
             " ", "a.partition_id + CASE a.topic_id ", " END"
         ) { (topic, base) -> "WHEN ${topic.id} THEN $base" }
-        val floorJoin = if (!carryBounds) "" else
-            "LEFT JOIN jpgmq.floors f ON f.topic_id=a.topic_id AND f.partition_id=a.partition_id"
         // Even an idle compacted partition outside this group can have
         // restarted or changed hands while another group stays busy.
         val bounds = if (!carryBounds) "" else """
@@ -84,7 +86,6 @@ internal class ReadGroup(
         val topic = if (single) "" else ",o.t"
         // Every page row has an owner. FULL preserves empty owners and
         // requires a hash or merge join even when group statistics are stale.
-        val join = if (single) "LEFT" else "FULL"
         return """
             $membership, input AS (
                 SELECT ?::bigint[] AS generations, ?::bigint[] AS offsets
@@ -92,9 +93,9 @@ internal class ReadGroup(
                 SELECT a.topic_id AS t,a.partition_id AS p,a.generation AS g,a.position AS k,
                        i.pos AS c,h.next_offset AS n,j.idx < ? AS wrapped,
                        a.next_member_id IS NOT NULL AS leaving $bounds $history
-                FROM me JOIN jpgmq.assignments a USING (group_id,member_id)
-                JOIN jpgmq.heads h ON h.topic_id=a.topic_id AND h.partition_id=a.partition_id
-                $floorJoin
+                FROM me $assignmentJoin
+                $headJoin
+                ${if (carryBounds) floorJoin else ""}
                 CROSS JOIN LATERAL (SELECT $index AS idx) j
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN generations[j.idx+1]=a.generation THEN offsets[j.idx+1]
@@ -113,7 +114,7 @@ internal class ReadGroup(
                 SELECT * FROM sized WHERE prior<?
             ), ordered AS (
                 SELECT me.retry,o.*,s.slot,s.b,s.e,s.charge $initial
-                FROM me LEFT JOIN (owned o $join JOIN page s ON (o.t,o.p)=(s.t,s.p)) ON true
+                FROM me LEFT JOIN (owned o FULL JOIN page s ON (o.t,o.p)=(s.t,s.p)) ON true
                 ORDER BY o.wrapped,o.t,o.p,s.e
             )
             SELECT o.retry,o.p,${fields("g","k","c","n")},CASE WHEN o.leaving THEN -4 ELSE o.slot END,CASE WHEN o.slot<>-1 THEN o.b END,o.e,
@@ -124,13 +125,28 @@ internal class ReadGroup(
     }
 }
 
+// A join filter can read every group's assignments before checking ownership.
+private const val assignmentJoin = """JOIN LATERAL (
+    SELECT * FROM jpgmq.assignments WHERE group_id=me.group_id AND member_id=me.member_id OFFSET 0
+) a ON true"""
+
+// Keep both key columns in the index probes, even when a whole
+// topic or the member's assignments were estimated as one row.
+private const val headJoin = """JOIN LATERAL (
+    SELECT next_offset FROM jpgmq.heads WHERE topic_id=a.topic_id AND partition_id=a.partition_id LIMIT 1
+) h ON true"""
+private const val floorJoin = """LEFT JOIN LATERAL (
+    SELECT compacted_to,forgotten_to,expired_to FROM jpgmq.floors
+    WHERE topic_id=a.topic_id AND partition_id=a.partition_id LIMIT 1
+) f ON true"""
+
 private const val refusal = """CASE WHEN pg_catalog.pg_is_in_recovery() THEN 'standby'
     WHEN pg_catalog.current_setting('transaction_isolation')='read committed' THEN NULL
     ELSE pg_catalog.current_setting('transaction_isolation') END"""
 
 private const val membership = """WITH me AS MATERIALIZED (
     SELECT m.group_id,m.member_id,CASE WHEN m.member_id IS NOT NULL THEN m.rebalance OR EXISTS (
-        SELECT FROM jpgmq.members x WHERE x.group_id=m.group_id AND x.lease_until<=pg_catalog.statement_timestamp()
+        SELECT FROM jpgmq.members x WHERE x.group_id=v.g AND x.lease_until<=pg_catalog.statement_timestamp()
     ) END AS retry
     FROM (VALUES (?::bigint,?::pg_catalog.uuid)) v(g,id)
     LEFT JOIN jpgmq.members m ON m.group_id=v.g AND m.member_id=v.id

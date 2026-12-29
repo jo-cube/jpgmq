@@ -84,7 +84,7 @@ has sought backwards.
 ## Reading
 
 Sort topics by ID and divide them into fixed groups of at most four.
-A single group always reads in one statement. For more groups poll all
+A single group reads in one round trip. For more groups poll all
 heads when idle, then choose a group with outstanding data in rotation.
 Every page includes all heads, so a backlog needs no preliminary check.
 Carry the compacted floor and eligible target even for idle topics
@@ -92,6 +92,14 @@ outside the group so a busy group cannot hide a restart or acquisition.
 Within a group, index generation and offset arrays by the topic's base
 plus its partition. Never reuse a buffered position for a new generation.
 One SQL byte window spans the group's time-based and compacted scans.
+
+After cleanup truncates a segment, `ANALYZE` can record zero pages.
+A cached plan may then scan the whole segment for every payload as it
+refills. In the same pgJDBC execution, a preceding SELECT discourages
+sequential and bitmap scans **before** the read is planned. Both settings
+are transaction-local, including on the locked retry. Lateral lookups
+keep the group and partition keys in the index conditions. A full join
+avoids comparing each assignment with every row on the page.
 
 Each ordinary read is one snapshot of membership, assignments and heads,
 with no tuple locks. A rotated partition order gives the next partition

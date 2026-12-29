@@ -80,9 +80,8 @@ internal class PauseTest : CompactFixture() {
     @Test fun `all paused still see heads and handovers without reading a payload`() {
         val pool = object : Intercept(source) {
             var paused = false
-            override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
-                val rows = statement.executeQuery()
-                if (!paused || "WITH me AS" !in statement.toString()) return rows
+            override fun result(rows: ResultSet): ResultSet {
+                if (!paused) return rows
                 return object : ResultSet by rows {
                     override fun next(): Boolean = rows.next().also {
                         if (it) assertNull(rows.getBytes(12), "received paused values")

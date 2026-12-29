@@ -166,6 +166,10 @@ so the driver can return binary arrays. Other wrappers keep their own
 threshold. If you disable tracking (`max_prepared_statements = 0`),
 set `prepareThreshold=0` too. Test cancellation through your proxy.
 
+JDBC wrappers must support `PreparedStatement.execute()`, `getMoreResults()`
+and `getResultSet()` for polls. The first result configures the planner
+for this transaction. The second carries the page.
+
 Keep settings transaction-local. JDBC `setTransactionIsolation` and
 `setReadOnly`, even through pool defaults or Spring, can leak to another
 client. Poll rejects wrong isolation. For other work issue
