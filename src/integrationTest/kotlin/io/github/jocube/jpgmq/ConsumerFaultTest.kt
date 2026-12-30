@@ -147,8 +147,8 @@ private class StatementBarrier(private val source: DataSource, private val phase
                 val s = c.prepareStatement(sql)
                 if (phase == "SET generation=h.g+1" && "SET position=h.target" in sql && armed.get()) {
                     return object : PreparedStatement by s {
-                        override fun executeQuery(): java.sql.ResultSet {
-                            s.executeQuery().close()
+                        override fun execute(): Boolean {
+                            s.execute()
                             throw SQLException("lost acknowledgement", "08006")
                         }
                     }

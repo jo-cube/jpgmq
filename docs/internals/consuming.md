@@ -149,9 +149,17 @@ the affected assignment rows in topic and partition order, validates member,
 generation and last observed saved position on **all** locked versions,
 then advances all or none. There is no subsequent member or group lock.
 
-SQLSTATE 57014 from execution of the auto-commit update proves rejection.
-Invalidate deliveries without trying to lock the same rows for recovery.
-Errors after execution, including during release, still need recovery.
+Commits and seeks use the same transaction-local planner settings as
+poll. Bind the group ID directly on the UPDATE too. With stale statistics,
+joining only through the locked rows can scan the entire assignment index.
+For a block, change the settings after application SQL returns. The earlier
+ownership check instead disables server preparation on that statement
+when the wrapper exposes pgJDBC.
+
+SQLSTATE 57014 from `execute()` of either the planner SELECT or the
+auto-commit update proves rejection. Invalidate deliveries without trying
+to lock the same rows for recovery. Failures after execution, even 57014
+from `getMoreResults()`, decoding or release, still need recovery.
 Cancellation of recovery itself leaves the original outcome unresolved.
 
 After a lost reply, lock in the same order. An earlier writer must finish
@@ -258,6 +266,12 @@ The last active caller queues leave behind outstanding work. An already
 dispatched heartbeat cannot recreate a deleted member.
 
 ## Boundary writes
+
+`beginningOffsets` probes the head and floor by partition with lateral
+limits. Both this query and the restart UPDATE can read the first log row
+in each refilled segment. Discouraging sequential and bitmap scans before
+planning keeps that search indexed. `endOffsets` only reads heads and
+retains its ordinary plan.
 
 A collection seek uses one ordered lock set and one validity test for all
 rows. The UPDATE samples each head or first retained log offset, and D,

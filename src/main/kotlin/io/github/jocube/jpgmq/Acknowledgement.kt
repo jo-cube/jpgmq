@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import org.postgresql.PGStatement
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
@@ -66,6 +67,8 @@ internal class Change(
             AND a.position=w.k ${if (seek) "" else "AND w.target>w.k"} AND pg_catalog.current_setting('transaction_isolation')='read committed'
         HAVING pg_catalog.count(*)=(SELECT pg_catalog.count(*) FROM wanted)
     """).use { s ->
+        // Never change planner settings before application SQL. Replan just this check instead.
+        if (s.isWrapperFor(PGStatement::class.java)) s.unwrap(PGStatement::class.java).prepareThreshold = 0
         s.executeQuery().use { r ->
             if (!r.next()) return null
             r.getString(1)
@@ -90,14 +93,14 @@ internal class Change(
         else -> "position=h.target"
     }
 
-    fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, """
+    fun apply(c: Connection, transaction: String? = null): Boolean = statement(c, INDEXED_PLAN + """
         $input, valid AS MATERIALIZED (
             SELECT pg_catalog.count(*)=(SELECT pg_catalog.count(*) FROM wanted) AS ok
             FROM held WHERE generation=g AND position=k
                 ${if (transaction == null) "" else "AND pg_catalog.pg_current_xact_id_if_assigned()=?::pg_catalog.xid8"}
         ), moved AS (
             UPDATE jpgmq.assignments a SET $update${if (seek) ",generation=h.g+1" else ""}
-            FROM held h,valid v WHERE $key AND v.ok RETURNING ${if (boundary != null) "a.position,a.topic_id,a.partition_id" else "1"}
+            FROM held h,valid v WHERE $key AND a.group_id=? AND v.ok RETURNING ${if (boundary != null) "a.position,a.topic_id,a.partition_id" else "1"}
         )
         SELECT ${if (boundary != null) "position,topic_id,partition_id" else "pg_catalog.count(*),NULL::bigint,NULL::int"} FROM moved
         UNION ALL
@@ -106,15 +109,11 @@ internal class Change(
     """).use { s ->
         var param = 8
         if (transaction != null) s.setString(param++, transaction)
+        // The join to held alone can scan the whole index when assignments looked empty.
+        s.setLong(param++, member.group)
         s.setLong(param++, member.group)
         s.setObject(param, member.id)
-        // Only a rejection during execution proves the auto-commit write failed.
-        // A later failure decoding the reply or recycling the loan still needs a fence.
-        val result = try { s.executeQuery() } catch (error: SQLException) {
-            if (transaction == null && error.sqlState == "57014") throw CommitException(WriteOutcome.NOT_COMMITTED, error)
-            throw error
-        }
-        result.use { r ->
+        s.indexedQuery(autoCommitWrite = transaction == null).use { r ->
             var accepted = false
             while (r.next()) {
                 val value = r.getLong(1)
@@ -164,17 +163,28 @@ internal enum class Boundary {
         }
     }
 
+    private val lookup get() = if (this == END) "JOIN jpgmq.heads n ON n.topic_id=w.t AND n.partition_id=w.p" else """
+        JOIN LATERAL (
+            SELECT topic_id,partition_id,next_offset FROM jpgmq.heads
+            WHERE topic_id=w.t AND partition_id=w.p LIMIT 1
+        ) n ON true
+        LEFT JOIN LATERAL (
+            SELECT expired_to FROM jpgmq.floors WHERE topic_id=w.t AND partition_id=w.p LIMIT 1
+        ) f ON true
+    """
+
     fun read(c: Connection, partitions: Set<TopicPartition>): Map<TopicPartition, Long> = c.prepareStatement("""
+        ${if (this == BEGINNING) INDEXED_PLAN else ""}
         SELECT n.topic_id,n.partition_id,${offset(partitions)}
         FROM ROWS FROM (pg_catalog.unnest(?::bigint[]), pg_catalog.unnest(?::int[])) w(t,p)
-        JOIN jpgmq.heads n ON n.topic_id=w.t AND n.partition_id=w.p
-        ${if (this == BEGINNING) "LEFT JOIN jpgmq.floors f USING (topic_id,partition_id)" else ""}
+        $lookup
         WHERE NOT pg_catalog.pg_is_in_recovery()
-    """).use { s ->
+    """.trimStart()).use { s ->
         s.setObject(1, partitions.map { it.topic.id }.toLongArray(), Types.ARRAY)
         s.setObject(2, partitions.map { it.partition }.toIntArray(), Types.ARRAY)
         val topics = partitions.associate { it.topic.id to it.topic }
-        s.executeQuery().use { rows ->
+        val result = if (this == BEGINNING) s.indexedQuery() else s.executeQuery()
+        result.use { rows ->
             buildMap {
                 while (rows.next()) {
                     val p = TopicPartition(topics.getValue(rows.getLong(1)), rows.getInt(2))

@@ -113,6 +113,64 @@ internal class RequestTimeoutTest : StorageFixture() {
         }
     }
 
+    @Test fun `commit and restart preserve planner settings inside blocks and on the next loan`() {
+        publish()
+        oneSlot(source) { isAutoCommit = false; connectionInitSql = "SET enable_bitmapscan=off" }.use { pool ->
+            val pid = pool.pid()
+            fun checkSettings(c: Connection) {
+                assertEquals("$pid/on/off", c.strings("""
+                    SELECT pg_backend_pid()||'/'||current_setting('enable_seqscan')||'/'||current_setting('enable_bitmapscan')
+                """).single())
+            }
+            consumer(pool).use { reader ->
+                val batch = reader.poll(Duration.ZERO)
+                reader.commit(batch, ::checkSettings)
+                pool.connection.use(::checkSettings)
+                reader.seekToBeginning(reader.assignment(), ::checkSettings)
+                pool.connection.use(::checkSettings)
+                reader.beginningOffsets(reader.assignment())
+                pool.connection.use(::checkSettings)
+                reader.commit(reader.poll(Duration.ZERO))
+                pool.connection.use(::checkSettings)
+            }
+        }
+    }
+
+    @Test fun `cancellation during planner setup rejects the write but a late cancellation needs a fence`() {
+        publish()
+        db.execute("""
+            CREATE FUNCTION cancel_setup() RETURNS void LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'cancelled' USING ERRCODE='57014'; END $$
+        """)
+        val probe = object : DataSource by source {
+            var cancelSetup = true
+            override fun getConnection(): Connection {
+                val raw = source.connection
+                return object : Connection by raw {
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        if ("FROM held h,valid v" !in sql) return raw.prepareStatement(sql)
+                        if (cancelSetup) return raw.prepareStatement(sql.replace(INDEXED_PLAN, "SELECT cancel_setup();"))
+                        val s = raw.prepareStatement(sql)
+                        return object : PreparedStatement by s {
+                            override fun getMoreResults(): Boolean = throw SQLException("Late cancellation", "57014")
+                        }
+                    }
+                }
+            }
+        }
+        consumer(probe).use { reader ->
+            val first = reader.poll(Duration.ZERO)
+            val rejected = assertThrows(CommitException::class.java) { reader.commit(first) }
+            assertEquals(WriteOutcome.NOT_COMMITTED, rejected.outcome)
+            assertEquals("57014", rejected.sqlState)
+            fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE partition_id=0")
+            assertEquals("1/0", state())
+            probe.cancelSetup = false
+            reader.commit(reader.poll(Duration.ZERO))
+            assertEquals("2/1", state())
+        }
+    }
+
     @Test fun `an earlier server cancellation is not a request timeout`() {
         oneSlot(source) { connectionInitSql = "SET statement_timeout = '100ms'" }.use { pool ->
             Publisher(pool, PublisherConfig { automaticCleanup = false }).use { p ->

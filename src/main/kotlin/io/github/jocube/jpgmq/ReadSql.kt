@@ -1,5 +1,8 @@
 package io.github.jocube.jpgmq
 
+internal const val INDEXED_PLAN =
+    "SELECT pg_catalog.set_config('enable_seqscan','off',true),pg_catalog.set_config('enable_bitmapscan','off',true);"
+
 // Bound plan size and relation locks. Four default rings touch at most
 // 32 log leaves, regardless of the length of the subscription.
 internal const val TOPICS_PER_READ = 4
@@ -25,10 +28,7 @@ internal class ReadGroup(
         else -> 16
     }
     val sql = readSql()
-    val prepared = """
-        SELECT pg_catalog.set_config('enable_seqscan','off',true),pg_catalog.set_config('enable_bitmapscan','off',true);
-        $sql
-    """.trim()
+    val prepared = INDEXED_PLAN + sql
 
     fun index(p: TopicPartition): Int? = bases[p.topic]?.plus(p.partition)
 

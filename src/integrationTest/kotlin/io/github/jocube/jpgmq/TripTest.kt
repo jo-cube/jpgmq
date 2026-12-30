@@ -25,7 +25,7 @@ internal open class TripTest : StorageFixture() {
 
     /**
      * Exact cost budget for one public operation:
-     * - [statements]: JDBC executions plus the poll planner statement (excluding transaction control)
+     * - [statements]: JDBC executions plus planner statements (excluding transaction control)
      * - [trips]: wire request/response turns counted by [Meter]
      * - [wal]: max WAL bytes reported by PostgreSQL auto_explain
      * - [pages]: max shared buffer hits + reads reported by auto_explain
@@ -66,12 +66,13 @@ internal open class TripTest : StorageFixture() {
                 w = w.nextWarning
             }
             if (plans.isEmpty()) return
-            // CALL has no outer plan. Poll has two top-level SELECTs.
+            // CALL has no outer plan. Indexed queries have two top-level SELECTs.
             // Other statements emit the cumulative top-level plan last.
             val selected = when {
                 sql?.trimStart()?.startsWith("CALL ", ignoreCase = true) == true -> plans
-                sql != null && "WITH me AS" in sql -> {
-                    check(plans.size == 2)
+                sql?.startsWith(INDEXED_PLAN) == true -> {
+                    // The block preflight's portal can close here too.
+                    check(plans.size == 2 || plans.size == 3 && "pg_current_xact_id()" in plans.first())
                     statements.incrementAndGet()
                     plans
                 }
@@ -334,6 +335,9 @@ internal open class TripTest : StorageFixture() {
                 group.rebalance(second)
             }
             group.rebalance(first)
+            // Remove dead versions from takeover and leave. Otherwise an unrelated
+            // commit or seek can pay their on-access pruning WAL.
+            db.execute("VACUUM jpgmq.assignments")
 
             // 4. Consumer: join+read, commit, buffer, effects, seek, read, lost reply, boundaries, time search, gap/restart
             val tp = TopicPartition(topic, 0)
@@ -347,20 +351,20 @@ internal open class TripTest : StorageFixture() {
                     "join transaction plus first indexed page read")) {
                     batch = c.poll(ZERO)
                 }
-                check("commit", Budget(1, 1, if (multiple) 320L else 180L, if (multiple) 20L else 18L,
+                check("commit", Budget(2, 1, if (multiple) 320L else 180L, if (multiple) 20L else 18L,
                     "single assignment position update by PK")) { c.commit(batch) }
                 check("duplicate", Budget(0, 0, 0, 0, "no unsaved progress")) { c.commit() }
                 check("buffer", Budget(0, 0, 0, 0, "served from local fetch buffer")) { batch = c.poll(ZERO) }
-                check("block", Budget(2, 3, 220, 20, "begin check + effects + position update + commit")) { c.commit(batch) {} }
-                check("seek", Budget(1, 1, 200, 18, "single assignment seek update by PK")) { c.seek(tp, 0) }
+                check("block", Budget(3, 3, 220, 20, "begin check + effects + position update + commit")) { c.commit(batch) {} }
+                check("seek", Budget(2, 1, 200, 18, "single assignment seek update by PK")) { c.seek(tp, 0) }
                 check("read", Budget(2, 1, 120, if (fullGuard || multiple) 85L else 64L, "single indexed page read query")) { batch = c.poll(ZERO) }
                 faults.loseWrite = true
-                check("lost reply", Budget(2, 2, 360, 34, "lost update + single recovery fence")) { c.commit(batch) }
-                check("seek end", Budget(1, 1, 230, 22, "single assignment update from head")) { c.seekToEnd(tp) }
+                check("lost reply", Budget(3, 2, 360, 34, "lost update + single recovery fence")) { c.commit(batch) }
+                check("seek end", Budget(2, 1, 230, 22, "single assignment update from head")) { c.seekToEnd(tp) }
                 check("poll idle", Budget(2, 1, 120, if (multiple) 42L else 32L, "single indexed read seeing no unread offsets")) {
                     assertTrue(c.poll(ZERO).isEmpty())
                 }
-                check("beginningOffsets", Budget(1, 1, 0, if (fullGuard) 28L else 10L, "single boundary lookup by PK")) {
+                check("beginningOffsets", Budget(2, 1, 0, if (topic.compacted) 7L else if (fullGuard) 28L else 25L, "head and floor or first log row")) {
                     c.beginningOffsets(listOf(tp))
                 }
                 check("endOffsets", Budget(1, 1, 0, 8, "single head lookup by PK")) { c.endOffsets(listOf(tp)) }
@@ -370,8 +374,8 @@ internal open class TripTest : StorageFixture() {
                 }
                 c.seek(tp, 0)
                 if (topic.compacted) {
-                    check("restart", Budget(1, 1, 200, 24, "single assignment restart update")) { c.seekToBeginning(tp) }
-                    check("clear", Budget(2, 3, 220, 24, "begin check + clear block + restart update + commit")) { c.seekToBeginning(tp) {} }
+                    check("restart", Budget(2, 1, 200, 24, "single assignment restart update")) { c.seekToBeginning(tp) }
+                    check("clear", Budget(3, 3, 220, 24, "begin check + clear block + restart update + commit")) { c.seekToBeginning(tp) {} }
                 } else {
                     db.execute("TRUNCATE jpgmq.log_${topic.id}_0")
                     check("gap", Budget(2, 1, 120, if (multiple) 64L else 48L, "single indexed read detecting expired gap")) {
@@ -521,7 +525,7 @@ internal open class TripTest : StorageFixture() {
                                     b = c.poll(ZERO)
                                 }
                                 assertEquals(1, b.size)
-                                check("held commit", Budget(1, 1, 220, if (topic.compacted) 225L else 175L,
+                                check("held commit", Budget(2, 1, 220, if (topic.compacted) 225L else 175L,
                                     "2000 MVCC versions on assignments")) {
                                     c.commit(b)
                                 }

@@ -4,6 +4,7 @@ import org.postgresql.util.PSQLException
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.SQLTimeoutException
 import java.sql.Statement
@@ -136,6 +137,19 @@ private class TimedConnection(private val raw: Connection, millis: Int) : Connec
             if (limit != original) raw.setNetworkTimeout(Runnable::run, original)
         }
     }
+}
+
+// pgJDBC sends both commands before Sync. The settings in INDEXED_PLAN
+// must run before planning the second statement and expire with its transaction.
+internal fun PreparedStatement.indexedQuery(autoCommitWrite: Boolean = false): ResultSet {
+    // A server cancellation of either command rejects the whole write.
+    // After execute returns, even a 57014 while reading the reply needs a fence.
+    val first = try { execute() } catch (error: SQLException) {
+        if (autoCommitWrite && error.sqlState == "57014") throw CommitException(WriteOutcome.NOT_COMMITTED, error)
+        throw error
+    }
+    if (!first || !moreResults) throw SQLException("Missing result after planner settings.")
+    return resultSet
 }
 
 // Each cancel can block on its own connection. Never serialize them across loans.

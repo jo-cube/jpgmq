@@ -22,9 +22,9 @@ internal open class Intercept(private val source: DataSource) : DataSource by so
             override fun prepareStatement(sql: String): PreparedStatement {
                 val statement = connection.prepareStatement(sql)
                 return object : PreparedStatement by statement {
-                    // Run the same before/after hooks on the poll's two-result execution.
+                    // Run the same before/after hooks on two-result executions.
                     override fun execute(): Boolean {
-                        if ("WITH me AS" !in sql) return statement.execute()
+                        if (!sql.startsWith(INDEXED_PLAN)) return statement.execute()
                         calls.incrementAndGet()
                         execute(connection, object : PreparedStatement by statement {
                             override fun executeQuery(): ResultSet {

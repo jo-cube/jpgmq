@@ -64,10 +64,7 @@ internal fun readPage(
         s.setInt(7, limit)
         s.setInt(8, budget)
     }
-    // pgJDBC sends both commands before Sync. The local settings must run
-    // before planning the read and expire with its transaction, even on error.
-    if (!s.execute() || !s.moreResults) throw SQLException("Missing poll result.")
-    s.resultSet.use { rows ->
+    s.indexedQuery().use { rows ->
         // A standby can be missing even the join. Check the server before
         // interpreting a null retry flag as loss of membership.
         check(rows.next())
