@@ -322,6 +322,8 @@ internal open class TripTest : StorageFixture() {
             val group = Membership(pool, ConsumerConfig("probe"), subscription)
             val first = group.join()
             db.execute("ANALYZE")
+            // ANALYZE on a separate connection can outlast the pool's validation window.
+            pool.connection.close()
             check("heartbeat", Budget(1, 1, 180, 14, "one member lease update by PK")) {
                 assertTrue(group.heartbeat(first, System.nanoTime() + 45_000_000_000L))
             }
@@ -398,6 +400,9 @@ internal open class TripTest : StorageFixture() {
             }
 
             // 5. Cleanup: warm maintain once for PL/pgSQL compilation, then budget steady-state passes
+            // Publish the writer's insert counts before an idle compacted topic samples
+            // them. A later statistics flush would wake it during the resting check.
+            pool.borrow { it.strings("SELECT pg_stat_force_next_flush()") }
             maintain(pool)
             db.execute("UPDATE jpgmq.cleanup_clock SET looked_at='-infinity',reported_at='-infinity'")
             check("cleanup", Budget(1, 1, 220, if (multiple) 45L else 30L, "one maintain procedure call")) { maintain(pool) }
