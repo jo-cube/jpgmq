@@ -47,7 +47,7 @@ internal open class ReadPlanTest : StorageFixture() {
             val probe = object : Intercept(driver) {
                 override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
                     val pg = statement.unwrap(PGStatement::class.java)
-                    if (statement.toString().startsWith("WITH me AS MATERIALIZED")) seen.add(pg.prepareThreshold)
+                    if ("WITH me AS MATERIALIZED" in statement.toString()) seen.add(pg.prepareThreshold)
                     else assertEquals(threshold, pg.prepareThreshold)
                     return statement.executeQuery()
                 }
@@ -75,6 +75,8 @@ internal open class ReadPlanTest : StorageFixture() {
         for (budget in setOf(config.fetchMaxBytes, 4 * MIB)) {
             val limit = 1 + (budget - 1) / 1000
             source.connection.use { c ->
+                // Keep the poll's transaction-local planner settings for EXPLAIN.
+                c.autoCommit = false
                 val page = readPage(c, member, config.groupId, emptyMap(), ReadGroup(subscription, true), limit, budget)
                 assertEquals(limit, page!!.rows)
                 c.prepareStatement("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " +
@@ -94,6 +96,7 @@ internal open class ReadPlanTest : StorageFixture() {
                         }
                     }
                 }
+                c.rollback()
             }
             assertEquals(before, temp())
         }

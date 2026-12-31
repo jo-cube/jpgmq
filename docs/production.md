@@ -161,10 +161,25 @@ ignore_startup_parameters = extra_float_digits
 
 With prepared statement tracking enabled, keep the driver’s default
 `prepareThreshold`. If this setting is positive and the wrapper lets
-jpgmq reach pgJDBC’s `PGStatement`, jpgmq prepares reads on first use
-so the driver can return binary arrays. Other wrappers keep their own
-threshold. If you disable tracking (`max_prepared_statements = 0`),
-set `prepareThreshold=0` too. Test cancellation through your proxy.
+jpgmq reach pgJDBC’s `PGStatement`, jpgmq prepares polls on first use
+so the driver can return binary arrays. Wrappers that hide `PGStatement`
+keep their own threshold. If you disable tracking
+(`max_prepared_statements = 0`), set `prepareThreshold=0` too.
+Test cancellation through your proxy.
+
+JDBC wrappers must support `PreparedStatement.execute()`, `getMoreResults()`
+and `getResultSet()` for polls, `beginningOffsets`, commits and seeks.
+The first result configures the planner for this transaction. The second
+carries the page, offsets or write result in the same round trip.
+`pg_stat_statements` therefore counts two statements for each of these calls.
+For commits and seeks with a block, the settings apply only after the
+block returns. They expire at commit or rollback.
+
+With `prepareThreshold=-1`, the pool must let jpgmq unwrap
+`org.postgresql.jdbc.PgConnection`. For these two-statement calls jpgmq
+uses threshold 1 to avoid a pgJDBC result format mismatch. It restores
+the connection settings before executing the statements. If your pool
+hides the driver connection, use the default threshold or 1 instead.
 
 Keep settings transaction-local. JDBC `setTransactionIsolation` and
 `setReadOnly`, even through pool defaults or Spring, can leak to another

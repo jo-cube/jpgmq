@@ -28,6 +28,29 @@ reader’s periodic request to renew its lease. A `next_member_id` means a
 transfer to that reader is pending. Have the current owner finish,
 commit and poll so the next reader can start.
 
+## Poll slows down after cleanup on 0.1.0-alpha.2
+
+If lag grows suddenly and polls time out with SQLSTATE `57014`, run this
+query twice a few seconds apart while the consumer is behind.
+
+```sql
+SELECT relname, n_live_tup, seq_scan, seq_tup_read
+FROM pg_stat_user_tables
+WHERE schemaname = 'jpgmq' AND relname ~ '^log_[0-9]+_[0-9]+$'
+ORDER BY seq_tup_read DESC;
+```
+
+A segment sampled while empty can keep a plan that scans it for each
+row returned. Watch for `seq_tup_read` increasing by many times the
+segment's row count while few messages are delivered. The counters
+include other queries too. Ask the owner to run `ANALYZE` on the
+affected **refilled** table using its qualified name, for example
+`ANALYZE jpgmq.log_1_0`. This refreshes the plan until the problem
+recurs. Until you upgrade, a dedicated consumer pool can also set
+`enable_seqscan=off` and `enable_bitmapscan=off` at connection startup.
+These settings affect every query on that connection. Keep them out
+of shared pools and transaction-pooling proxies.
+
 ## A message always fails
 
 If later orders must wait for this one, stop and fix it before retention

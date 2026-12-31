@@ -153,7 +153,7 @@ afterwards. The rehearsal uses a temporary keyring and schedules no upload.
 
 ```sh
 python3 -m unittest discover -s scripts -p 'test_*.py'
-GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --version 0.1.0-alpha.2 --rehearse
+GRADLE_OFFLINE=1 python3 scripts/validate-distribution.py --version 0.1.0-alpha.3 --rehearse
 ```
 
 Manual release validation and a published GitHub release both require an
@@ -168,8 +168,8 @@ It rebuilds and compares the five files without a database or test suite.
 The `verified-publication` artifact holds those files and `SHA256SUMS` for
 90 days. Normal builds use `0.1.0-SNAPSHOT`. Release builds pass the tag's
 version as `-PreleaseVersion`. Applications use `mavenCentral()` and
-`io.github.jo-cube:jpgmq:0.1.0-alpha.2`. The standalone example selects it
-with `-PjpgmqVersion=0.1.0-alpha.2`.
+`io.github.jo-cube:jpgmq:0.1.0-alpha.3`. The standalone example selects it
+with `-PjpgmqVersion=0.1.0-alpha.3`.
 
 Only the published release event can start `publish` in the `maven-central`
 environment. It checks out the verified commit, rechecks the tag before

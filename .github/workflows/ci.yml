@@ -67,7 +67,7 @@ jobs:
           ./gradlew integrationTest --tests '*StormTest' --info --warning-mode=fail | tee build/ci/storm.log
       - name: Build, compare, sign offline and run the release files
         if: matrix.id == 'rehearsal'
-        run: python3 scripts/validate-distribution.py --version 0.1.0-alpha.2 --rehearse
+        run: python3 scripts/validate-distribution.py --version 0.1.0-alpha.3 --rehearse
       - name: Collect server logs and seeds before teardown
         if: always()
         run: |

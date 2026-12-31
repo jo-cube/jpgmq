@@ -40,7 +40,7 @@ internal fun readPage(
     group: ReadGroup,
     limit: Int,
     budget: Int,
-): Page? = c.prepareStatement(group.sql).use { s ->
+): Page? = c.prepareStatement(group.prepared).use { s ->
     if (s.isWrapperFor(PGStatement::class.java)) {
         val pg = s.unwrap(PGStatement::class.java)
         if (pg.prepareThreshold > 1) pg.prepareThreshold = 1
@@ -64,7 +64,7 @@ internal fun readPage(
         s.setInt(7, limit)
         s.setInt(8, budget)
     }
-    s.executeQuery().use { rows ->
+    s.indexedQuery().use { rows ->
         // A standby can be missing even the join. Check the server before
         // interpreting a null retry flag as loss of membership.
         check(rows.next())

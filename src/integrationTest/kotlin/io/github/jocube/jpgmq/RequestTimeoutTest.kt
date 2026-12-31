@@ -6,6 +6,9 @@ import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.postgresql.PGConnection
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.ExecutionException
@@ -63,6 +66,108 @@ internal class RequestTimeoutTest : StorageFixture() {
                 assertEquals(0L, p.publish(record).offset)
             }
             assertEquals("1", scalar("SELECT count(*) FROM jpgmq.messages_events"))
+        }
+    }
+
+    @Test fun `poll restores the same pooled session even after cancellation and a lost reply`() {
+        db.executeAsAdmin("ALTER ROLE ${db.name} SET enable_bitmapscan=off")
+        oneSlot(source) { isAutoCommit = false }.use { pool ->
+            val pid = pool.pid()
+            fun returned() = pool.connection.use { c ->
+                assertEquals(pid, c.unwrap(PGConnection::class.java).backendPID)
+                assertFalse(c.autoCommit)
+                assertEquals("on", c.strings("SHOW enable_seqscan").single())
+                assertEquals("off", c.strings("SHOW enable_bitmapscan").single())
+            }
+            val probe = object : Intercept(pool) {
+                var lose = false
+                override fun execute(connection: Connection, statement: PreparedStatement): ResultSet {
+                    val rows = statement.executeQuery()
+                    if (lose && "WITH me AS" in statement.toString()) throw SQLException("Lost page", "08006")
+                    return rows
+                }
+            }
+            Consumer(probe, ConsumerConfig("local") {
+                requestTimeout = timeout
+                automaticCleanup = false
+            }).use { reader ->
+                reader.subscribe(topic)
+                assertTrue(reader.poll(Duration.ZERO).isEmpty())
+                returned()
+                source.connection.use { gate ->
+                    gate.autoCommit = false
+                    gate.createStatement().use { it.execute("LOCK jpgmq.log_${topic.id} IN ACCESS EXCLUSIVE MODE") }
+                    try {
+                        assertEquals("57014", assertThrows(SQLException::class.java) { reader.poll(Duration.ZERO) }.sqlState)
+                    } finally { gate.rollback() }
+                }
+                returned()
+                publish()
+                probe.lose = true
+                assertEquals("08006", assertThrows(SQLException::class.java) { reader.poll(Duration.ZERO) }.sqlState)
+                returned()
+                probe.lose = false
+                assertEquals(0L, reader.poll(Duration.ZERO).single().offset)
+                returned()
+            }
+        }
+    }
+
+    @Test fun `commit and restart preserve planner settings inside blocks and on the next loan`() {
+        publish()
+        oneSlot(source) { isAutoCommit = false; connectionInitSql = "SET enable_bitmapscan=off" }.use { pool ->
+            val pid = pool.pid()
+            fun checkSettings(c: Connection) {
+                assertEquals("$pid/on/off", c.strings("""
+                    SELECT pg_backend_pid()||'/'||current_setting('enable_seqscan')||'/'||current_setting('enable_bitmapscan')
+                """).single())
+            }
+            consumer(pool).use { reader ->
+                val batch = reader.poll(Duration.ZERO)
+                reader.commit(batch, ::checkSettings)
+                pool.connection.use(::checkSettings)
+                reader.seekToBeginning(reader.assignment(), ::checkSettings)
+                pool.connection.use(::checkSettings)
+                reader.beginningOffsets(reader.assignment())
+                pool.connection.use(::checkSettings)
+                reader.commit(reader.poll(Duration.ZERO))
+                pool.connection.use(::checkSettings)
+            }
+        }
+    }
+
+    @Test fun `cancellation during planner setup rejects the write but a late cancellation needs a fence`() {
+        publish()
+        db.execute("""
+            CREATE FUNCTION cancel_setup() RETURNS void LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'cancelled' USING ERRCODE='57014'; END $$
+        """)
+        val probe = object : DataSource by source {
+            var cancelSetup = true
+            override fun getConnection(): Connection {
+                val raw = source.connection
+                return object : Connection by raw {
+                    override fun prepareStatement(sql: String): PreparedStatement {
+                        if ("FROM held h,valid v" !in sql) return raw.prepareStatement(sql)
+                        if (cancelSetup) return raw.prepareStatement(sql.replace(INDEXED_PLAN, "SELECT cancel_setup();"))
+                        val s = raw.prepareStatement(sql)
+                        return object : PreparedStatement by s {
+                            override fun getMoreResults(): Boolean = throw SQLException("Late cancellation", "57014")
+                        }
+                    }
+                }
+            }
+        }
+        consumer(probe).use { reader ->
+            val first = reader.poll(Duration.ZERO)
+            val rejected = assertThrows(CommitException::class.java) { reader.commit(first) }
+            assertEquals(WriteOutcome.NOT_COMMITTED, rejected.outcome)
+            assertEquals("57014", rejected.sqlState)
+            fun state() = scalar("SELECT generation||'/'||position FROM jpgmq.assignments WHERE partition_id=0")
+            assertEquals("1/0", state())
+            probe.cancelSetup = false
+            reader.commit(reader.poll(Duration.ZERO))
+            assertEquals("2/1", state())
         }
     }
 

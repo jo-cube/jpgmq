@@ -3,8 +3,11 @@ package io.github.jocube.jpgmq
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
 import org.postgresql.PGConnection
+import org.postgresql.ds.PGSimpleDataSource
+import org.postgresql.jdbc.PgConnection
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -15,6 +18,39 @@ import java.util.concurrent.TimeUnit.SECONDS
 import javax.sql.DataSource
 
 internal class EnvironmentTest : StorageFixture() {
+    @ParameterizedTest
+    @CsvSource("prepareThreshold,-1", "prepareThreshold,0", "preferQueryMode,simple", "defaultRowFetchSize,1", "autosave,always")
+    fun `driver settings preserve both results for reads and writes`(property: String, value: String) {
+        val driver = db.proxied(db.port) as PGSimpleDataSource
+        driver.setProperty(property, value)
+        val first = TopicPartition(topic, 0)
+        oneSlot(driver).use { pool ->
+            Publisher(pool, PublisherConfig { automaticCleanup = false }).use { p ->
+                p.publish(List(2) { PublishRecord(topic, null, byteArrayOf(1), partition = 0) })
+            }
+            consumer(pool, limit = 1).use { c ->
+                val one = c.poll(ZERO)
+                assertEquals(0L, one.single().offset)
+                c.commit(one)
+                assertEquals(1L, c.committed(first))
+                val two = c.poll(ZERO)
+                assertEquals(1L, two.single().offset)
+                c.commit(two) { assertEquals("1", it.strings("SELECT 1").single()) }
+                assertEquals(2L, c.committed(first))
+                val all = c.assignment()
+                assertEquals(all.associateWith { 0L }, c.beginningOffsets(all))
+                c.seekToBeginning(all)
+                assertEquals(0L, c.committed(first))
+                assertEquals(0L, c.poll(ZERO).single().offset)
+            }
+            pool.connection.use {
+                val pg = it.unwrap(PgConnection::class.java)
+                assertEquals(driver.prepareThreshold, pg.prepareThreshold)
+                assertEquals(driver.prepareThreshold == -1, pg.forceBinary)
+            }
+        }
+    }
+
     @Test fun `the documented role can open and use existing and future topics without DDL`() {
         val role = db.name + "_app"
         val guide = java.nio.file.Files.readString(java.nio.file.Path.of("docs/production.md"))

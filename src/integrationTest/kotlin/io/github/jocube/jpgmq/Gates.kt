@@ -13,6 +13,7 @@ internal fun CountDownLatch.pass() = check(await(10, SECONDS)) { "Gate timed out
 internal open class Intercept(private val source: DataSource) : DataSource by source {
     val calls = AtomicInteger()
     open fun execute(connection: Connection, statement: PreparedStatement): ResultSet = statement.executeQuery()
+    open fun result(rows: ResultSet): ResultSet = rows
     open fun release(connection: Connection) = connection.close()
 
     override fun getConnection(): Connection {
@@ -21,6 +22,20 @@ internal open class Intercept(private val source: DataSource) : DataSource by so
             override fun prepareStatement(sql: String): PreparedStatement {
                 val statement = connection.prepareStatement(sql)
                 return object : PreparedStatement by statement {
+                    // Run the same before/after hooks on two-result executions.
+                    override fun execute(): Boolean {
+                        if (!sql.startsWith(INDEXED_PLAN)) return statement.execute()
+                        calls.incrementAndGet()
+                        execute(connection, object : PreparedStatement by statement {
+                            override fun executeQuery(): ResultSet {
+                                check(statement.execute())
+                                return statement.resultSet
+                            }
+                            override fun toString() = statement.toString()
+                        })
+                        return true
+                    }
+                    override fun getResultSet(): ResultSet = result(statement.resultSet)
                     override fun executeQuery(): ResultSet {
                         calls.incrementAndGet()
                         return execute(connection, statement)

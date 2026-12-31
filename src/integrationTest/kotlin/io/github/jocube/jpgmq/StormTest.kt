@@ -54,6 +54,7 @@ private class Storm(private val seed: Long) : StorageFixture() {
             })
         }
         journal(topics)
+        db.execute("ANALYZE " + topics.joinToString { "jpgmq.log_${it.id}" })
         due() // Turn the DELETE log under writers, retaining all events for the final recount.
         db.execute("CREATE TABLE effects(seq bigserial, p int, n bigint, v text, PRIMARY KEY(p,n))")
         HikariDataSource(HikariConfig().apply {
@@ -116,6 +117,14 @@ private class Storm(private val seed: Long) : StorageFixture() {
                 pass.failure?.let { error(it) }
                 cursor = pass.id ?: 0
                 pass.id?.let(cleaned::add)
+                val done = pass.done
+                if (done != null && done.startsWith("empty ") && !done.startsWith("empty blocked ")) {
+                    // The new first segment follows the one just truncated.
+                    pool.connection.use { c ->
+                        val slot = c.strings("SELECT (first_segment-1)%slots FROM jpgmq.topics WHERE id=${pass.id}").single()
+                        c.createStatement().use { it.execute("ANALYZE jpgmq.log_${pass.id}_$slot") }
+                    }
+                }
             }
             worker("lookup") { random ->
                 val t = topics.random(random)
