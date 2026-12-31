@@ -174,6 +174,12 @@ carries the page, offsets or write result in the same round trip.
 For commits and seeks with a block, the settings apply only after the
 block returns. They expire at commit or rollback.
 
+With `prepareThreshold=-1`, the pool must let jpgmq unwrap
+`org.postgresql.jdbc.PgConnection`. For these two-statement calls jpgmq
+uses threshold 1 to avoid a pgJDBC result format mismatch. It restores
+the connection settings before executing the statements. If your pool
+hides the driver connection, use the default threshold or 1 instead.
+
 Keep settings transaction-local. JDBC `setTransactionIsolation` and
 `setReadOnly`, even through pool defaults or Spring, can leak to another
 client. Poll rejects wrong isolation. For other work issue

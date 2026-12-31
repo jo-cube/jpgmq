@@ -1,5 +1,6 @@
 package io.github.jocube.jpgmq
 
+import org.postgresql.jdbc.PgConnection
 import org.postgresql.util.PSQLException
 import org.slf4j.LoggerFactory
 import java.sql.Connection
@@ -116,11 +117,29 @@ private class TimedConnection(private val raw: Connection, millis: Int) : Connec
     }
 
     override fun prepareStatement(sql: String): PreparedStatement {
-        val s = raw.prepareStatement(sql)
+        val s = prepare(sql)
         return object : PreparedStatement by s {
             override fun execute() = s.timed(cancelAfter) { s.execute() }
             override fun executeQuery() = s.timed(cancelAfter) { s.executeQuery() }
             override fun executeUpdate() = s.timed(cancelAfter) { s.executeUpdate() }
+        }
+    }
+
+    private fun prepare(sql: String): PreparedStatement {
+        if (!sql.startsWith(INDEXED_PLAN) || !raw.isWrapperFor(PgConnection::class.java)) return raw.prepareStatement(sql)
+        val pg = raw.unwrap(PgConnection::class.java)
+        if (pg.prepareThreshold != -1) return raw.prepareStatement(sql)
+
+        // With -1, pgJDBC describes both commands up front and binds the second
+        // result's formats to the first. The statement copies both flags at creation.
+        val forced = pg.forceBinary
+        try {
+            pg.prepareThreshold = 1
+            pg.forceBinary = false
+            return raw.prepareStatement(sql)
+        } finally {
+            pg.forceBinary = forced
+            pg.prepareThreshold = -1
         }
     }
 
