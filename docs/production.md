@@ -171,6 +171,7 @@ JDBC wrappers must support `PreparedStatement.execute()`, `getMoreResults()`
 and `getResultSet()` for polls, `beginningOffsets`, commits and seeks.
 The first result configures the planner for this transaction. The second
 carries the page, offsets or write result in the same round trip.
+`pg_stat_statements` therefore counts two statements for each of these calls.
 For commits and seeks with a block, the settings apply only after the
 block returns. They expire at commit or rollback.
 

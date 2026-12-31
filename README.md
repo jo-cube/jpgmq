@@ -23,7 +23,7 @@ user who owns that database. `initialize` creates the `jpgmq` schema.
 in production.
 
 1. In an empty project create `settings.gradle.kts` with `rootProject.name = "hello"`.
-2. Put the following in `build.gradle.kts` to use alpha.2 from Maven Central.
+2. Put the following in `build.gradle.kts` to use alpha.3 from Maven Central.
    To try a checkout locally, follow the [example instructions](examples/consumer/README.md#run).
 
 ```kts
@@ -33,7 +33,7 @@ plugins {
 }
 repositories { mavenCentral() }
 dependencies {
-    implementation("io.github.jo-cube:jpgmq:0.1.0-alpha.2")
+    implementation("io.github.jo-cube:jpgmq:0.1.0-alpha.3")
     implementation("com.zaxxer:HikariCP:7.1.0")
     implementation("org.slf4j:slf4j-api:2.0.20")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.20")

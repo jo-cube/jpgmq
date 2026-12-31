@@ -28,8 +28,8 @@ Use an **empty disposable database** owned by an ordinary login. Set
 with Gradle 9.7.1 and a published version, run these commands.
 
 ```sh
-gradle run -PjpgmqVersion=0.1.0-alpha.2 --args=seed
-gradle run -PjpgmqVersion=0.1.0-alpha.2 --args=resume
+gradle run -PjpgmqVersion=0.1.0-alpha.3 --args=seed
+gradle run -PjpgmqVersion=0.1.0-alpha.3 --args=resume
 ```
 
 For a local snapshot, run
