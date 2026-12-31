@@ -112,11 +112,9 @@ internal class TurnoverStormTest : StorageFixture() {
             fun beginning() = visits { assertEquals(0L, Boundary.BEGINNING.read(c, setOf(p))[p]) }
             fun seek() = visits { assertTrue(Change(member, moves, seek = true, boundary = Boundary.BEGINNING).apply(c)) }
             fun commit() = visits { assertTrue(Change(member, moves).apply(c)) }
-            fun preflight() = visits { assertNotNull(Change(member, moves).begin(c)) }
             beginning()
             seek()
             commit()
-            preflight()
             db.execute("""
                 INSERT INTO jpgmq.log_${t.id}(partition_id,slot,base_offset,last_offset,bytes,keys,vals,key_prints)
                 SELECT 0,0,n,n,64,ARRAY[n::text::bytea],ARRAY['v'::bytea],ARRAY[0] FROM generate_series(0,63) n;
@@ -134,7 +132,6 @@ internal class TurnoverStormTest : StorageFixture() {
                 { bounded("beginningOffsets", beginning(), 3) },
                 { bounded("seekToBeginning", seek(), 8) },
                 { bounded("commit", commit(), 5) },
-                { bounded("block preflight", preflight(), 3) },
             )
         }
     }

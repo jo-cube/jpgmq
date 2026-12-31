@@ -1,6 +1,5 @@
 package io.github.jocube.jpgmq
 
-import org.postgresql.PGStatement
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.SQLException
@@ -67,8 +66,6 @@ internal class Change(
             AND a.position=w.k ${if (seek) "" else "AND w.target>w.k"} AND pg_catalog.current_setting('transaction_isolation')='read committed'
         HAVING pg_catalog.count(*)=(SELECT pg_catalog.count(*) FROM wanted)
     """).use { s ->
-        // Never change planner settings before application SQL. Replan just this check instead.
-        if (s.isWrapperFor(PGStatement::class.java)) s.unwrap(PGStatement::class.java).prepareThreshold = 0
         s.executeQuery().use { r ->
             if (!r.next()) return null
             r.getString(1)

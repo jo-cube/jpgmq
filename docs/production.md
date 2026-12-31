@@ -162,10 +162,10 @@ ignore_startup_parameters = extra_float_digits
 With prepared statement tracking enabled, keep the driver’s default
 `prepareThreshold`. If this setting is positive and the wrapper lets
 jpgmq reach pgJDBC’s `PGStatement`, jpgmq prepares polls on first use
-so the driver can return binary arrays. It disables plan reuse for the
-ownership check before a commit or restart block. Wrappers that hide
-`PGStatement` keep their own threshold. If you disable tracking (`max_prepared_statements = 0`),
-set `prepareThreshold=0` too. Test cancellation through your proxy.
+so the driver can return binary arrays. Wrappers that hide `PGStatement`
+keep their own threshold. If you disable tracking
+(`max_prepared_statements = 0`), set `prepareThreshold=0` too.
+Test cancellation through your proxy.
 
 JDBC wrappers must support `PreparedStatement.execute()`, `getMoreResults()`
 and `getResultSet()` for polls, `beginningOffsets`, commits and seeks.

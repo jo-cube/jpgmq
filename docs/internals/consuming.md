@@ -152,9 +152,7 @@ then advances all or none. There is no subsequent member or group lock.
 Commits and seeks use the same transaction-local planner settings as
 poll. Bind the group ID directly on the UPDATE too. With stale statistics,
 joining only through the locked rows can scan the entire assignment index.
-For a block, change the settings after application SQL returns. The earlier
-ownership check instead disables server preparation on that statement
-when the wrapper exposes pgJDBC.
+For a block, change the settings after application SQL returns.
 
 SQLSTATE 57014 from `execute()` of either the planner SELECT or the
 auto-commit update proves rejection. Invalidate deliveries without trying
