@@ -3,12 +3,12 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 plugins {
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     `java-library`
     `jvm-test-suite`
     `maven-publish`
     id("com.vanniktech.maven.publish.base") version "0.37.0"
-    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka") version "2.3.1"
 }
 
 group = "io.github.jo-cube"
@@ -146,15 +146,15 @@ if (providers.gradleProperty("publishRelease").orNull == "true") {
     tasks.named("prepareMavenCentralPublishing") { dependsOn(verifyReleaseArtifacts) }
 }
 
-val flywayVersion = "13.12.1"
-val openTelemetryVersion = "1.68.0"
+val flywayVersion = "13.15.0"
+val openTelemetryVersion = "1.69.1"
 
 dependencies {
     api("io.opentelemetry:opentelemetry-api:$openTelemetryVersion")
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     implementation("org.slf4j:slf4j-api:2.0.20")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    implementation("org.postgresql:postgresql:42.7.14")
+    implementation("org.postgresql:postgresql:42.7.15")
 }
 
 testing {
@@ -166,7 +166,7 @@ testing {
             useJUnitJupiter("6.1.3")
             dependencies {
                 implementation(project())
-                implementation("org.postgresql:postgresql:42.7.14")
+                implementation("org.postgresql:postgresql:42.7.15")
                 implementation("org.flywaydb:flyway-core:$flywayVersion")
                 implementation("com.zaxxer:HikariCP:7.1.0")
                 implementation("io.opentelemetry:opentelemetry-sdk-testing:$openTelemetryVersion")
@@ -221,7 +221,7 @@ for (suite in listOf("integrationTest", "benchmark")) {
 configurations[benchmark.implementationConfigurationName].extendsFrom(configurations.implementation.get())
 configurations[benchmark.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
 dependencies {
-    add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.14")
+    add(benchmark.implementationConfigurationName, "org.postgresql:postgresql:42.7.15")
     add(benchmark.implementationConfigurationName, "com.zaxxer:HikariCP:7.1.0")
 }
 
@@ -235,7 +235,7 @@ val validationAgent = configurations.create("validationAgent") {
     isTransitive = false
 }
 dependencies {
-    add(validationAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.33.1")
+    add(validationAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0")
 }
 tasks.register<Sync>("stageAgent") {
     from(validationAgent)
